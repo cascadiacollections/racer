@@ -586,6 +586,36 @@ fn a_slot_is_deleted_only_on_the_second_tap_and_courses_never() {
 }
 
 #[test]
+fn emptying_the_last_page_of_the_list_shows_the_page_before_it() {
+    // Four courses and six slots: ten rows, the tenth alone on page 2.
+    let mut g = game();
+    let course = bundled::layouts().remove(0);
+    let mut s = Slots::default();
+    for n in 1..=6 {
+        s.put(n, &course, None);
+    }
+    g.load_layouts(s.encode().as_deref(), None);
+    step(&mut g, vec![]);
+    tap(&mut g, Action::Tracks);
+    assert_eq!(g.editor.entries().len(), LIST_ROWS + 1);
+    tap(&mut g, edit(Act::Page(1)));
+    assert_eq!((g.editor.list_page, g.editor.list_sel), (1, LIST_ROWS));
+    // Delete it: the list is one page again, and that page is shown with
+    // the row now chosen on it.
+    tap(&mut g, edit(Act::Item(Item::Discard)));
+    tap(&mut g, edit(Act::Item(Item::Discard)));
+    assert_eq!(g.editor.entries().len(), LIST_ROWS);
+    assert_eq!(g.editor.list_sel, LIST_ROWS - 1);
+    assert_eq!(g.editor.list_page, 0, "not a page past the end");
+    let (_, buttons, _) = step(&mut g, vec![]);
+    let rows = buttons
+        .iter()
+        .filter(|b| matches!(b.action, Action::Edit(Act::Row(_))))
+        .count();
+    assert_eq!(rows, LIST_ROWS, "the list is drawn, not an empty page");
+}
+
+#[test]
 fn the_demo_never_reads_or_writes_a_layout_or_the_clipboard() {
     let mut g = game_with(60.0);
     let s = {
