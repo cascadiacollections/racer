@@ -102,7 +102,9 @@ pub enum Edit {
     Rock { run: usize, lane: usize },
     /// Clear the run's objects.
     ClearObjects { run: usize },
-    /// A traffic car in lane `lane` starting at the run's start.
+    /// A traffic car in lane `lane` starting at the run's start, or where
+    /// traffic first may if the run begins before that; nothing if the run
+    /// ends before it.
     Car { run: usize, lane: usize },
     /// Remove the cars that start on the run.
     ClearCars { run: usize },
@@ -366,6 +368,22 @@ impl Draft {
             .count()
     }
 
+    /// Where a car placed on run `k` starts, decimetres: the run's start, or
+    /// [`TRAFFIC_MIN_START`] up the road when the run begins nearer than
+    /// that. `None` when the whole run is nearer: the car would start on a
+    /// later run, where this run neither counts nor clears it.
+    fn car_start(&self, k: usize) -> Option<u32> {
+        let (a, b) = self.run_range(k);
+        let min = (TRAFFIC_MIN_START * 10.0) as u32;
+        let z = (a as u32 * 40).max(min);
+        (z < b as u32 * 40).then_some(z)
+    }
+
+    /// Whether run `k` reaches far enough up the road to start a car on.
+    pub fn car_fits(&self, k: usize) -> bool {
+        self.car_start(k).is_some()
+    }
+
     /// Apply `edit`. Returns whether anything changed; a change to the road
     /// drops the proof.
     pub fn apply(&mut self, edit: &Edit) -> bool {
@@ -467,10 +485,11 @@ impl Draft {
                     .retain(|o| !(a..b).contains(&(o.seg as usize)));
             }
             &Edit::Car { run, lane } => {
-                let (a, _) = self.run_range(run);
-                let min = (TRAFFIC_MIN_START * 10.0) as u32;
+                let Some(z0_dm) = self.car_start(run) else {
+                    return false;
+                };
                 let car = TrafficCar {
-                    z0_dm: (a as u32 * 40).max(min),
+                    z0_dm,
                     speed_dms: CAR_SPEED_DMS,
                     lane_cm: LANES_CM[lane.min(2)],
                 };

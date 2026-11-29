@@ -31,7 +31,7 @@ pub mod view;
 
 use std::collections::BTreeMap;
 
-use racer_sim::layout::{bundled, Layout, Provenance, Standing};
+use racer_sim::layout::{bundled, Layout, Provenance, Standing, TRAFFIC_MIN_START};
 use racer_sim::track::{Surface, Track};
 
 use crate::builder::{Build, Key, Proved};
@@ -647,6 +647,13 @@ impl Editor {
                     return Vec::new();
                 };
                 self.focus = i as usize;
+                if matches!(e, Edit::Car { .. }) && !self.draft.car_fits(k) {
+                    self.say(format!(
+                        "NO CARS IN THE FIRST {} M",
+                        TRAFFIC_MIN_START as u32
+                    ));
+                    return Vec::new();
+                }
                 let gate = self.draft.gates_on(k).first().copied();
                 let out = self.edit(e.clone());
                 match e {

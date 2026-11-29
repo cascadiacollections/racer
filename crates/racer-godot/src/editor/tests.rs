@@ -190,6 +190,30 @@ fn edits_by_touch_are_kept_on_disk_undone_and_saved_to_a_slot() {
 }
 
 #[test]
+fn a_car_on_a_run_too_near_the_start_is_refused_with_a_note() {
+    let mut g = game();
+    open_editor(&mut g);
+    // Run 0 cut from 240 m to 100 m: traffic may not start that early.
+    tap(&mut g, edit(Act::Tool(Tool::Run)));
+    for _ in 0..7 {
+        tap(&mut g, edit(Act::Opt(4)));
+    }
+    assert_eq!(g.editor.draft.run_range(0), (0, 25));
+    tap(&mut g, edit(Act::Tool(Tool::Cars)));
+    let fx = tap(&mut g, edit(Act::Opt(1)));
+    assert_eq!(g.editor.draft.layout.traffic, vec![]);
+    assert!(stored(&fx, StoreFile::Draft).is_empty(), "nothing to keep");
+    assert_eq!(g.editor.note(), Some("NO CARS IN THE FIRST 120 M"));
+    // The next run reaches past 120 m: the car goes on it, and CLEAR
+    // there removes it.
+    tap(&mut g, edit(Act::NextRun));
+    tap(&mut g, edit(Act::Opt(1)));
+    assert_eq!(g.editor.draft.cars_on(1), 1);
+    tap(&mut g, edit(Act::Opt(3)));
+    assert_eq!(g.editor.draft.layout.traffic, vec![]);
+}
+
+#[test]
 fn a_tap_on_the_map_or_the_strip_picks_the_run_under_it() {
     let mut g = game();
     open_editor(&mut g);
