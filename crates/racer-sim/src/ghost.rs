@@ -543,4 +543,19 @@ mod tests {
         timed.set_allotments(vec![60, 60]);
         assert!(GhostRun::new(Arc::new(timed), &unfinished).is_none());
     }
+    #[test]
+    fn a_stored_ghost_with_a_huge_wait_after_its_finish_is_refused_at_once() {
+        // One more input change, as far after the finish as a line of
+        // ghosts.txt can say: a record that parses, and that must be
+        // refused without counting four thousand million ticks out first.
+        let (key, g, track) = sample();
+        let mut store = GhostStore::new();
+        store.offer(key, g);
+        let text = store.encode(crate::SIM_EPOCH);
+        let text = format!("{} {}:C\n", text.trim_end(), u32::MAX);
+        let read = GhostStore::decode(&text, crate::SIM_EPOCH);
+        let damaged = read.get(key).expect("it parses");
+        assert_eq!(damaged.log.last().map(|e| delta(&[*e], 0)), Some(u32::MAX));
+        assert!(GhostRun::new(track, damaged).is_none());
+    }
 }

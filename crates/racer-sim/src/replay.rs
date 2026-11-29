@@ -132,7 +132,12 @@ fn feed(s: &mut impl Steppable, events: &[Event], at: usize) -> Result<usize, Re
         let Event::Input { delta, input: next } = *e else {
             break;
         };
+        // Stop at the end of the race: stepping does nothing after it, and
+        // a damaged file can ask for a wait of u32::MAX ticks.
         for _ in 0..delta {
+            if !s.racing() {
+                break;
+            }
             s.step(input);
         }
         if !s.racing() {
@@ -553,6 +558,49 @@ mod tests {
     use super::*;
     use crate::run::RunPhase;
     use crate::track::fixtures;
+
+    /// A race of `left` ticks that counts every call made to step it.
+    struct Counted {
+        left: u32,
+        calls: u64,
+    }
+
+    impl Steppable for Counted {
+        fn step(&mut self, _: Input) {
+            self.calls += 1;
+            self.left = self.left.saturating_sub(1);
+        }
+        fn racing(&self) -> bool {
+            self.left > 0
+        }
+    }
+
+    #[test]
+    fn a_wait_past_the_end_of_the_race_is_not_stepped_out() {
+        // A damaged ghost or run file can ask for any wait up to u32::MAX
+        // before an input change. Once the race has ended the change is an
+        // error whatever the wait, so the ticks after the end are not run.
+        let event = |delta| Event::Input {
+            delta,
+            input: left(),
+        };
+        let mut s = Counted { left: 10, calls: 0 };
+        assert_eq!(
+            feed(&mut s, &[event(3), event(50_000_000), event(1)], 7),
+            Err(ReplayError::InputAfterEnd { at: 8 })
+        );
+        assert_eq!(s.calls, 10, "stepped to the end of the race and no further");
+        // A change on the very tick the race ends is still too late, and a
+        // wait that ends before the race does is stepped in full.
+        let mut s = Counted { left: 10, calls: 0 };
+        assert_eq!(
+            feed(&mut s, &[event(10)], 0),
+            Err(ReplayError::InputAfterEnd { at: 0 })
+        );
+        let mut s = Counted { left: 10, calls: 0 };
+        assert_eq!(feed(&mut s, &[event(4), event(5)], 0), Ok(2));
+        assert_eq!(s.calls, 10, "then on with the last input to the end");
+    }
 
     fn left() -> Input {
         Input::new(-2, false, true)
