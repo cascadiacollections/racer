@@ -173,6 +173,60 @@ fn gates_are_added_removed_and_moved_but_one_always_stays() {
 }
 
 #[test]
+fn a_car_starts_on_the_run_it_was_placed_on_or_is_not_placed() {
+    let mut d = Draft::blank();
+    // Run 0 is 240 m: its car starts where traffic first may, 120 m up.
+    assert!(d.apply(&Edit::Car { run: 0, lane: 1 }));
+    assert_eq!(d.layout.traffic[0].z0_dm, 1200);
+    assert_eq!(d.cars_on(0), 1);
+    assert!(d.apply(&Edit::ClearCars { run: 0 }));
+    assert_eq!(d.layout.traffic, vec![]);
+    // Cut run 0 to 100 m: all of it is nearer the start than a car may be.
+    assert!(d.apply(&Edit::Length { run: 0, steps: -7 }));
+    assert_eq!(d.run_range(0), (0, 25));
+    assert!(!d.car_fits(0));
+    let before = d.clone();
+    assert!(!d.apply(&Edit::Car { run: 0, lane: 1 }), "not on run 1");
+    assert_eq!(d, before);
+    // Run 1 is now 100-340 m: its car starts at 120 m, on run 1, and
+    // CLEAR there takes it away again.
+    assert!(d.car_fits(1));
+    assert!(d.apply(&Edit::Car { run: 1, lane: 1 }));
+    assert_eq!(d.layout.traffic[0].z0_dm, 1200);
+    assert_eq!((d.cars_on(0), d.cars_on(1)), (0, 1));
+    assert_eq!(d.layout.check(), vec![]);
+    assert!(d.apply(&Edit::ClearCars { run: 1 }));
+    assert_eq!(d.layout.traffic, vec![]);
+}
+
+#[test]
+fn a_car_placed_by_any_edit_is_counted_and_cleared_on_its_run() {
+    for seed in 0..12u64 {
+        let mut rng = Pcg32::new(seed);
+        let mut d = if seed % 2 == 0 {
+            course()
+        } else {
+            Draft::blank()
+        };
+        for _ in 0..150 {
+            let e = random_edit(&mut rng, &d);
+            let before = d.clone();
+            let changed = d.apply(&e);
+            let Edit::Car { run, .. } = e else { continue };
+            if run >= before.run_count() {
+                assert!(!changed);
+                continue;
+            }
+            // The car is on the run it was asked for, where the editor
+            // counts it and CLEAR finds it.
+            let placed = usize::from(changed);
+            assert_eq!(d.cars_on(run), before.cars_on(run) + placed, "{e:?}");
+            assert_eq!(d.layout.traffic.len(), before.layout.traffic.len() + placed);
+        }
+    }
+}
+
+#[test]
 fn lengthening_a_run_stretches_it_and_moves_the_road_after() {
     let mut d = Draft::blank();
     d.apply(&Edit::Bend { run: 1, steps: 4 });
