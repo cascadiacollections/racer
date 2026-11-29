@@ -538,6 +538,31 @@ fn fork(g: &mut Game, c: &mut Canvas, l: &Layout) -> Vec<Button> {
     out
 }
 
+/// A track's row on the results: its number, the road taken, its time and
+/// the least time left at a gate. An untimed race (a free drive) has no
+/// gate times, so none is shown: what its timer held was the race's cap.
+fn result_row(r: &racer_sim::run::TrackResult, timed: bool) -> String {
+    let road = if r.index == 0 {
+        "-"
+    } else if r.branch == 0 {
+        "EASY"
+    } else {
+        "HARD"
+    };
+    let gate = if timed {
+        secs(r.margin)
+    } else {
+        "-".to_string()
+    };
+    format!(
+        "{:<6} {:<6} {:>6} {:>5}",
+        r.index + 1,
+        road,
+        secs(r.ticks),
+        gate
+    )
+}
+
 fn results(g: &Game, c: &mut Canvas, l: &Layout) -> Vec<Button> {
     c.fill(INK);
     let mut out = Vec::new();
@@ -559,28 +584,17 @@ fn results(g: &Game, c: &mut Canvas, l: &Layout) -> Vec<Button> {
         if capped { 2 } else { 3 },
     );
     c.text(10, 48, "TRACK  ROAD    TIME   GATE", ASPHALT_LT, 1);
+    // A free drive (DESIGN §9.6) has no timer: its race counts down the
+    // race's cap instead, which is not a gate margin to show.
+    let timed = !run.race().track().allot_ticks().is_empty();
     let mut total = 0;
     for (k, r) in run.results().iter().enumerate() {
         total += r.ticks;
-        let road = if r.index == 0 {
-            "-"
-        } else if r.branch == 0 {
-            "EASY"
-        } else {
-            "HARD"
-        };
-        let line = format!(
-            "{:<6} {:<6} {:>6} {:>5}",
-            r.index + 1,
-            road,
-            secs(r.ticks),
-            secs(r.margin)
-        );
         c.text(
             10,
             60 + k as i32 * 10,
-            &line,
-            if r.margin == 0 { RED } else { WHITE },
+            &result_row(r, timed),
+            if timed && r.margin == 0 { RED } else { WHITE },
             1,
         );
     }
@@ -706,6 +720,39 @@ mod tests {
         let b = frame(g, &mut c, art);
         g.set_buttons(b.clone());
         (c, b, fx)
+    }
+
+    #[test]
+    fn a_free_drive_shows_no_gate_time_on_its_results() {
+        use racer_sim::layout::Layout;
+        // An unproven layout races as a free drive: FREE where the time
+        // was, and only the race's cap counting down behind it.
+        let draft = Layout::from_track(&fixtures::drag_strip());
+        let (custom, _) = crate::custom::load(&draft.to_code().unwrap(), false).unwrap();
+        assert!(!custom.timed);
+        let mut g = game();
+        step(&mut g, vec![]);
+        g.start_custom(custom);
+        for _ in 0..2000 {
+            if g.mode != crate::app::Mode::Racing {
+                break;
+            }
+            step(&mut g, vec![]);
+        }
+        assert_eq!(g.mode, crate::app::Mode::Results, "finished the strip");
+        let run = g.run.as_ref().unwrap();
+        let r = run.results()[0];
+        // What the race kept as its margin is what was left of the cap.
+        assert_eq!(
+            r.margin + r.ticks,
+            racer_sim::race::race_cap(run.race().track())
+        );
+        let row = result_row(&r, false);
+        assert_eq!(row, format!("1      -      {:>6}     -", secs(r.ticks)));
+        // A timed race's row still ends with its closest gate.
+        let timed = result_row(&r, true);
+        assert!(timed.ends_with(&secs(r.margin)), "{timed}");
+        assert_eq!(timed.len(), row.len(), "the columns line up");
     }
 
     /// 2026-10-19, UTC: the first day of the Halloween season.
