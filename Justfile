@@ -1,9 +1,12 @@
 default:
     @just --list
 
-# rustup's cargo and rustc, called explicitly: a Homebrew or system Rust
-# earlier on PATH has neither the pinned toolchain nor an Android std.
-cargo := 'RUSTC="$(rustup which rustc)" "$(rustup which cargo)"'
+# The pinned toolchain (rust-toolchain.toml), put first on PATH for every
+# cargo call: a Homebrew or system Rust earlier on PATH has neither the
+# pinned toolchain nor an Android std. On PATH, not just called by its full
+# path, because cargo finds `cargo fmt`, `cargo clippy` and rustc there: the
+# pinned cargo alone would still run another toolchain's clippy.
+cargo := 'PATH="$(dirname "$(rustup which cargo)"):$PATH" cargo'
 
 # Build the GDExtension (debug) that the editor and `run` load.
 build:
@@ -40,39 +43,39 @@ export-shareware platform="Linux":
 
 # Unit, property, snapshot and golden-run tests.
 test:
-    cargo test --workspace
+    {{ cargo }} test --workspace
 
 fmt:
-    cargo fmt --all -- --check
+    {{ cargo }} fmt --all -- --check
 
 lint:
-    cargo clippy --workspace --all-targets -- -D warnings
+    {{ cargo }} clippy --workspace --all-targets -- -D warnings
 
 # Generate tracks across many run seeds, validate each with the bots and print
 # the solvability gate report (DESIGN §2.4). Exit status 1 if any gate fails.
 balance seeds="200":
-    cargo run --release -p racer-sim --bin batch -- --seeds {{ seeds }}
+    {{ cargo }} run --release -p racer-sim --bin batch -- --seeds {{ seeds }}
 
 # Cross-platform determinism digest (DESIGN §6): 200 noisy bot runs, each
 # replayed from its log. CI compares the digest across platforms.
 digest:
-    cargo run --release -p racer-sim --bin determinism
+    {{ cargo }} run --release -p racer-sim --bin determinism
 
 # Look at one generated track: `just trackviz 7 2 1` prints a strip chart of
 # run seed 7, track index 2, branch 1; add `--png out.png` for a picture.
 trackviz seed="1" index="0" branch="0" *flags:
-    cargo run --release -p racer-sim --bin trackviz -- --seed {{ seed }} --index {{ index }} --branch {{ branch }} {{ flags }}
+    {{ cargo }} run --release -p racer-sim --bin trackviz -- --seed {{ seed }} --index {{ index }} --branch {{ branch }} {{ flags }}
 
 # Layout tools (DESIGN §9): `just layout export --seed 7 --index 2 --branch 1`
 # (a draft code and its origin), `just layout prove course.txt` (the gate
 # report and the proven share code), `just layout show RL…`,
 # `just layout check --verify a.txt b.txt`, `just layout survey --seeds 50`.
 layout *args:
-    cargo run --release -q -p racer-sim --bin layout -- {{ args }}
+    {{ cargo }} run --release -q -p racer-sim --bin layout -- {{ args }}
 
 # List the bundled courses and prove each again to the timers it carries.
 layout-courses:
-    cargo run --release -q -p racer-sim --bin layout -- bundled
+    {{ cargo }} run --release -q -p racer-sim --bin layout -- bundled
 
 # Regenerate the sounds and title music in art/audio (tools/gen_audio.py,
 # standard library only, byte-for-byte reproducible). Commit the result.
@@ -85,7 +88,7 @@ check-audio:
 
 # Check advisories, licences, bans and sources (deny.toml). Needs cargo-deny.
 deny:
-    cargo deny check
+    {{ cargo }} deny check
 
 # Cargo.toml, the F-Droid preset and fdroid/version.txt must agree.
 check-fdroid-version:
