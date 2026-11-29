@@ -18,8 +18,11 @@
 //! - `show` prints the layout's summary and the ASCII strip (`viz.rs`).
 //! - `check` decodes each argument, lists its problems and its proof's
 //!   standing; with `--verify`, proves each proven one again and requires
-//!   the same timers. Exit status 1 if any is unreadable, has a problem, or
-//!   (with `--verify`) fails its proof.
+//!   the same timers and stamp. A proof that re-proves to something else
+//!   says whether only its stamp is stale or bad (the same timers: prove
+//!   again to restamp) or its timers moved (both are shown). Exit status 1
+//!   if any is unreadable, has a problem, or (with `--verify`) fails its
+//!   proof.
 //! - `survey` forks every track of N run seeds (the batch's schedule) and
 //!   reports code sizes, and how many prove under the custom rules, how
 //!   long proving takes and why the rest fail: the numbers DESIGN §9 and
@@ -87,19 +90,40 @@ fn summary(l: &Layout) -> String {
         l.standing(),
     );
     if let Some(p) = &l.proof {
-        let secs: Vec<String> = p
-            .allot_ticks
-            .iter()
-            .map(|&t| format!("{:.2}", t as f64 / racer_sim::TICKS_PER_SEC as f64))
-            .collect();
         s.push_str(&format!(
-            "\ntimers {} s, epoch {}, stamp {:08x}",
-            secs.join(" + "),
+            "\ntimers {}, epoch {}, stamp {:08x}",
+            timers(&p.allot_ticks),
             p.epoch,
             p.stamp
         ));
     }
     s
+}
+
+/// Timers as `a + b + c s`.
+fn timers(allot_ticks: &[u32]) -> String {
+    let secs: Vec<String> = allot_ticks
+        .iter()
+        .map(|&t| format!("{:.2}", t as f64 / racer_sim::TICKS_PER_SEC as f64))
+        .collect();
+    format!("{} s", secs.join(" + "))
+}
+
+/// What [`Verified::Reproved`] means for `old`'s proof: the same timers
+/// under a new stamp (a stale or bad stamp: prove again to restamp), or
+/// other timers.
+fn reproved_text(old: &Layout, new: &Layout) -> String {
+    let allot = |l: &Layout| l.proof.as_ref().map(|p| p.allot_ticks.clone());
+    if allot(old) == allot(new) {
+        "proves to the same timers; the stamp is not this build's (prove again to restamp)"
+            .to_string()
+    } else {
+        format!(
+            "proves to other timers: {} (it carries {})",
+            timers(&allot(new).unwrap_or_default()),
+            timers(&allot(old).unwrap_or_default())
+        )
+    }
 }
 
 fn report_text(r: &Report) -> String {
@@ -278,8 +302,8 @@ fn check_all(args: &[String]) {
             line.push_str(&format!(", verify {ms:.0} ms: "));
             match v {
                 Verified::Confirmed => line.push_str("confirmed"),
-                Verified::Reproved(_) => {
-                    line.push_str("proves to other timers");
+                Verified::Reproved(new) => {
+                    line.push_str(&reproved_text(&layout, &new));
                     bad += 1;
                 }
                 Verified::Failed(e) => {
@@ -412,17 +436,19 @@ fn bundled() {
         let ms = t0.elapsed().as_secs_f64() * 1000.0;
         let ok = v == Verified::Confirmed;
         bad += usize::from(!ok);
+        let verdict = match &v {
+            Verified::Confirmed => "confirmed".to_string(),
+            Verified::Reproved(new) => reproved_text(&layout, new),
+            Verified::Failed(e) => format!("fails: {e}"),
+            Verified::Unproven => "no proof".to_string(),
+        };
         println!(
             "{:<12} {} chars, {:.0} m, {:?}, verify {ms:.0} ms: {}\n  origin {}\n  tuning {}",
             layout.name,
             c.code.len(),
             layout.length(),
             layout.standing(),
-            if ok {
-                "confirmed".to_string()
-            } else {
-                format!("{v:?}")
-            },
+            verdict,
             c.origin,
             c.tuning
         );

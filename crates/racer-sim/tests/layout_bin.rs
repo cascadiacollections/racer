@@ -1,0 +1,47 @@
+//! The `layout` bin's `check --verify`: what it says about a proof that
+//! re-proves to something else.
+
+use std::process::{Command, Output};
+
+use racer_sim::layout::{bundled, Standing};
+
+fn check_verify(code: &str) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_layout"))
+        .args(["check", "--verify", code])
+        .output()
+        .unwrap()
+}
+
+/// After an epoch bump every course reads `Stale` and re-proves; whether its
+/// timers moved is the question. A stale or bad stamp on unchanged timers
+/// is "same timers", not "other timers", and still fails the check.
+#[test]
+fn check_verify_tells_a_new_stamp_from_new_timers() {
+    let course = bundled::layouts().remove(0);
+    let proof = course.proof.clone().unwrap();
+
+    let mut stale = course.clone();
+    stale.proof.as_mut().unwrap().epoch = racer_sim::SIM_EPOCH + 1;
+    let mut bad = course.clone();
+    bad.proof.as_mut().unwrap().stamp ^= 1;
+    for (layout, standing) in [(stale, Standing::Stale), (bad, Standing::BadStamp)] {
+        assert_eq!(layout.standing(), standing);
+        let out = check_verify(&layout.to_code().unwrap());
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert_eq!(out.status.code(), Some(1), "{text}");
+        assert!(text.contains("same timers"), "{standing:?}: {text}");
+        assert!(!text.contains("other timers"), "{standing:?}: {text}");
+    }
+
+    // Timers the road does not prove to: those are other timers, and the
+    // check names both.
+    let mut moved = course.clone();
+    moved.proof.as_mut().unwrap().allot_ticks[0] += 30;
+    let out = check_verify(&moved.to_code().unwrap());
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(out.status.code(), Some(1), "{text}");
+    assert!(text.contains("other timers"), "{text}");
+    let secs = |t: u32| format!("{:.2}", t as f64 / racer_sim::TICKS_PER_SEC as f64);
+    assert!(text.contains(&secs(proof.allot_ticks[0])), "{text}");
+    assert!(text.contains(&secs(proof.allot_ticks[0] + 30)), "{text}");
+}
