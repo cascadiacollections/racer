@@ -282,9 +282,18 @@ impl Editor {
         }
     }
 
+    /// Show the editing page. Coming from another page, the keys start on
+    /// the first option: the focus there was a menu item's or a slot's.
+    fn show_edit(&mut self) {
+        if self.page != Page::Edit {
+            self.page = Page::Edit;
+            self.focus = 0;
+        }
+    }
+
     /// Open the editing page on the draft.
     pub fn open_edit(&mut self) {
-        self.page = Page::Edit;
+        self.show_edit();
         self.armed = None;
         self.sel = self.sel.min(self.draft.run_count() - 1);
     }
@@ -350,7 +359,7 @@ impl Editor {
         if needs {
             self.prover.verify(&self.draft.layout, build);
         }
-        self.page = Page::Edit;
+        self.show_edit();
         self.armed = None;
         self.save_draft().into_iter().collect()
     }
@@ -524,7 +533,7 @@ impl Editor {
     }
 
     fn test_drive(&mut self) -> Vec<Out> {
-        self.page = Page::Edit;
+        self.show_edit();
         let timed = self.timed();
         self.race(&self.draft.layout, timed, self.origin.clone(), true)
     }
@@ -701,7 +710,7 @@ impl Editor {
     }
 
     fn prove(&mut self, build: &mut dyn Build) -> Vec<Out> {
-        self.page = Page::Edit;
+        self.show_edit();
         match self.prover.state {
             ProofState::Proven(_) => self.say("ALREADY PROVEN"),
             ProofState::Proving(_) | ProofState::Verifying(_) => {}
@@ -758,7 +767,7 @@ impl Editor {
                 Vec::new()
             }
             Item::Copy => {
-                self.page = Page::Edit;
+                self.show_edit();
                 self.copy()
             }
             Item::Name => {
@@ -774,7 +783,7 @@ impl Editor {
                 out
             }
             Item::Paste => {
-                self.page = Page::Edit;
+                self.show_edit();
                 vec![Out::Paste]
             }
             Item::Seed => {
@@ -792,7 +801,7 @@ impl Editor {
                 self.slot = None;
                 self.prover = Prover::default();
                 self.sel = 0;
-                self.page = Page::Edit;
+                self.show_edit();
                 self.say("DRAFT DISCARDED: UNDO BRINGS IT BACK");
                 if self.draft_locked {
                     Vec::new()
@@ -836,7 +845,7 @@ impl Editor {
                     return Vec::new();
                 }
                 self.slot = Some(n);
-                self.page = Page::Edit;
+                self.show_edit();
                 self.say(format!("SAVED IN SLOT {n}"));
                 self.save_slots()
                     .into_iter()
@@ -865,7 +874,7 @@ impl Editor {
                     .join(" ");
                 let out = self.edit(Edit::Name(name));
                 self.history.seal();
-                self.page = Page::Edit;
+                self.show_edit();
                 out
             }
             Act::Key(c) => {
@@ -1011,7 +1020,7 @@ impl Editor {
                 Vec::new()
             }
             Act::Item(Item::Paste) => {
-                self.page = Page::Edit;
+                self.show_edit();
                 vec![Out::Paste]
             }
             Act::Item(Item::Seed) => {

@@ -519,6 +519,36 @@ fn keys_and_a_pad_drive_the_editor() {
 }
 
 #[test]
+fn back_on_the_editing_page_the_keys_start_on_the_first_option() {
+    // The focus is a menu item's index on the menu and a slot's on SAVE;
+    // on the editing page it is an option's. Coming back there by any way
+    // starts on the first option, as BACK does: never on the option that
+    // shares a number with the menu item or slot just used.
+    let mut g = game();
+    open_editor(&mut g);
+    keys(&mut g, &[K::Right, K::Right, K::Char(b'Q')]);
+    assert_eq!((g.editor.sel, g.editor.tool), (2, Tool::Run));
+    let runs = g.editor.draft.run_count();
+    // COPY (the second row's right) by keys.
+    keys(&mut g, &[K::Escape, K::Down, K::Right]);
+    assert_eq!(Item::ALL[g.editor.focus], Item::Copy);
+    let fx = keys(&mut g, &[K::Enter]);
+    assert!(fx.iter().any(|e| matches!(e, Effect::CopyText(_))));
+    assert_eq!((g.editor.page, g.editor.focus), (Page::Edit, 0));
+    // SAVE into slot 3 by keys.
+    keys(&mut g, &[K::Escape, K::Down, K::Enter]);
+    assert_eq!(g.editor.page, Page::Save);
+    keys(&mut g, &[K::Right, K::Right, K::Enter]);
+    assert_eq!(g.editor.slot, Some(3));
+    assert_eq!((g.editor.page, g.editor.focus), (Page::Edit, 0));
+    // PROVE (the first row's right): ENTER after it is SPLIT, not JOIN.
+    keys(&mut g, &[K::Escape, K::Right, K::Enter]);
+    assert_eq!((g.editor.page, g.editor.focus), (Page::Edit, 0));
+    keys(&mut g, &[K::Enter]);
+    assert_eq!(g.editor.draft.run_count(), runs + 1, "SPLIT");
+}
+
+#[test]
 fn a_listed_proof_from_older_rules_is_checked_on_the_worker_and_rewritten() {
     // FIRST LIGHT as the previous proof rules stamped it, in slot 4.
     let old = concat!(
