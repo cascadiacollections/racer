@@ -999,6 +999,9 @@ impl Editor {
                     self.slot = None;
                 }
                 self.list_sel = self.list_sel.min(self.entries().len().saturating_sub(1));
+                // The last row of the last page may have been the one that
+                // went: show the page the chosen row is on now.
+                self.list_page = self.list_sel / LIST_ROWS;
                 self.say(format!("SLOT {n} EMPTIED"));
                 self.save_slots().into_iter().collect()
             }
