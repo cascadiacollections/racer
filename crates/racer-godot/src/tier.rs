@@ -7,7 +7,8 @@
 //!
 //! - ends a run, daily runs included, at the fork after
 //!   [`SHAREWARE_TRACKS`] tracks, saved and scored as far as it went, on a
-//!   results screen that says so;
+//!   results screen that says so, and never builds the tracks past that
+//!   cap, the daily's included (DEMO still plays, and builds, a whole run);
 //! - leaves the TRACKS list and the editor out. Shared layouts
 //!   (`--racer-layout`) still race.
 //!

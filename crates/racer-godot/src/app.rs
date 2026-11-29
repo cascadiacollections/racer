@@ -381,6 +381,11 @@ impl Game {
     /// daily run that is not built yet.
     fn prebuild_daily(&mut self, day: u64) {
         for key in daily::keys(daily::daily_seed(day)) {
+            // The shareware edition's daily ends at its cap: the tracks
+            // past it are never raced.
+            if self.tier.run_capped(key.1 as usize) {
+                continue;
+            }
             if !self.built(key) {
                 self.builder.prefetch(key);
             }
@@ -1055,7 +1060,9 @@ impl Game {
             d.bot = Some(HumanBot::new(plan, substream(self.seed, index as u64)));
             d.fork_wait = DEMO_FORK_WAIT;
         }
-        if index + 1 < run.tracks() {
+        // A run the shareware edition stops at the coming fork never races
+        // either side of it.
+        if index + 1 < run.tracks() && !self.ends_at_fork(index as usize + 1) {
             for b in 0..2 {
                 self.request((self.seed, index + 1, b));
             }
@@ -1066,6 +1073,13 @@ impl Game {
         self.touch.release_all();
         self.fx.push(Effect::KeepScreenOn(true));
         self.fx.push(Effect::Redraw);
+    }
+
+    /// Whether the run on screen stops at the fork after `tracks_done`
+    /// tracks: a player's generated run in the shareware edition, at its
+    /// cap (`tier.rs`). DEMO and custom races are never capped.
+    fn ends_at_fork(&self, tracks_done: usize) -> bool {
+        self.demo.is_none() && self.custom.is_none() && self.tier.run_capped(tracks_done)
     }
 
     /// Ask for a track unless it is already built.
@@ -1183,11 +1197,7 @@ impl Game {
         let Some(run) = &self.run else { return };
         match run.phase() {
             RunPhase::Racing => {}
-            RunPhase::Forking
-                if self.demo.is_none()
-                    && self.custom.is_none()
-                    && self.tier.run_capped(run.results().len()) =>
-            {
+            RunPhase::Forking if self.ends_at_fork(run.results().len()) => {
                 // The shareware edition ends here, saved and scored as far
                 // as it went. The run file reads as a run stopped at a
                 // fork, so the format does not change.
@@ -1813,6 +1823,83 @@ mod tests {
         race_on(&mut g, crate::tier::SHAREWARE_TRACKS);
         assert_eq!(g.mode, Mode::Fork);
         assert!(!g.shareware_ended());
+    }
+
+    /// [`game`]'s builder, keeping every key asked for, requested or
+    /// prefetched.
+    struct Asked {
+        inner: Inline<fn(Key) -> Track>,
+        keys: std::rc::Rc<std::cell::RefCell<Vec<Key>>>,
+    }
+
+    impl Build for Asked {
+        fn request(&mut self, key: Key) {
+            self.keys.borrow_mut().push(key);
+            self.inner.request(key);
+        }
+        fn poll(&mut self) -> Vec<(Key, Arc<Track>)> {
+            self.inner.poll()
+        }
+        fn prove(&mut self, job: u64, layout: racer_sim::layout::Layout) {
+            self.inner.prove(job, layout);
+        }
+        fn proofs(&mut self) -> Vec<(u64, crate::builder::Proved)> {
+            self.inner.proofs()
+        }
+    }
+
+    fn asked_game(tier: crate::tier::Tier) -> (Game, std::rc::Rc<std::cell::RefCell<Vec<Key>>>) {
+        fn strip(_: Key) -> Track {
+            let mut t = fixtures::drag_strip();
+            let n = t.checkpoints().len();
+            t.set_allotments(vec![racer_sim::ticks(30.0); n]);
+            t
+        }
+        let keys = std::rc::Rc::default();
+        let mut g = Game::new(Box::new(Asked {
+            inner: Inline::new(strip as fn(Key) -> Track),
+            keys: std::rc::Rc::clone(&keys),
+        }));
+        g.tier = tier;
+        (g, keys)
+    }
+
+    #[test]
+    fn shareware_builds_no_track_past_its_cap() {
+        let cap = crate::tier::SHAREWARE_TRACKS as u32;
+        let (mut g, keys) = asked_game(crate::tier::Tier::Shareware);
+        let day = 20_744;
+        let i = Intents {
+            window: (1080, 2400),
+            today: Some(day),
+            ..Intents::default()
+        };
+        g.tick(1.0 / 60.0, &i);
+        start(&mut g);
+        let fx = race_on(&mut g, usize::MAX);
+        assert!(g.shareware_ended());
+        assert_eq!(run_names(&fx).len(), 1);
+        let past: Vec<Key> = keys
+            .borrow()
+            .iter()
+            .copied()
+            .filter(|k| k.1 >= cap)
+            .collect();
+        assert!(past.is_empty(), "built past the cap: {past:?}");
+        // The daily's own tracks up to the cap are still built ahead.
+        let seed = daily::daily_seed(day);
+        assert!(keys.borrow().contains(&(seed, cap - 1, 1)));
+
+        // DEMO plays the whole run, so it still asks for every fork.
+        let (mut g, keys) = asked_game(crate::tier::Tier::Shareware);
+        g.start(42, true);
+        for _ in 0..100_000 {
+            if g.run.as_ref().is_some_and(|r| r.index() >= cap) {
+                break;
+            }
+            frame(&mut g, vec![], vec![]);
+        }
+        assert!(keys.borrow().iter().any(|k| k.1 > cap), "DEMO forks on");
     }
 
     #[test]
