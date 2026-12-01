@@ -21,8 +21,10 @@
 //!   the same timers and stamp. A proof that re-proves to something else
 //!   says whether only its stamp is stale or bad (the same timers: prove
 //!   again to restamp) or its timers moved (both are shown). Exit status 1
-//!   if any is unreadable, has a problem, or (with `--verify`) fails its
-//!   proof.
+//!   if any is unreadable, has a problem, carries a bad stamp (edited or
+//!   damaged since it was proven), or (with `--verify`) fails its proof. A
+//!   stale stamp alone passes without `--verify`: after an epoch bump every
+//!   course reads stale, and only proving again can say if its timers moved.
 //! - `survey` forks every track of N run seeds (the batch's schedule) and
 //!   reports code sizes, and how many prove under the custom rules, how
 //!   long proving takes and why the rest fail: the numbers DESIGN §9 and
@@ -293,6 +295,11 @@ fn check_all(args: &[String]) {
         );
         if !problems.is_empty() {
             line.push_str(&format!(", problems {problems:?}"));
+            bad += 1;
+        }
+        // With --verify, a bad stamp re-proves and is counted below.
+        if !verify && standing == Standing::BadStamp {
+            line.push_str(": edited or damaged since it was proven, prove it again");
             bad += 1;
         }
         if verify && standing != Standing::Unproven {
