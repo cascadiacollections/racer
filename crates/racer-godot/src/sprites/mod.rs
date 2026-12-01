@@ -257,8 +257,9 @@ impl Art {
     /// Every sprite laid out on one sheet, for looking at: the player's
     /// car in every pose (lamps off, then lit), its effects, traffic and
     /// the ghost at every step on tarmac, then each biome's roadside
-    /// things at every step on its own verge, in its own colours.
-    pub fn sheet(&self) -> crate::raster::Canvas {
+    /// things at every step on its own verge, in its own colours. A binary
+    /// PPM.
+    pub fn sheet(&self) -> Vec<u8> {
         type Row<'a> = (&'a crate::palette::Palette, u8, Vec<&'a Sprite>);
         let mut rows: Vec<Row> = Vec::new();
         let meadow = &crate::palette::COLOURS;
@@ -306,20 +307,21 @@ impl Art {
             .iter()
             .map(|r| r.2.iter().map(|s| s.h).max().unwrap_or(0) + 2 * gap)
             .sum();
-        let mut c = crate::raster::Canvas::new(w, h);
-        let mut y = 0;
+        // A canvas has one palette, so each row is its own, stacked.
+        let mut out = format!("P6\n{w} {h}\n255\n").into_bytes();
         for (pal, bg, sprites) in rows {
             let rh = sprites.iter().map(|s| s.h).max().unwrap_or(0) + 2 * gap;
+            let mut c = crate::raster::Canvas::new(w, rh);
             c.set_palette(pal);
-            c.rect(0, y, w, rh, bg);
+            c.rect(0, 0, w, rh, bg);
             let mut x = gap;
             for s in sprites {
-                c.blit(s, x, y + rh - gap - s.h, i32::MAX, false);
+                c.blit(s, x, rh - gap - s.h, i32::MAX, false);
                 x += s.w + gap;
             }
-            y += rh;
+            out.extend(c.rgb());
         }
-        c
+        out
     }
 
     /// Pixels held by every sprite, one byte each.
@@ -474,7 +476,7 @@ mod tests {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/frames");
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join(".gdignore"), "").unwrap();
-        std::fs::write(dir.join("sprite_sheet.ppm"), Art::new().sheet().ppm()).unwrap();
+        std::fs::write(dir.join("sprite_sheet.ppm"), Art::new().sheet()).unwrap();
     }
 
     /// The cost of drawing everything, once, at startup: `cargo test

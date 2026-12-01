@@ -39,6 +39,8 @@ pub const REQUIRED: &[&str] = &[
     "ProjectSettings",
     "RenderingServer",
     "ResourceLoader",
+    "Shader",
+    "ShaderMaterial",
     "Time",
     // Reached without being named: the scene tree and window the node lives
     // in (`get_tree`, `get_window`, `make_input_local`) and what the texture

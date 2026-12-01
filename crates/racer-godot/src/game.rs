@@ -24,7 +24,7 @@ use godot::classes::notify::CanvasItemNotification;
 use godot::classes::{
     AudioStream, AudioStreamPlayer, DisplayServer, Engine, INode2D, Image, ImageTexture, Input,
     InputEvent, InputEventJoypadButton, InputEventKey, InputEventScreenDrag, InputEventScreenTouch,
-    Node2D, Os, ProjectSettings, RenderingServer, ResourceLoader, Time,
+    Node2D, Os, ProjectSettings, RenderingServer, ResourceLoader, Shader, ShaderMaterial, Time,
 };
 use godot::global::{JoyAxis, JoyButton, Key};
 use godot::obj::EngineEnum;
@@ -131,6 +131,10 @@ pub struct Racer {
     redraw: Redraw,
     image: Option<Gd<Image>>,
     texture: Option<Gd<ImageTexture>>,
+    /// Looks the texture's palette indices up as colours (`PALETTE_SHADER`).
+    material: Option<Gd<ShaderMaterial>>,
+    /// The palette last handed to `material`, so it is set only on change.
+    shown_palette: Option<crate::palette::Palette>,
     project_cap: i32,
     /// The window size the bottom inset was read for, and the inset: read
     /// again only when the window changes (it crosses into Java).
@@ -184,6 +188,8 @@ impl INode2D for Racer {
             redraw: Redraw::default(),
             image: None,
             texture: None,
+            material: None,
+            shown_palette: None,
             project_cap: 0,
             inset_for: (0, 0),
             inset: 0,
@@ -207,6 +213,7 @@ impl INode2D for Racer {
 
     fn ready(&mut self) {
         self.project_cap = Engine::singleton().get_max_fps();
+        self.palette_material();
         self.direct_to_screen();
         self.load_saved_ghosts();
         self.load_saved_daily();
@@ -1023,24 +1030,63 @@ impl Racer {
         }
     }
 
-    /// Hand the canvas to the GPU: the image updated in place when the size
-    /// is unchanged, made anew when it is not.
+    /// Draw the node through `PALETTE_SHADER`, so the texture can hold
+    /// palette indices.
+    fn palette_material(&mut self) {
+        let mut shader = Shader::new_gd();
+        shader.set_code(PALETTE_SHADER);
+        let mut material = ShaderMaterial::new_gd();
+        material.set_shader(&shader);
+        self.base_mut().set_material(&material);
+        self.material = Some(material);
+    }
+
+    /// Hand the canvas to the GPU: its indices as one byte a pixel (the
+    /// image updated in place when the size is unchanged, made anew when it
+    /// is not), and its palette to the shader when that changed.
     fn upload(&mut self) {
+        let pal = *self.canvas.palette();
+        if self.shown_palette != Some(pal) {
+            if let Some(m) = self.material.as_mut() {
+                let colours: PackedColorArray = pal
+                    .iter()
+                    .map(|c| Color::from_rgba8(c[0], c[1], c[2], c[3]))
+                    .collect();
+                m.set_shader_parameter("palette", &colours.to_variant());
+                self.shown_palette = Some(pal);
+            }
+        }
         let (w, h) = (self.canvas.w, self.canvas.h);
-        let bytes = PackedByteArray::from(self.canvas.bytes());
+        let bytes = PackedByteArray::from(self.canvas.indices());
         let same = self
             .image
             .as_ref()
             .is_some_and(|i| i.get_width() == w && i.get_height() == h);
         if same {
             if let (Some(image), Some(texture)) = (self.image.as_mut(), self.texture.as_mut()) {
-                image.set_data(w, h, false, Format::RGBA8, &bytes);
+                image.set_data(w, h, false, Format::R8, &bytes);
                 texture.update(&*image);
             }
-        } else if let Some(image) = Image::create_from_data(w, h, false, Format::RGBA8, &bytes) {
+        } else if let Some(image) = Image::create_from_data(w, h, false, Format::R8, &bytes) {
             self.texture = ImageTexture::create_from_image(&image);
             self.image = Some(image);
         }
         self.base_mut().queue_redraw();
     }
 }
+
+/// The frame is uploaded as palette indices (`R8`, a quarter of RGBA's
+/// bytes and of the driver's per-upload conversion on Mali); this colours
+/// each one from the 16-colour palette `upload` sets. Nearest filtering
+/// (project-wide) keeps every sample a whole index.
+const PALETTE_SHADER: &str = r#"
+shader_type canvas_item;
+render_mode unshaded, blend_disabled;
+
+uniform vec4 palette[16];
+
+void fragment() {
+	int i = int(texture(TEXTURE, UV).r * 255.0 + 0.5);
+	COLOR = palette[clamp(i, 0, 15)];
+}
+"#;
