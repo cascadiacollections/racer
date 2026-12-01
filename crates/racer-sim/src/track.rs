@@ -666,12 +666,11 @@ impl Builder {
         let r = segs as f64 * SEG_LEN / 2.0;
         let mid = start as f64 * SEG_LEN + r;
         let end = (start + segs).min(self.segments.len());
-        for i in start..end {
+        for (i, s) in self.segments.iter_mut().enumerate().take(end).skip(start) {
             let z0 = i as f64 * SEG_LEN;
             let y0 = height * crate::dmath::bump(z0 - mid, r);
             let y1 = height * crate::dmath::bump(z0 + SEG_LEN - mid, r);
             let p = crate::dmath::round((y1 - y0) / SEG_LEN * 1000.0);
-            let s = &mut self.segments[i];
             s.pitch_milli = (s.pitch_milli as f64 + p).clamp(-300.0, 300.0) as i16;
         }
         self
