@@ -7,7 +7,8 @@
 //! gathers input into [`input::Intents`], hands it to [`app::Game`], applies
 //! the [`app::Effect`]s that come back, and if [`frame::Redraw`] says the
 //! frame changed, [`screens`] (with [`render`]) paints the game into one
-//! [`raster::Canvas`], which is uploaded as one texture.
+//! [`raster::Canvas`], which is uploaded as R8 strips, an unchanged strip
+//! left on the GPU.
 //!
 //! ```text
 //! entry      lib            the GDExtension entry point
@@ -25,6 +26,7 @@
 //!            raster, font,  the canvas, the bitmap fonts, the 16 colours,
 //!            palette,       procedural placeholder sprites at fixed sizes
 //!            sprites
+//!            upload         which R8 strips of the frame to upload
 //! pacing     frame, layout  redraw flag, menu frame cap; the portrait layout
 //! dev        profiling      opt-in (`--features profiling`) frame timing
 //! ```
@@ -62,6 +64,7 @@ pub mod sprites;
 pub mod tier;
 pub mod touch;
 pub mod track_store;
+pub mod upload;
 
 struct RacerExtension;
 

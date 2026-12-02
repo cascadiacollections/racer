@@ -4,7 +4,8 @@
 //! Every two seconds of racing, one log line: the raster (painting the
 //! canvas and laying out its buttons) mean and 95th percentile, the upload
 //! (handing the canvas to the GPU: `Image::set_data` and
-//! `ImageTexture::update`, which re-specifies the texture), the whole
+//! `ImageTexture::update` for each strip whose bytes changed, which
+//! re-specifies that strip), the whole
 //! `process` call, the frame interval the engine delivered and the fps it
 //! implies, plus where the car is (track, segment, CREST/DRIFT flags), so a
 //! screenshot can be timed from the log. On Android it lands in logcat

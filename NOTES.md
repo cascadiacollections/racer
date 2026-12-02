@@ -745,10 +745,8 @@ target; display latching is unchanged.
 
 Tried and dropped: two textures uploaded in turn (so an upload never
 re-specifies the texture the GPU may still read) cut the upload by about
-0.02 ms, inside the noise. Not tried: uploading palette indices (8-bit, a
-quarter of the bytes and of the driver's conversion) with a palette-lookup
-canvas shader; the upload is the largest CPU item left, but it needs the
-canvas to keep indices and a shader on the stripped engine.
+0.02 ms, inside the noise. Uploading the frame as palette indices landed
+in #66; #44 is done.
 
 ## Cheaper proofs (2026-11-25)
 
@@ -812,8 +810,9 @@ batch and the builders already run one proof per core.
 
 ## Palette-index upload (2026-12-01, #44)
 
-The frame is now uploaded as palette indices: the canvas keeps one byte a
-pixel (it only ever drew the sixteen palette colours, DESIGN §5), the
+#44 is done: it landed in #66. The frame is uploaded as palette indices:
+the canvas keeps one byte a pixel (it only ever drew the sixteen palette
+colours, DESIGN §5), the
 texture is `R8`, and the node draws it through a canvas shader that looks
 each index up in a 16-colour uniform. The palette is set on the material
 only when it changes (a biome or a season). The frame is a quarter of the
@@ -871,6 +870,21 @@ Again every candidate run beat every baseline run on upload and `process`.
 Not measured: GPU time (the tablet's GPU counters need root). The shader adds
 one array lookup to the pass that already sampled the texture. iOS has not
 run this yet.
+
+## Upload only the strips that changed (2026-12-02)
+
+`ImageTexture::update` still re-specifies the whole image with
+`glTexImage2D`. Godot 4.7 has no partial-update call, so the frame is
+several R8 strips of 32 rows (the last one shorter) and a strip whose
+bytes match the previous upload is not updated. An unchanged frame skips
+`update` entirely. The 16-colour shader is the same one: each strip is
+drawn with it, nearest-sampled, at its row, and the strips tile the
+buffer.
+
+Engine-free, on the showcase track at 400 rows: redrawing a still scene
+dirties nothing, and 30 steps of half a metre each left the bottom strip
+(the pad) clean and never dirtied every strip. Most of a racing frame
+stays on the GPU. Not measured on a phone.
 
 ## What Salt Line's December 2026 profiling passes do and do not carry over
 

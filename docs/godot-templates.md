@@ -1,7 +1,7 @@
 # The stripped Godot engine
 
-racer draws every pixel in Rust (`crates/racer-godot`) and hands Godot one
-texture a frame and the input events. The official export templates carry
+racer draws every pixel in Rust (`crates/racer-godot`) and hands Godot the
+painted frame and the input events. The official export templates carry
 the whole engine anyway: 3D, physics, navigation, XR, Vulkan, the text
 shaping stack, every image and audio codec. On Android that is a 71 MB
 `libgodot_android.so`, and racer's Gradle export stores it uncompressed (so

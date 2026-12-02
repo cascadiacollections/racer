@@ -995,6 +995,44 @@ pub(crate) mod tests {
         c
     }
 
+    #[test]
+    fn a_still_frame_skips_the_upload_and_a_step_leaves_the_pad_strip() {
+        let track = showcase();
+        let mut s = scene(&track, 80.0, 0.0, 0);
+        let first = draw(&s, 400);
+        let plan = crate::upload::strips(first.h);
+        let again = draw(&s, 400);
+        assert!(
+            crate::upload::dirty_strips(first.indices(), again.indices(), first.w, &plan)
+                .is_empty(),
+            "the same scene uploaded again"
+        );
+        let mut prev = first;
+        let mut dirty_sum = 0;
+        for _ in 0..30 {
+            s.car.z += 0.5;
+            s.tick += 1;
+            s.timer = s.timer.saturating_sub(1);
+            let next = draw(&s, 400);
+            let dirty = crate::upload::dirty_strips(prev.indices(), next.indices(), next.w, &plan);
+            assert!(
+                dirty.len() < plan.len(),
+                "a step re-uploaded every strip: {dirty:?}"
+            );
+            assert!(
+                !dirty.contains(&(plan.len() - 1)),
+                "the bottom strip changed while the pad was untouched"
+            );
+            dirty_sum += dirty.len();
+            prev = next;
+        }
+        assert!(
+            dirty_sum * 2 < 30 * plan.len(),
+            "a step dirtied most strips ({dirty_sum} over 30 frames of {})",
+            plan.len()
+        );
+    }
+
     /// A drift corner with a gravel run-in, a crest and traffic: one of
     /// everything the renderer knows.
     pub(crate) fn showcase() -> Track {

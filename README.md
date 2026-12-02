@@ -225,7 +225,7 @@ godot/                scenes and the platform glue
   until the epoch is bumped (NOTES.md, "Sim epochs").
 - **Rendering.** The classic scanline road, rastered in Rust into a portrait
   buffer 180 px wide (320–400 tall, following the phone's aspect) and uploaded
-  as one texture; golden-frame digests pin it.
+  as R8 strips, an unchanged strip left on the GPU; golden-frame digests pin it.
 - **Pacing.** 120 Hz on a charger, 60 on battery, backing off when the phone
   runs hot, through [godot-device-power](https://github.com/KevinTCoughlin/godot-device-power);
   menus idle at 30.
