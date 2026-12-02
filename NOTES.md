@@ -833,7 +833,7 @@ baseline's, pixel for pixel, outside the debug overlay's text.
 
 Measured on a Lenovo Tab (TB336FU: MediaTek mt6835, Mali-G57, 1600×2560
 at 90 Hz, Android 16; landscape, so the system letterboxes the portrait
-game), not the Galaxy A16, which is still the floor to check. Release +
+game), then on the Galaxy A16 (below). Release +
 `--features profiling` exports of the stripped engine as a separate
 `com.cascadiacollections.racer.profile` package, `--racer-profile-seed=7`,
 80 s runs alternating baseline (main 0a8f282) and candidate, 4 each, every
@@ -851,7 +851,23 @@ status 0 throughout; on USB power with the battery at 9–14% and charging.
 | Frame interval | 11.131 ms | 11.129 ms | none (90 fps) |
 | PSS | 222 MB | 217 MB | noise |
 
-Every candidate run beat every baseline run on upload and `process`. Not
-measured: GPU time (the tablet's GPU counters need root). The shader adds
+Every candidate run beat every baseline run on upload and `process`.
+
+The same A/B on the Galaxy A16 (SM-A166U1, the floor), against the same
+main, on USB power at 100% battery, thermal status 0 throughout:
+
+| A16, 4 runs each (mean) | Baseline | Indices | Change |
+| --- | ---: | ---: | ---: |
+| Upload mean | 0.661 ms | 0.478 ms | −28% |
+| Upload p95 (window mean) | 0.914 ms | 0.622 ms | −32% |
+| Raster mean | 0.906 ms | 0.883 ms | −3% |
+| `process` mean | 1.662 ms | 1.459 ms | −12% |
+| `process` p95 (window mean) | 1.949 ms | 1.640 ms | −16% |
+| App CPU (`/proc` utime+stime) | 62.2% of a core | 62.7% | noise |
+| Frame interval | 11.111 ms | 11.113 ms | none (90 fps) |
+| PSS | 144.8 MB | 139.3 MB | −5.5 MB |
+
+Again every candidate run beat every baseline run on upload and `process`.
+Not measured: GPU time (the tablet's GPU counters need root). The shader adds
 one array lookup to the pass that already sampled the texture. iOS has not
 run this yet.
