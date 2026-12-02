@@ -299,6 +299,8 @@ jobs:
       # workflow (godot-4.8-trial.yml) must stay dispatch-only. No download.
       - name: godot 4.8 trial pin
         run: python3 tools/godot_48_trial.py self-test
+      - name: test the simpleperf runner's reading of its output
+        run: python3 -m unittest discover -s tools -p test_android_simpleperf.py -v
 
   deny:
     name: cargo-deny

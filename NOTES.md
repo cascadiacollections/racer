@@ -871,3 +871,37 @@ Again every candidate run beat every baseline run on upload and `process`.
 Not measured: GPU time (the tablet's GPU counters need root). The shader adds
 one array lookup to the pass that already sampled the texture. iOS has not
 run this yet.
+
+## What Salt Line's December 2026 profiling passes do and do not carry over
+
+Salt Line took three steps on the same A16 after this (its NOTES §11):
+tracking written columns as tiles, keeping unchanged strips of its overlay
+from frame to frame, and sending a small inset of a strip instead of the
+strip. All three rest on most of its frame not changing from one frame to
+the next. Here the road moves every frame, so every pixel is drawn and the
+whole 180×390 index frame goes up each time: there is nothing to keep, and
+at one byte a pixel the upload is already 70 KB. None of the three ports.
+
+What does carry over:
+
+- **The measuring.** `just android-simpleperf stat|record`
+  (`tools/android_simpleperf.py`, shared with Salt Line) counts the GL
+  thread's instructions and cycles and profiles it by function, without
+  root. The simpleperf figures above were taken by hand the same way; the
+  tool records how (attach with `--app`; name the game's frames from an
+  unstripped library of the same build).
+- **Which number to trust.** Instructions per frame barely vary between
+  runs, so they settle a change to the amount of work. A change to memory
+  traffic (fewer bytes cleared, compared or copied) moves cycles and time
+  far more than instructions: Salt Line's kept strips cut `process` time
+  22% for 4% fewer instructions. Read all three before calling a change
+  good or bad.
+- **Look at the tail, not only the mean.** That same change first made the
+  slowest twentieth of frames slower while the mean fell, because frames
+  that changed everything paid for the bookkeeping on top of the drawing.
+  The `racer-prof` lines print p95 beside the mean for this reason.
+- **Small per-call arithmetic adds up.** Three integer divisions for each
+  small drawing call were a visible share of a pass on the A16's little
+  cores; a table or a shift removed them. `raster.rs` here indexes rows
+  directly and has no such bookkeeping, so there is nothing to fix now, but
+  it is the first thing to check if per-call tracking is ever added.
