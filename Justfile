@@ -179,6 +179,12 @@ android profile="debug" features="": (android-apk profile features)
     "{{ adb }}" shell input keyevent KEYCODE_WAKEUP
     "{{ adb }}" shell monkey -p {{ package }} -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1
 
+# Count (`stat`) or sample (`record`) the installed build's GL thread with
+# simpleperf (tools/android_simpleperf.py says what each prints and how to
+# build so that `record` can name the game's functions).
+android-simpleperf *args:
+    python3 tools/android_simpleperf.py --adb "{{ adb }}" {{ args }}
+
 # Play the determinism corpus on the attached phone (arm64) and fail unless
 # its digest equals this machine's: the sim must agree bit for bit across
 # CPUs, not just across the CI OS matrix (DESIGN §6).
