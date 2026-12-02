@@ -6,10 +6,12 @@
 //! ([`crate::sprites`]) and copied 1:1. The only blending is ordered
 //! dithering between two palette colours ([`Canvas::dither_span`]).
 //!
-//! Drawing takes palette indices; the canvas turns each into RGBA through
-//! its current table ([`Canvas::set_palette`]: the meadow's unless a biome's
-//! is set), so a biome repaints the same indices without the drawing code
-//! knowing.
+//! The canvas keeps palette indices, one byte a pixel, and its current
+//! table ([`Canvas::set_palette`]: the meadow's unless a biome's is set).
+//! The table colours the whole frame: the GPU looks each index up when the
+//! texture is drawn (`game.rs`), so the upload is a quarter of the RGBA
+//! bytes and a biome repaints the same indices without the drawing code
+//! knowing. [`Canvas::rgba`] expands a frame for tests, digests and PPMs.
 //!
 //! Engine-free: the bytes are handed to Godot by `game.rs`.
 
@@ -78,7 +80,7 @@ impl Sprite {
     }
 }
 
-/// An RGBA8 image, row by row.
+/// A frame of palette indices, row by row, and the palette that colours it.
 #[derive(Clone)]
 pub struct Canvas {
     /// Width in pixels.
@@ -96,7 +98,7 @@ impl Canvas {
         let mut c = Canvas {
             w,
             h,
-            px: vec![0; (w * h * 4) as usize],
+            px: vec![0; (w * h) as usize],
             pal: COLOURS,
         };
         c.fill(crate::palette::INK);
@@ -113,9 +115,8 @@ impl Canvas {
         }
     }
 
-    /// Paint with `p` from now on: a biome's colours (DESIGN §5.1). What is
-    /// already painted keeps its colours, so a frame sets its palette
-    /// before it draws.
+    /// Colour the frame with `p`: a biome's colours (DESIGN §5.1). It
+    /// recolours what is already painted too, since only indices are kept.
     pub fn set_palette(&mut self, p: &Palette) {
         self.pal = *p;
     }
@@ -125,41 +126,44 @@ impl Canvas {
         &self.pal
     }
 
-    /// The colour of index `i` in the current palette; an index past the
-    /// last clamps to it rather than panic.
+    /// The index kept for `i`: an index past the last clamps to it rather
+    /// than panic.
     #[inline]
-    fn rgba(&self, i: u8) -> Rgba {
-        self.pal[(i as usize).min(15)]
+    fn index(i: u8) -> u8 {
+        i.min(15)
     }
 
-    /// The bytes, `w * h * 4`, for the texture upload.
-    pub fn bytes(&self) -> &[u8] {
+    /// The indices, `w * h`, for the texture upload.
+    pub fn indices(&self) -> &[u8] {
         &self.px
+    }
+
+    /// The frame as RGBA8, `w * h * 4` bytes, in the current palette.
+    pub fn rgba(&self) -> Vec<u8> {
+        let mut out = Vec::with_capacity(self.px.len() * 4);
+        for &i in &self.px {
+            out.extend_from_slice(&self.pal[i as usize]);
+        }
+        out
     }
 
     /// Fill everything with palette colour `c`.
     pub fn fill(&mut self, c: u8) {
-        let c = self.rgba(c);
-        for p in self.px.as_chunks_mut::<4>().0 {
-            p.copy_from_slice(&c);
-        }
+        self.px.fill(Self::index(c));
     }
 
     /// Set one pixel; off-canvas writes are dropped.
     #[inline]
     pub fn put(&mut self, x: i32, y: i32, c: u8) {
         if x >= 0 && y >= 0 && x < self.w && y < self.h {
-            let i = ((y * self.w + x) * 4) as usize;
-            let c = self.rgba(c);
-            self.px[i..i + 4].copy_from_slice(&c);
+            self.px[(y * self.w + x) as usize] = Self::index(c);
         }
     }
 
     /// The pixel at `(x, y)`; transparent black off the canvas.
     pub fn get(&self, x: i32, y: i32) -> Rgba {
         if x >= 0 && y >= 0 && x < self.w && y < self.h {
-            let i = ((y * self.w + x) * 4) as usize;
-            [self.px[i], self.px[i + 1], self.px[i + 2], self.px[i + 3]]
+            self.pal[self.px[(y * self.w + x) as usize] as usize]
         } else {
             [0, 0, 0, 0]
         }
@@ -174,14 +178,8 @@ impl Canvas {
         if a >= b {
             return;
         }
-        let c = self.rgba(c);
-        let row = (y * self.w) as usize * 4;
-        for p in self.px[row + a as usize * 4..row + b as usize * 4]
-            .as_chunks_mut::<4>()
-            .0
-        {
-            p.copy_from_slice(&c);
-        }
+        let row = (y * self.w) as usize;
+        self.px[row + a as usize..row + b as usize].fill(Self::index(c));
     }
 
     /// Like [`span`](Self::span), dithering between `a` and `b`: `frac16`
@@ -194,19 +192,17 @@ impl Canvas {
         if start >= end {
             return;
         }
-        // Resolve the palette and Bayer row once, then copy RGBA pixels
-        // directly into the already-clipped row.
-        let colours = [self.rgba(a), self.rgba(b)];
+        // Resolve the indices and Bayer row once, then write straight into
+        // the already-clipped row.
+        let pair = [Self::index(a), Self::index(b)];
         let thresholds = BAYER[y as usize & 3];
-        let row = y as usize * self.w as usize * 4;
-        for (offset, pixel) in self.px[row + start as usize * 4..row + end as usize * 4]
-            .as_chunks_mut::<4>()
-            .0
+        let row = y as usize * self.w as usize;
+        for (offset, pixel) in self.px[row + start as usize..row + end as usize]
             .iter_mut()
             .enumerate()
         {
             let x = start as usize + offset;
-            pixel.copy_from_slice(&colours[(thresholds[x & 3] < frac16) as usize]);
+            *pixel = pair[(thresholds[x & 3] < frac16) as usize];
         }
     }
 
@@ -244,12 +240,11 @@ impl Canvas {
         for yy in y.max(0)..y_end {
             let row = (yy - y) as usize * s.w as usize;
             let src = &s.px[row..row + s.w as usize];
-            let dst = (yy * self.w + x) as isize * 4;
+            let dst = (yy * self.w + x) as isize;
             for sx in sx0..sx1 {
                 let c = src[if flip { s.w - 1 - sx } else { sx } as usize];
                 if c != Sprite::CLEAR {
-                    let i = (dst + sx as isize * 4) as usize;
-                    self.px[i..i + 4].copy_from_slice(&self.pal[(c as usize).min(15)]);
+                    self.px[(dst + sx as isize) as usize] = Self::index(c);
                 }
             }
         }
@@ -308,33 +303,42 @@ impl Canvas {
         }
     }
 
-    /// FNV-1a of the bytes, with the size: a frame's identity for golden
-    /// tests.
+    /// FNV-1a of the frame's RGBA bytes, with the size: a frame's identity
+    /// for golden tests (the same digest as when the canvas kept RGBA).
     pub fn digest(&self) -> u64 {
         let mut h = racer_sim::hash::Hasher::new();
         h.write_i32(self.w);
         h.write_i32(self.h);
-        for b in &self.px {
-            h.write_u8(*b);
+        for &i in &self.px {
+            for b in self.pal[i as usize] {
+                h.write_u8(b);
+            }
         }
         h.finish()
     }
 
     /// Whether every pixel is a colour of the current palette.
     pub fn palette_only(&self) -> bool {
-        self.px
+        self.rgba()
             .as_chunks::<4>()
             .0
             .iter()
             .all(|p| self.pal.contains(p))
     }
 
+    /// The frame's pixels as RGB bytes, row by row.
+    pub fn rgb(&self) -> Vec<u8> {
+        let mut out = Vec::with_capacity(self.px.len() * 3);
+        for &i in &self.px {
+            out.extend_from_slice(&self.pal[i as usize][..3]);
+        }
+        out
+    }
+
     /// The frame as a binary PPM, for eyeballing golden frames.
     pub fn ppm(&self) -> Vec<u8> {
         let mut out = format!("P6\n{} {}\n255\n", self.w, self.h).into_bytes();
-        for p in self.px.as_chunks::<4>().0 {
-            out.extend_from_slice(&p[..3]);
-        }
+        out.extend(self.rgb());
         out
     }
 }
@@ -350,7 +354,7 @@ mod tests {
         c.put(0, 0, GRASS_LT);
         assert_eq!(c.get(0, 0), COLOURS[GRASS_LT as usize]);
         c.set_palette(&ALPINE);
-        assert!(!c.palette_only(), "meadow grass is not an alpine colour");
+        assert_eq!(c.get(0, 0), ALPINE[GRASS_LT as usize], "repainted");
         c.put(0, 0, GRASS_LT);
         c.resize(4, 4);
         assert_eq!(c.get(0, 0), ALPINE[GRASS_LT as usize]);
@@ -413,7 +417,7 @@ mod tests {
                     for x in x0..x1 {
                         expected.put(x, y, if dither_on(x, y, frac) { WHITE } else { RED });
                     }
-                    assert_eq!(actual.bytes(), expected.bytes());
+                    assert_eq!(actual.indices(), expected.indices());
                 }
             }
         }

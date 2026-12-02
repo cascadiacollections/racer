@@ -809,3 +809,65 @@ drive whenever no later choice reached back past the car (about a ninth
 of a search), but keeping a trace per branch costs about what it saves.
 The human trials of one loadout are independent and would thread, but the
 batch and the builders already run one proof per core.
+
+## Palette-index upload (2026-12-01, #44)
+
+The frame is now uploaded as palette indices: the canvas keeps one byte a
+pixel (it only ever drew the sixteen palette colours, DESIGN §5), the
+texture is `R8`, and the node draws it through a canvas shader that looks
+each index up in a 16-colour uniform. The palette is set on the material
+only when it changes (a biome or a season). The frame is a quarter of the
+bytes, and the driver's linear-to-block conversion on Mali converts a
+quarter as much. Writes in the rasteriser are a byte, not four.
+`Canvas::set_palette` now recolours what is already painted (only indices
+are kept); a frame sets one palette anyway, and the sprite sheet, the one
+place that mixed palettes on a canvas, draws each row on its own canvas.
+`Canvas::digest` hashes the expanded RGBA, so every golden digest is
+unchanged.
+
+Correctness: on the tablet, a screenshot of the race had only palette
+colours (14 of the 16 on screen, no off-palette pixel among 1.4 M). On
+the desktop (Radeon 860M, GL), Movie Maker frames (`--write-movie
+--fixed-fps 30`, 150 frames of `--racer-bench`) are identical to the
+baseline's, pixel for pixel, outside the debug overlay's text.
+
+Measured on a Lenovo Tab (TB336FU: MediaTek mt6835, Mali-G57, 1600×2560
+at 90 Hz, Android 16; landscape, so the system letterboxes the portrait
+game), then on the Galaxy A16 (below). Release +
+`--features profiling` exports of the stripped engine as a separate
+`com.cascadiacollections.racer.profile` package, `--racer-profile-seed=7`,
+80 s runs alternating baseline (main 0a8f282) and candidate, 4 each, every
+two-second racing window (the seed drives both the same way). Thermal
+status 0 throughout; on USB power with the battery at 9–14% and charging.
+
+| Tablet, 4 runs each (mean) | Baseline | Indices | Change |
+| --- | ---: | ---: | ---: |
+| Upload mean | 0.349 ms | 0.206 ms | −41% |
+| Upload p95 (window mean) | 0.430 ms | 0.250 ms | −42% |
+| Raster mean | 0.815 ms | 0.782 ms | −4% |
+| `process` mean | 1.240 ms | 1.065 ms | −14% |
+| `process` p95 (window mean) | 1.400 ms | 1.193 ms | −15% |
+| App CPU (`/proc` utime+stime) | 51.6% of a core | 50.2% | −1.4 points |
+| Frame interval | 11.131 ms | 11.129 ms | none (90 fps) |
+| PSS | 222 MB | 217 MB | noise |
+
+Every candidate run beat every baseline run on upload and `process`.
+
+The same A/B on the Galaxy A16 (SM-A166U1, the floor), against the same
+main, on USB power at 100% battery, thermal status 0 throughout:
+
+| A16, 4 runs each (mean) | Baseline | Indices | Change |
+| --- | ---: | ---: | ---: |
+| Upload mean | 0.661 ms | 0.478 ms | −28% |
+| Upload p95 (window mean) | 0.914 ms | 0.622 ms | −32% |
+| Raster mean | 0.906 ms | 0.883 ms | −3% |
+| `process` mean | 1.662 ms | 1.459 ms | −12% |
+| `process` p95 (window mean) | 1.949 ms | 1.640 ms | −16% |
+| App CPU (`/proc` utime+stime) | 62.2% of a core | 62.7% | noise |
+| Frame interval | 11.111 ms | 11.113 ms | none (90 fps) |
+| PSS | 144.8 MB | 139.3 MB | −5.5 MB |
+
+Again every candidate run beat every baseline run on upload and `process`.
+Not measured: GPU time (the tablet's GPU counters need root). The shader adds
+one array lookup to the pass that already sampled the texture. iOS has not
+run this yet.

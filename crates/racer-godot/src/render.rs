@@ -1088,9 +1088,11 @@ pub(crate) mod tests {
             // A biome's scenery shows: some pixel is one of its own
             // scenery colours, not one any other biome has.
             if *b != Biome::Meadow {
-                let mut meadow = c.clone();
-                meadow.set_palette(&COLOURS);
-                assert!(!meadow.palette_only(), "{b:?} shows its colours");
+                let rgba = c.rgba();
+                assert!(
+                    rgba.as_chunks::<4>().0.iter().any(|p| !COLOURS.contains(p)),
+                    "{b:?} shows its colours"
+                );
             }
         }
         for (i, (a, x)) in frames.iter().enumerate() {
