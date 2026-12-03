@@ -12,6 +12,13 @@ fn check_verify(code: &str) -> Output {
         .unwrap()
 }
 
+fn check(code: &str) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_layout"))
+        .args(["check", code])
+        .output()
+        .unwrap()
+}
+
 /// After an epoch bump every course reads `Stale` and re-proves; whether its
 /// timers moved is the question. A stale or bad stamp on unchanged timers
 /// is "same timers", not "other timers", and still fails the check.
@@ -44,4 +51,39 @@ fn check_verify_tells_a_new_stamp_from_new_timers() {
     let secs = |t: u32| format!("{:.2}", t as f64 / racer_sim::TICKS_PER_SEC as f64);
     assert!(text.contains(&secs(proof.allot_ticks[0])), "{text}");
     assert!(text.contains(&secs(proof.allot_ticks[0] + 30)), "{text}");
+}
+
+/// Without `--verify`, nothing is proven again, so the standing is all the
+/// check has. A bad stamp means the layout was edited or damaged after it
+/// was proven, and fails; a stale one is what every course reads after an
+/// epoch bump, and passes.
+#[test]
+fn check_fails_a_bad_stamp_and_passes_a_stale_one() {
+    let course = bundled::layouts().remove(0);
+    let out = check(&course.to_code().unwrap());
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+
+    let mut bad = course.clone();
+    bad.proof.as_mut().unwrap().stamp ^= 1;
+    assert_eq!(bad.standing(), Standing::BadStamp);
+    let out = check(&bad.to_code().unwrap());
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(out.status.code(), Some(1), "{text}");
+    assert!(text.contains("prove it again"), "{text}");
+
+    let mut stale = course.clone();
+    stale.proof.as_mut().unwrap().epoch = racer_sim::SIM_EPOCH + 1;
+    assert_eq!(stale.standing(), Standing::Stale);
+    let out = check(&stale.to_code().unwrap());
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stdout)
+    );
 }
