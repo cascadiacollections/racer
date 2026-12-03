@@ -117,6 +117,26 @@ are not on it: platform APIs register after extensions initialise, so the
    by CI.
 5. Merge; the workflow publishes the build for the new key; pin it (below).
 
+## Patches
+
+`tools/godot_patches/*.patch` are changes to the Godot source itself,
+applied in name order for the length of the build and taken off again
+after it, so the source tree is the tag before and after. They are part of
+the key: a new or changed patch is a new engine, published and pinned like
+any other. A patch that no longer applies fails the build.
+
+Each patch says at its top what it does and why. There is one:
+
+| Patch | What it does |
+| --- | --- |
+| `0001-gles3-update-2d-textures-in-place` | `RenderingServer.texture_2d_update()` writes into the texture's storage (`glTexSubImage2D`) instead of giving it new storage on every call (`glTexImage2D`). racer uploads its frame through that call every frame. On a Galaxy A16 the upload went from 0.400 to 0.263 ms a frame (NOTES, "The engine's upload, patched"). |
+
+Only the stripped Android engine carries them. Every other platform, and
+an Android export that falls back to the official engine, runs unpatched
+Godot, so a patch must only make something faster, never change what the
+game sees. A patch worth keeping is worth sending upstream; drop it here
+when a Godot release has it.
+
 ## Building it
 
 ```sh
@@ -194,6 +214,8 @@ only release templates are built.
    refs/tags/<version>-stable`) along with the editor and templates.
 2. New modules default to enabled; check the new version's `modules/` list
    and `SConstruct` options for anything worth adding to the profile.
+   Rebase each patch in `tools/godot_patches` onto the new tag, or drop one
+   the new version has taken.
 3. Build and test locally, merge, let the workflow publish, pin it. Until
    then release exports fall back to the official engine, with the warning.
 

@@ -997,6 +997,38 @@ it redraws only when the engine thinks something changed, and the frame's
 texture is updated in place without asking the node to draw again (#67):
 not worth the risk of a screen that does not refresh.
 
+## The engine's upload, patched (2026-12-03)
+
+After #66 and #67 the upload was one `texture_2d_update` of a 70 KB R8
+image a frame, and "mostly fixed cost". The fixed cost is the engine's:
+`TextureStorage::_texture_set_data` ends in `glTexImage2D`, which gives the
+texture new storage on every call, so Mali allocated and freed a texture's
+worth of memory each frame. `tools/godot_patches/0001` makes an update of an
+uncompressed 2D texture whose storage already has the image's size, format
+and mipmap count go through `glTexSubImage2D` instead
+(docs/godot-templates.md, "Patches").
+
+Galaxy A16, the same game build on the pinned engine and on the patched
+one (the unpatched local build is the pinned engine byte for byte), four
+alternating 80 s racing runs each:
+
+| ms a frame | pinned | patched | |
+| --- | ---: | ---: | ---: |
+| upload, mean | 0.400 | 0.263 | −34% |
+| upload, p95 | 0.505 | 0.333 | −34% |
+| `process`, mean | 0.769 | 0.640 | −17% |
+| `process`, p95 | 0.958 | 0.811 | −15% |
+| raster | 0.271 | 0.277 | |
+
+Every patched run beat every pinned run on all four. Whole-process CPU did
+not move outside its spread (56.7% to 56.3% of a core, runs 55.1 to 57.1),
+and neither did memory: the gain is time on the drawing thread, which is
+where a late frame comes from.
+
+Not checked: any GPU but the A16's Mali-G57. racer has no check that the
+screen shows the bytes it drew; Salt Line's profiling build does, and the
+same patch passes it there on the same phone, in all three scenes.
+
 ## What Salt Line's December 2026 profiling passes do and do not carry over
 
 Salt Line took three steps on the same A16 after this (its NOTES §11):
