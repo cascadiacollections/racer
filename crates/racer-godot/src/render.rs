@@ -340,6 +340,134 @@ fn cloud_at(bx: i32, y: i32, blobs: &[(i32, i32, i32, i32)]) -> Option<u8> {
     hit
 }
 
+/// The sky's rows as last drawn: the dithered gradient, the clouds over it,
+/// and over those the horizon's backdrop but for what moves by itself
+/// ([`scenery::backdrop_still`]), for one look, view and background shift.
+///
+/// Drawn afresh every frame they were most of a race frame's raster: the
+/// gradient is dithered pixel by pixel, every pixel of a cloud's rows is
+/// tested against its blobs, and the backdrop's layers are worked out
+/// column by column. But none of it depends on where the car is, only on
+/// the look, the horizon, the view's size and `bg_shift`, which stands
+/// still on a straight. So the gradient and the clouds (one period wide)
+/// are drawn once, the whole is composed again only when `bg_shift` moves,
+/// and a sky row is a copy. The backdrop is drawn as if every row above
+/// the horizon were sky: it paints only sky rows and never reads the
+/// canvas, so the rows a rising road hides are simply not copied.
+struct Sky {
+    /// `(horizon, width, view height, clouds)` the gradient and the clouds
+    /// were drawn for.
+    key: Option<(i32, i32, i32, bool)>,
+    /// The gradient: `horizon` rows of `width` indices.
+    gradient: Vec<u8>,
+    /// The clouds: `horizon` rows of [`CLOUD_PERIOD`] indices, [`NO_CLOUD`]
+    /// where there is none; and which rows have any.
+    clouds: Vec<u8>,
+    cloudy: Vec<bool>,
+    /// The look and background shift `sky` was composed for.
+    composed: Option<(Look, i32)>,
+    /// The sky as drawn: its first `horizon` rows.
+    sky: Canvas,
+    /// One row being composed.
+    over: Vec<u8>,
+}
+
+/// In [`Sky::clouds`]: no cloud here.
+const NO_CLOUD: u8 = u8::MAX;
+
+impl Default for Sky {
+    fn default() -> Self {
+        Sky {
+            key: None,
+            gradient: Vec::new(),
+            clouds: Vec::new(),
+            cloudy: Vec::new(),
+            composed: None,
+            sky: Canvas::new(1, 1),
+            over: Vec::new(),
+        }
+    }
+}
+
+impl Sky {
+    /// Bring the sky up to date for this view, look and background shift,
+    /// and return its rows: `v.horizon` of them, `v.w` indices each.
+    fn keep(&mut self, v: &RoadView, look: Look, bg_shift: i32) -> &[u8] {
+        let (horizon, w) = (v.horizon, v.w);
+        let (hz, wu) = (horizon.max(0) as usize, w.max(0) as usize);
+        let clouds = scenery::has_clouds(look);
+        if self.key != Some((horizon, w, v.h, clouds)) {
+            // The gradient exactly as `road_rows` used to draw it: through
+            // the canvas's own dither.
+            self.sky = Canvas::new(w.max(1), horizon.max(1));
+            for y in 0..horizon {
+                let frac = ((y * 16) / horizon.max(1)).clamp(0, 16) as u8;
+                self.sky.dither_span(0, w, y, SKY_HI, SKY_LO, frac);
+            }
+            self.gradient.clear();
+            self.gradient
+                .extend_from_slice(&self.sky.indices()[..hz * wu]);
+            let period = CLOUD_PERIOD as usize;
+            self.clouds.clear();
+            self.clouds.resize(hz * period, NO_CLOUD);
+            self.cloudy.clear();
+            self.cloudy.resize(hz, false);
+            if clouds {
+                for y in 0..horizon {
+                    let blobs = cloud_row(y, horizon);
+                    if blobs.is_empty() {
+                        continue;
+                    }
+                    self.cloudy[y as usize] = true;
+                    let row = &mut self.clouds[y as usize * period..][..period];
+                    for (bx, k) in row.iter_mut().enumerate() {
+                        if let Some(ink) = cloud_at(bx as i32, y, &blobs) {
+                            *k = Canvas::index(ink);
+                        }
+                    }
+                }
+            }
+            self.key = Some((horizon, w, v.h, clouds));
+            self.composed = None;
+        }
+        if self.composed != Some((look, bg_shift)) {
+            // Clouds scroll at a third of the background's pace.
+            let scroll = bg_shift.div_euclid(3).rem_euclid(CLOUD_PERIOD) as usize;
+            let period = CLOUD_PERIOD as usize;
+            for y in 0..hz {
+                let row = &self.gradient[y * wu..][..wu];
+                if !self.cloudy[y] {
+                    self.sky.copy_row(y as i32, row);
+                    continue;
+                }
+                let cloud = &self.clouds[y * period..][..period];
+                self.over.clear();
+                self.over.extend((0..wu).map(|x| {
+                    let k = cloud[(x + scroll) % period];
+                    if k == NO_CLOUD {
+                        row[x]
+                    } else {
+                        k
+                    }
+                }));
+                self.sky.copy_row(y as i32, &self.over);
+            }
+            // The backdrop over every row above the horizon, road or not.
+            let mut open = v.clone();
+            open.rows.iter_mut().for_each(|r| *r = None);
+            scenery::backdrop_still(&mut self.sky, &open, bg_shift, look);
+            self.composed = Some((look, bg_shift));
+        }
+        &self.sky.indices()[..hz * wu]
+    }
+}
+
+thread_local! {
+    /// The sky kept between frames. Frames are drawn on one thread; a
+    /// test's thread keeps its own.
+    static SKY: std::cell::RefCell<Sky> = std::cell::RefCell::default();
+}
+
 /// Sky, clouds (in a biome that has them), the road row by row, then the
 /// biome's backdrop on the horizon ([`scenery::backdrop`]). Each layer
 /// scrolls with its own share of `bg_shift` (parallax): clouds a third,
@@ -354,30 +482,19 @@ fn road_rows(
     anim: u32,
 ) {
     let w = v.w;
-    let clouds = scenery::has_clouds(look);
-    for y in 0..v.h {
-        match v.rows[y as usize] {
-            Some(r) => road_row(c, y, w, &r, track, gates),
-            None if y >= v.horizon => c.span(0, w, y, GRASS_DK),
-            None => {
-                let frac = ((y * 16) / v.horizon.max(1)).clamp(0, 16) as u8;
-                c.dither_span(0, w, y, SKY_HI, SKY_LO, frac);
-                if !clouds {
-                    continue;
-                }
-                let blobs = cloud_row(y, v.horizon);
-                if !blobs.is_empty() {
-                    for x in 0..w {
-                        if let Some(k) = cloud_at(x + bg_shift.div_euclid(3), y, &blobs) {
-                            c.put(x, y, k);
-                        }
-                    }
-                }
+    SKY.with_borrow_mut(|sky| {
+        let sky = sky.keep(v, look, bg_shift);
+        let wu = w.max(0) as usize;
+        for y in 0..v.h {
+            match v.rows[y as usize] {
+                Some(r) => road_row(c, y, w, &r, track, gates),
+                None if y >= v.horizon => c.span(0, w, y, GRASS_DK),
+                None => c.copy_row(y, &sky[y as usize * wu..][..wu]),
             }
         }
-    }
-    // The horizon's layers, under any road that rises above it.
-    scenery::backdrop(c, v, bg_shift, look, anim);
+    });
+    // What moves by itself in the backdrop; the rest came with the sky.
+    scenery::backdrop_moving(c, v, bg_shift, look, anim);
 }
 
 fn road_row(c: &mut Canvas, y: i32, w: i32, r: &Row, track: &Track, gates: &[u32]) {
@@ -993,6 +1110,122 @@ pub(crate) mod tests {
         let decor = Decor::new(s.track, s.biome);
         race_frame(&mut c, &l, art, &decor, s, Held::default());
         c
+    }
+
+    /// The sky as it was drawn before it was kept: every row afresh, the
+    /// clouds tested pixel by pixel, then the whole backdrop.
+    fn road_rows_afresh(c: &mut Canvas, v: &RoadView, s: &RaceScene) {
+        let (w, look, bg_shift) = (v.w, s.look(), s.bg_shift);
+        let gates = s.track.checkpoints();
+        for y in 0..v.h {
+            match v.rows[y as usize] {
+                Some(r) => road_row(c, y, w, &r, s.track, gates),
+                None if y >= v.horizon => c.span(0, w, y, GRASS_DK),
+                None => {
+                    let frac = ((y * 16) / v.horizon.max(1)).clamp(0, 16) as u8;
+                    c.dither_span(0, w, y, SKY_HI, SKY_LO, frac);
+                    if !scenery::has_clouds(look) {
+                        continue;
+                    }
+                    let blobs = cloud_row(y, v.horizon);
+                    for x in 0..w {
+                        if let Some(k) = cloud_at(x + bg_shift.div_euclid(3), y, &blobs) {
+                            c.put(x, y, k);
+                        }
+                    }
+                }
+            }
+        }
+        scenery::backdrop(c, v, bg_shift, look, s.anim);
+    }
+
+    /// The kept sky (`Sky`) is the sky drawn afresh, frame after frame,
+    /// whatever changes between them: the scroll (either way, and across
+    /// its periods), the look, the view's height, a road that rises over
+    /// the horizon and falls back, and nothing at all.
+    #[test]
+    fn the_kept_sky_is_the_sky_drawn_afresh() {
+        let track = showcase();
+        let mut seed = 0x9E37_79B9_7F4A_7C15u64;
+        let mut next = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        let mut s = scene(&track, 20.0, 0.0, 0);
+        let (mut h, mut shift) = (390, 0i32);
+        let (mut hidden, mut still, mut moved) = (0, 0, 0);
+        let (mut cloudy, mut cloudy_back, mut looks) = (0, 0, std::collections::BTreeSet::new());
+        for i in 0..1200u32 {
+            let r = next();
+            if r % 23 == 0 {
+                s.biome = Biome::ALL[(r >> 8) as usize % Biome::ALL.len()];
+            }
+            if r % 61 == 0 {
+                s.season = if s.season == Season::None {
+                    Season::Halloween
+                } else {
+                    Season::None
+                };
+            }
+            if r % 53 == 0 {
+                h = [320, 360, 390, 400][(r >> 16) as usize % 4];
+            }
+            // Mostly still or creeping, sometimes a jump, sometimes far off.
+            let before = shift;
+            shift += match (r >> 24) % 8 {
+                0..=3 => 0,
+                4 => 1,
+                5 => -1,
+                6 => ((r >> 32) % 9) as i32 - 4,
+                _ => ((r >> 32) % 2001) as i32 - 1000,
+            };
+            still += u32::from(shift == before);
+            moved += u32::from(shift != before);
+            looks.insert(format!("{:?}", s.look()));
+            if scenery::has_clouds(s.look()) {
+                cloudy += 1;
+                cloudy_back += u32::from(shift < 0);
+            }
+            s.bg_shift = shift;
+            s.car.z = 20.0 + ((r >> 40) % 1500) as f64 * 0.5;
+            s.car.x = ((r >> 52) % 9) as f64 - 4.0;
+            s.anim = i;
+            let l = Layout::new(h);
+            let v = RoadView::build(
+                s.track,
+                s.car.z,
+                s.car.x,
+                l.road.w,
+                l.road.h,
+                Camera::DEFAULT,
+            );
+            hidden += u32::from((0..v.horizon.min(v.h)).any(|y| v.rows[y as usize].is_some()));
+            let (mut kept, mut afresh) = (Canvas::new(l.w, l.h), Canvas::new(l.w, l.h));
+            road_rows(
+                &mut kept,
+                &v,
+                s.track,
+                s.bg_shift,
+                s.track.checkpoints(),
+                s.look(),
+                s.anim,
+            );
+            road_rows_afresh(&mut afresh, &v, &s);
+            assert!(
+                kept.indices() == afresh.indices(),
+                "frame {i}: {:?} at height {h}, shift {shift}",
+                s.look()
+            );
+        }
+        assert!(hidden > 0, "no frame had road above the horizon");
+        assert!(still > 100 && moved > 100, "{still} still, {moved} moved");
+        assert!(
+            cloudy > 100 && cloudy_back > 20,
+            "{cloudy} cloudy frames, {cloudy_back} scrolled back"
+        );
+        assert_eq!(looks.len(), 10, "every look: {looks:?}");
     }
 
     /// A drift corner with a gravel run-in, a crest and traffic: one of

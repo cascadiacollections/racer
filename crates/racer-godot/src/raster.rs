@@ -129,8 +129,20 @@ impl Canvas {
     /// The index kept for `i`: an index past the last clamps to it rather
     /// than panic.
     #[inline]
-    fn index(i: u8) -> u8 {
+    pub(crate) fn index(i: u8) -> u8 {
         i.min(15)
+    }
+
+    /// Row `y` from column 0, straight from `indices` (as [`indices`]
+    /// (Self::indices) gives them), clipped: for a row kept from an earlier
+    /// frame.
+    pub fn copy_row(&mut self, y: i32, indices: &[u8]) {
+        if y < 0 || y >= self.h {
+            return;
+        }
+        let n = indices.len().min(self.w as usize);
+        let row = (y * self.w) as usize;
+        self.px[row..row + n].copy_from_slice(&indices[..n]);
     }
 
     /// The indices, `w * h`, for the texture upload.
