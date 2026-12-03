@@ -813,6 +813,19 @@ impl History {
         }
     }
 
+    /// Slot `slot` was emptied or given another layout: no draft kept here
+    /// has it for a home any more, so none comes back free to save over it
+    /// unasked.
+    pub fn forget_slot(&mut self, slot: u32) {
+        for step in self.undo.iter_mut().chain(&mut self.redo) {
+            if let Some((s, _)) = &mut step.home {
+                if *s == Some(slot) {
+                    *s = None;
+                }
+            }
+        }
+    }
+
     /// End a run of coalescing presses: the next press is a new step.
     pub fn seal(&mut self) {
         self.last = None;

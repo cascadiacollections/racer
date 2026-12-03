@@ -2216,8 +2216,8 @@ mod tests {
     // -----------------------------------------------------------------
     // Bug hunt 2026-12-03: each of these fails on main (a316dae).
 
-    /// HUNT 6. Back on the fork screen drops the run: no run file, though
-    /// QUIT from the pause menu a moment earlier would have kept one.
+    /// A builder that refuses every road, and is asked for each once only,
+    /// as the worker is.
     #[derive(Default)]
     struct RefusesOnce {
         asked: BTreeSet<Key>,
@@ -2242,7 +2242,7 @@ mod tests {
         }
     }
 
-    /// HUNT 7. FROM SEED on a road already refused waits for ever: the
+    /// FROM SEED on a road already refused waits for ever: the
     /// builder is never asked twice, so no second answer comes.
     #[test]
     fn from_seed_on_a_refused_road_does_not_wait_for_ever() {

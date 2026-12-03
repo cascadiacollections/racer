@@ -152,6 +152,10 @@ pub struct Editor {
     pub list_page: usize,
     /// Listed layouts whose proofs are being checked: job to entry.
     checking: BTreeMap<u64, Entry>,
+    /// Proofs that came in from outside and have not been proven again
+    /// here, as (road digest, stamp): UNDO and REDO do not take a draft
+    /// carrying one on trust.
+    doubted: Vec<(u64, u32)>,
     next_check: u64,
     /// Listed layouts whose proofs did not hold.
     pub failed: Vec<Entry>,
@@ -167,6 +171,11 @@ impl Default for Editor {
     fn default() -> Self {
         Editor::new()
     }
+}
+
+/// What marks `layout`'s proof, if it carries one: its road and its stamp.
+fn doubt(layout: &Layout) -> Option<(u64, u32)> {
+    layout.proof.as_ref().map(|p| (layout.hash(), p.stamp))
 }
 
 impl Editor {
@@ -195,6 +204,7 @@ impl Editor {
             list_sel: 0,
             list_page: 0,
             checking: BTreeMap::new(),
+            doubted: Vec::new(),
             next_check: 0,
             failed: Vec::new(),
             back_to: Page::Tracks,
@@ -358,6 +368,7 @@ impl Editor {
         self.sticky = None;
         let needs = self.prover.reload(&self.draft.layout, trusted);
         if needs {
+            self.doubted.extend(doubt(&self.draft.layout));
             self.prover.verify(&self.draft.layout, build);
         }
         self.show_edit();
@@ -455,7 +466,11 @@ impl Editor {
                     self.say(format!("PROVEN  {s}"));
                     out.extend(self.save_draft());
                 }
-                Some(Outcome::Confirmed) => self.say("PROOF CHECKED: IT RACES TIMED"),
+                Some(Outcome::Confirmed) => {
+                    let ok = doubt(&before);
+                    self.doubted.retain(|d| Some(*d) != ok);
+                    self.say("PROOF CHECKED: IT RACES TIMED")
+                }
                 Some(Outcome::Failed) => {
                     self.draft.layout.proof = None;
                     out.extend(self.save_draft());
@@ -464,6 +479,15 @@ impl Editor {
             }
         }
         out
+    }
+
+    /// Slot `n` was emptied or given another layout: a check of what it
+    /// held, failed or still on its way, says nothing about what it holds
+    /// now, and an older draft that lived there has no claim to it.
+    fn slot_changed(&mut self, n: u32) {
+        self.failed.retain(|f| *f != Entry::Slot(n));
+        self.checking.retain(|_, e| *e != Entry::Slot(n));
+        self.history.forget_slot(n);
     }
 
     /// A listed layout's proof was checked.
@@ -690,6 +714,7 @@ impl Editor {
                 Vec::new()
             }
             Act::Undo | Act::Redo => {
+                let was = (self.draft.layout.hash(), self.draft.layout.proof.clone());
                 // A step that replaced the draft brings its slot and origin
                 // back with it.
                 let mut home = (self.slot, self.origin.take());
@@ -702,9 +727,19 @@ impl Editor {
                 if !done {
                     return Vec::new();
                 }
-                // A proof travels with the draft it belongs to.
-                self.prover.reload(&self.draft.layout, true);
                 self.armed = None;
+                // A proof travels with the draft it belongs to. The same
+                // road with the same proof (a name, a biome, a split undone)
+                // keeps the prover as it is, a proof on its way included.
+                let now = &self.draft.layout;
+                if (now.hash(), &now.proof) != (was.0, &was.1) {
+                    // One that came from outside and was never proven here
+                    // is checked again, not believed.
+                    let trusted = doubt(now).is_none_or(|d| !self.doubted.contains(&d));
+                    if self.prover.reload(now, trusted) {
+                        self.prover.verify(&self.draft.layout, build);
+                    }
+                }
                 self.sel = self.sel.min(self.draft.run_count() - 1);
                 self.save_draft().into_iter().collect()
             }
@@ -853,8 +888,7 @@ impl Editor {
                     return Vec::new();
                 }
                 self.slot = Some(n);
-                // Whatever failed its check here is gone.
-                self.failed.retain(|f| *f != Entry::Slot(n));
+                self.slot_changed(n);
                 self.show_edit();
                 self.say(format!("SAVED IN SLOT {n}"));
                 self.save_slots()
@@ -1015,7 +1049,7 @@ impl Editor {
                 }
                 self.armed = None;
                 self.slots.remove(n);
-                self.failed.retain(|f| *f != Entry::Slot(n));
+                self.slot_changed(n);
                 if self.slot == Some(n) {
                     self.slot = None;
                 }

@@ -728,7 +728,7 @@ fn every_editor_page_lays_out_its_buttons_inside_the_buffer_in_palette_colours()
 // ---------------------------------------------------------------------
 // Bug hunt 2026-12-03: each of these fails on main (a316dae).
 
-/// HUNT 1. UNDO after opening another row brings the old draft back, but
+/// UNDO after opening another row brings the old draft back, but
 /// the slot it is tied to stays the opened row's: SAVE then writes the old
 /// draft over that slot with no TAP AGAIN.
 #[test]
@@ -774,7 +774,7 @@ fn undo_after_opening_a_slot_does_not_save_over_it_unasked() {
     assert_eq!(g.editor.slots.get(2).unwrap().layout.as_ref(), Some(&b));
 }
 
-/// HUNT 2. UNDO (or anything that replaces the draft) starts the prover's
+/// UNDO (or anything that replaces the draft) starts the prover's
 /// job numbers again at 1, so the answer to a PROVE still on the worker is
 /// taken as the answer to the next PROVE, of another road.
 #[test]
@@ -817,7 +817,7 @@ fn a_late_proof_of_the_old_draft_does_not_land_on_the_new_one() {
     );
 }
 
-/// HUNT 3. Changing the scenery (or the name) while PROVING throws the
+/// Changing the scenery (or the name) while PROVING throws the
 /// proof away, though neither is part of the road that is being proven.
 #[test]
 fn a_new_biome_while_proving_keeps_the_proof_when_it_comes() {
@@ -845,7 +845,7 @@ fn a_new_biome_while_proving_keeps_the_proof_when_it_comes() {
     assert_eq!(g.editor.draft.layout.proof, course.proof);
 }
 
-/// HUNT 4. A slot whose old proof failed its check is FAILS for the rest
+/// A slot whose old proof failed its check is FAILS for the rest
 /// of the session, whatever is saved in that slot afterwards.
 #[test]
 fn a_slot_saved_over_is_not_still_listed_as_failing() {
@@ -887,7 +887,7 @@ fn a_slot_saved_over_is_not_still_listed_as_failing() {
     );
 }
 
-/// HUNT 5. DELETE armed on one row stays armed while the keys move to
+/// DELETE armed on one row stays armed while the keys move to
 /// another row and back, so the next DELETE empties the slot at once. (A
 /// tap on a row disarms it.)
 #[test]
@@ -909,4 +909,128 @@ fn moving_off_a_row_with_the_keys_disarms_delete() {
         stored(&fx, StoreFile::Slots).is_empty() && g.editor.slots.get(1).is_some(),
         "slot 1 was emptied by one press after moving away and back"
     );
+}
+
+/// A slot saved over while its old layout's check is still out keeps what
+/// was saved: the late answer is about a layout that is gone.
+#[test]
+fn a_late_check_of_a_slot_does_not_land_on_what_was_saved_there_since() {
+    let (mut g, hold) = game_held(2.0);
+    hold.set(true);
+    let mut stale = bundled::layouts().remove(0);
+    stale.proof.as_mut().unwrap().epoch += 1;
+    let mut s = Slots::default();
+    s.put(1, &stale, None);
+    g.load_layouts(s.encode().as_deref(), None);
+    step(&mut g, vec![]);
+    tap(&mut g, Action::Tracks);
+    assert!(g.editor.checking(Entry::Slot(1)));
+    let good = bundled::layouts().remove(1);
+    tap(&mut g, edit(Act::Row(1)));
+    tap(&mut g, edit(Act::Item(Item::Name)));
+    tap(&mut g, edit(Act::Menu));
+    tap(&mut g, edit(Act::Item(Item::Save)));
+    tap(&mut g, edit(Act::Slot(1)));
+    tap(&mut g, edit(Act::Slot(1)));
+    assert!(!g.editor.checking(Entry::Slot(1)));
+    hold.set(false);
+    let fx = settle(&mut g);
+    assert!(stored(&fx, StoreFile::Slots).is_empty());
+    assert_eq!(g.editor.slots.get(1).unwrap().layout.as_ref(), Some(&good));
+    assert!(!g.editor.failed.contains(&Entry::Slot(1)));
+}
+
+/// A draft that UNDO or REDO brings back has no claim to a slot emptied
+/// and filled again since it lived there.
+#[test]
+fn redo_does_not_bring_back_a_slot_that_was_emptied_and_refilled() {
+    let mut g = game();
+    let a = bundled::layouts().remove(0);
+    let mut s = Slots::default();
+    s.put(1, &a, None);
+    g.load_layouts(s.encode().as_deref(), None);
+    step(&mut g, vec![]);
+    tap(&mut g, Action::Tracks);
+    // EDIT slot 1, then UNDO: the blank draft, in no slot.
+    tap(&mut g, edit(Act::Row(4)));
+    tap(&mut g, edit(Act::Item(Item::Name)));
+    tap(&mut g, edit(Act::Undo));
+    let blank = g.editor.draft.layout.clone();
+    assert_eq!(g.editor.slot, None);
+    // Empty slot 1 and save the blank draft there.
+    tap(&mut g, edit(Act::Menu));
+    tap(&mut g, edit(Act::Item(Item::Leave)));
+    tap(&mut g, edit(Act::Row(4)));
+    keys(&mut g, &[K::Char(b'X'), K::Char(b'X')]);
+    assert!(g.editor.slots.get(1).is_none());
+    tap(&mut g, edit(Act::Item(Item::Leave)));
+    tap(&mut g, edit(Act::Menu));
+    tap(&mut g, edit(Act::Item(Item::Save)));
+    tap(&mut g, edit(Act::Slot(1)));
+    assert_eq!(g.editor.slots.get(1).unwrap().layout.as_ref(), Some(&blank));
+    // REDO: the old layout again, which slot 1 no longer holds.
+    tap(&mut g, edit(Act::Redo));
+    assert_eq!((g.editor.draft.layout.clone(), g.editor.slot), (a, None));
+    tap(&mut g, edit(Act::Menu));
+    tap(&mut g, edit(Act::Item(Item::Save)));
+    let fx = tap(&mut g, edit(Act::Slot(1)));
+    assert!(
+        stored(&fx, StoreFile::Slots).is_empty(),
+        "saved over unasked"
+    );
+    assert_eq!(g.editor.armed, Some(Armed::Overwrite(1)));
+}
+
+/// A pasted proof that was never proven here is not believed because UNDO
+/// and REDO passed over it.
+#[test]
+fn undo_and_redo_do_not_take_an_unchecked_pasted_proof_on_trust() {
+    let (mut g, hold) = game_held(2.0);
+    hold.set(true);
+    open_editor(&mut g);
+    let code = bundled::layouts().remove(2).to_code().unwrap();
+    tap(&mut g, edit(Act::Menu));
+    tap(&mut g, edit(Act::Item(Item::Paste)));
+    g.pasted(&code);
+    assert!(matches!(g.editor.prover.state, ProofState::Verifying(_)));
+    tap(&mut g, edit(Act::Undo));
+    tap(&mut g, edit(Act::Redo));
+    assert!(
+        matches!(g.editor.prover.state, ProofState::Verifying(_)),
+        "{:?}",
+        g.editor.prover.state
+    );
+    assert!(!g.editor.timed());
+    // Checked at last, it is believed from then on.
+    hold.set(false);
+    settle(&mut g);
+    assert!(matches!(g.editor.prover.state, ProofState::Proven(_)));
+    tap(&mut g, edit(Act::Undo));
+    tap(&mut g, edit(Act::Redo));
+    assert!(matches!(g.editor.prover.state, ProofState::Proven(_)));
+}
+
+/// Undoing a new biome while PROVING is the same road still: the proof
+/// lands when it comes.
+#[test]
+fn undoing_a_biome_while_proving_keeps_the_proof_when_it_comes() {
+    let (mut g, hold) = game_held(2.0);
+    hold.set(true);
+    open_editor(&mut g);
+    let course = bundled::layouts().remove(0);
+    let mut b = Inline::new(|_| fixtures::drag_strip());
+    g.editor
+        .replace(course.unproven(), None, None, true, &mut b);
+    tap(&mut g, edit(Act::Prove));
+    tap(&mut g, edit(Act::Menu));
+    tap(&mut g, edit(Act::Item(Item::Biome)));
+    step(&mut g, vec![Event::Back]);
+    assert_eq!(g.editor.page, Page::Edit);
+    tap(&mut g, edit(Act::Undo));
+    assert_eq!(g.editor.draft.layout.biome, course.biome);
+    assert!(matches!(g.editor.prover.state, ProofState::Proving(_)));
+    hold.set(false);
+    settle(&mut g);
+    assert!(matches!(g.editor.prover.state, ProofState::Proven(_)));
+    assert_eq!(g.editor.draft.layout.proof, course.proof);
 }
