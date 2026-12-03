@@ -995,42 +995,39 @@ pub(crate) mod tests {
         c
     }
 
+    /// What `upload` is built on: a still scene sends nothing, and a step
+    /// down a straight changes the road's bands and leaves the sky's and
+    /// the pad's alone.
     #[test]
-    fn a_still_frame_skips_the_upload_and_a_step_leaves_the_pad_strip() {
+    fn a_still_frame_sends_nothing_and_a_step_changes_only_the_road() {
+        use crate::upload::{changed, BANDS, WHOLE_ABOVE};
         let track = showcase();
-        let mut s = scene(&track, 80.0, 0.0, 0);
-        let first = draw(&s, 400);
-        let plan = crate::upload::strips(first.h);
-        let again = draw(&s, 400);
-        assert!(
-            crate::upload::dirty_strips(first.indices(), again.indices(), first.w, &plan)
-                .is_empty(),
+        let mut s = scene(&track, 20.0, 0.0, 0);
+        let first = draw(&s, 390);
+        let again = draw(&s, 390);
+        assert_eq!(
+            changed(first.indices(), again.indices(), first.w, first.h),
+            [false; BANDS],
             "the same scene uploaded again"
         );
         let mut prev = first;
-        let mut dirty_sum = 0;
+        let mut bands = 0;
         for _ in 0..30 {
             s.car.z += 0.5;
             s.tick += 1;
-            s.timer = s.timer.saturating_sub(1);
-            let next = draw(&s, 400);
-            let dirty = crate::upload::dirty_strips(prev.indices(), next.indices(), next.w, &plan);
+            let next = draw(&s, 390);
+            let c = changed(prev.indices(), next.indices(), next.w, next.h);
+            assert!(!c[1], "the sky changed on a straight");
+            assert!(!c[BANDS - 1], "the pad changed untouched");
+            let n = c.iter().filter(|&&b| b).count();
             assert!(
-                dirty.len() < plan.len(),
-                "a step re-uploaded every strip: {dirty:?}"
+                n <= WHOLE_ABOVE,
+                "a step down a straight sent the whole frame"
             );
-            assert!(
-                !dirty.contains(&(plan.len() - 1)),
-                "the bottom strip changed while the pad was untouched"
-            );
-            dirty_sum += dirty.len();
+            bands += n;
             prev = next;
         }
-        assert!(
-            dirty_sum * 2 < 30 * plan.len(),
-            "a step dirtied most strips ({dirty_sum} over 30 frames of {})",
-            plan.len()
-        );
+        assert!(bands > 0, "the road did not move");
     }
 
     /// A drift corner with a gravel run-in, a crest and traffic: one of

@@ -11,10 +11,10 @@
 //!     │    (sounds: one AudioStreamPlayer per one-shot, the engine and
 //!     │    tyre loops, the title music; all from art/audio, see audio.rs)
 //!     ├─ frame cap: menus idle at frame::IDLE_FPS
-//!     └─ Redraw::due(busy)? ──► screens::frame ──► Canvas ──► R8 strips
-//!   draw(): the strips stacked at the origin, 1:1; the viewport's
-//!           canvas_items/keep stretch scales the 180-wide buffer to the
-//!           window and letterboxes
+//!     └─ Redraw::due(busy)? ──► screens::frame ──► Canvas ──► R8 textures
+//!   draw(): the whole-frame texture and the bands over it (`upload`), 1:1
+//!           at the origin; the viewport's canvas_items/keep stretch scales
+//!           the 180-wide buffer to the window and letterboxes
 //! ```
 //!
 //! Presses are events (a key tapped inside one frame still counts once);
@@ -42,7 +42,7 @@ use crate::raster::Canvas;
 use crate::screens;
 use crate::sprites::Art;
 use crate::track_store::TrackStore;
-use crate::upload::{self, Strip};
+use crate::upload::{self, Layers, Plan, BANDS};
 
 const KEYS: [(input::Key, Key); 13] = [
     (input::Key::Left, Key::LEFT),
@@ -120,12 +120,48 @@ fn set_loop(player: &mut Option<Gd<AudioStreamPlayer>>, volume: u16, pitch: Opti
     }
 }
 
-/// One horizontal strip of the frame, already on the GPU.
-struct Band {
+/// Rows `y..y + h` of the frame on the GPU, as an R8 image and the texture
+/// made from it: the whole frame, or one band of it (`upload`).
+struct Layer {
     y: i32,
     h: i32,
     image: Gd<Image>,
     texture: Gd<ImageTexture>,
+    /// Two buffers, filled in turn, so that an update neither allocates nor
+    /// writes into the one the image still holds. A new array every frame
+    /// (allocated, zeroed, filled, freed) was 4% of the GL thread on a
+    /// Galaxy A16.
+    bufs: [PackedByteArray; 2],
+    /// The buffer the image is not holding, filled by the next update.
+    flip: usize,
+}
+
+impl Layer {
+    /// Rows `y0..y1` of `indices`, a frame `w` columns wide.
+    fn new(indices: &[u8], w: i32, y0: i32, y1: i32) -> Option<Self> {
+        let rows = &indices[(y0 * w) as usize..(y1 * w) as usize];
+        let bufs = [PackedByteArray::from(rows), PackedByteArray::from(rows)];
+        let image = Image::create_from_data(w, y1 - y0, false, Format::R8, &bufs[0])?;
+        let texture = ImageTexture::create_from_image(&image)?;
+        Some(Self {
+            y: y0,
+            h: y1 - y0,
+            image,
+            texture,
+            bufs,
+            flip: 1,
+        })
+    }
+
+    /// Send this layer's rows of `indices` to its texture.
+    fn update(&mut self, indices: &[u8], w: i32) {
+        let rows = &indices[(self.y * w) as usize..((self.y + self.h) * w) as usize];
+        let buf = &mut self.bufs[self.flip];
+        buf.as_mut_slice().copy_from_slice(rows);
+        self.image.set_data(w, self.h, false, Format::R8, buf);
+        self.flip ^= 1;
+        self.texture.update(&self.image);
+    }
 }
 
 /// The game node.
@@ -139,12 +175,15 @@ pub struct Racer {
     events: Vec<Event>,
     intents: Intents,
     redraw: Redraw,
-    /// The frame's strips. Godot 4.7 re-specifies a whole texture on
-    /// `ImageTexture::update`, so an unchanged strip is not updated.
-    bands: Vec<Band>,
-    /// Width `bands` were built for. 0 until the first upload.
-    band_w: i32,
-    /// Indices last uploaded, so a strip can be compared and skipped.
+    /// The whole frame, and its bands drawn over it where `layers` says:
+    /// Godot 4.7 re-specifies a whole texture on `ImageTexture::update`, so
+    /// only the bands that changed are sent (`upload`).
+    whole: Option<Layer>,
+    bands: Vec<Layer>,
+    layers: Layers,
+    /// Width the textures were built for. 0 until the first upload.
+    sent_w: i32,
+    /// The indices on the GPU, to tell which bands changed.
     sent: Vec<u8>,
     /// Looks the texture's palette indices up as colours (`PALETTE_SHADER`).
     material: Option<Gd<ShaderMaterial>>,
@@ -201,8 +240,10 @@ impl INode2D for Racer {
             events: Vec::new(),
             intents: Intents::default(),
             redraw: Redraw::default(),
+            whole: None,
             bands: Vec::new(),
-            band_w: 0,
+            layers: Layers::default(),
+            sent_w: 0,
             sent: Vec::new(),
             material: None,
             shown_palette: None,
@@ -325,25 +366,32 @@ impl INode2D for Racer {
     }
 
     fn draw(&mut self) {
-        if self.bands.is_empty() {
+        let Some(whole) = self.whole.as_ref().map(|l| l.texture.clone()) else {
             return;
-        }
+        };
         // Mirror the drawing (not the node, so input is unchanged): row y
-        // lands on row h - y. The strips tile the buffer, so the same
+        // lands on row h - y. The textures tile the buffer, so the same
         // transform flips them as one picture.
-        let h = self.canvas.h as f32;
-        let flip = self.flip_y;
-        let bands: Vec<(Gd<ImageTexture>, f32)> = self
-            .bands
-            .iter()
-            .map(|b| (b.texture.clone(), b.y as f32))
-            .collect();
-        if flip {
+        let (w, h) = (self.canvas.w as f32, self.canvas.h);
+        if self.flip_y {
             self.base_mut()
-                .draw_set_transform_ex(Vector2::new(0.0, h))
+                .draw_set_transform_ex(Vector2::new(0.0, h as f32))
                 .scale(Vector2::new(1.0, -1.0))
                 .done();
         }
+        // Every row from one texture: a shown band's from the band, the
+        // rest from the whole frame (`upload::Layers`).
+        for (y0, y1) in self.layers.whole_rows(h) {
+            let rows = Rect2::new(
+                Vector2::new(0.0, y0 as f32),
+                Vector2::new(w, (y1 - y0) as f32),
+            );
+            self.base_mut().draw_texture_rect_region(&whole, rows, rows);
+        }
+        let bands: Vec<(Gd<ImageTexture>, f32)> = (0..self.bands.len())
+            .filter(|&i| self.layers.shown(i))
+            .map(|i| (self.bands[i].texture.clone(), self.bands[i].y as f32))
+            .collect();
         for (texture, y) in &bands {
             self.base_mut().draw_texture(texture, Vector2::new(0.0, *y));
         }
@@ -663,6 +711,7 @@ impl Racer {
             .viewport_set_render_direct_to_screen(window.get_viewport_rid(), direct);
         self.flip_y = direct;
         self.redraw.mark();
+        self.base_mut().queue_redraw();
         godot_print!("racer: direct to screen {direct}");
     }
 
@@ -1067,10 +1116,11 @@ impl Racer {
     }
 
     /// Hand the canvas to the GPU. The palette goes to the shader when it
-    /// changed. The indices go up as [`upload::STRIP_ROWS`]-row R8 strips,
-    /// and a strip whose bytes match the previous upload is not passed to
-    /// `ImageTexture::update` (an unchanged frame skips it entirely). A
-    /// resized buffer builds the strips anew.
+    /// changed. The indices go up as the bands that changed since the last
+    /// upload, or, when most did, as the whole frame (`upload`); a frame
+    /// like the last sends nothing. A resized buffer builds the textures
+    /// anew. The node draws again only when which texture shows which rows
+    /// changed: an update in place needs no new drawing commands.
     fn upload(&mut self) {
         let pal = *self.canvas.palette();
         if self.shown_palette != Some(pal) {
@@ -1085,57 +1135,56 @@ impl Racer {
         }
         let (w, h) = (self.canvas.w, self.canvas.h);
         let indices = self.canvas.indices();
-        let plan = upload::strips(h);
-        let same = self.band_w == w
-            && self.bands.len() == plan.len()
-            && self
-                .bands
-                .iter()
-                .zip(&plan)
-                .all(|(b, s)| b.y == s.y && b.h == s.h);
-        if !same {
-            if let Some(bands) = bands_from(w, indices, &plan) {
-                self.bands = bands;
-                self.band_w = w;
-                self.sent.clear();
-                self.sent.extend_from_slice(indices);
+        let built = self.whole.is_some()
+            && self.bands.len() == BANDS
+            && self.sent_w == w
+            && self.sent.len() == indices.len();
+        if !built {
+            self.whole = Layer::new(indices, w, 0, h);
+            self.bands = (0..BANDS)
+                .map(|i| {
+                    let (y0, y1) = upload::rows(h, i);
+                    Layer::new(indices, w, y0, y1)
+                })
+                .collect::<Option<Vec<_>>>()
+                .unwrap_or_default();
+            if self.whole.is_none() || self.bands.len() != BANDS {
+                // Every frame would land back here and build them again.
+                godot_warn!("racer: could not create the frame textures for a {w}x{h} buffer");
+                self.whole = None;
+                return;
             }
-        } else {
-            let dirty = upload::dirty_strips(&self.sent, indices, w, &plan);
-            if !dirty.is_empty() {
-                for i in dirty {
-                    let start = (plan[i].y * w) as usize;
-                    let end = ((plan[i].y + plan[i].h) * w) as usize;
-                    let bytes = PackedByteArray::from(&indices[start..end]);
-                    let band = &mut self.bands[i];
-                    band.image.set_data(w, plan[i].h, false, Format::R8, &bytes);
-                    band.texture.update(&band.image);
+            self.sent_w = w;
+            self.sent.clear();
+            self.sent.extend_from_slice(indices);
+            self.layers.reset();
+            self.base_mut().queue_redraw();
+            return;
+        }
+        let changed = upload::changed(&self.sent, indices, w, h);
+        let (plan, redraw) = self.layers.plan(changed);
+        match plan {
+            Plan::Nothing => return,
+            Plan::Whole => {
+                if let Some(whole) = self.whole.as_mut() {
+                    whole.update(indices, w);
                 }
-                self.sent.clear();
-                self.sent.extend_from_slice(indices);
+            }
+            Plan::Bands(up) => {
+                for (band, _) in self.bands.iter_mut().zip(up).filter(|(_, u)| *u) {
+                    band.update(indices, w);
+                }
             }
         }
-        self.base_mut().queue_redraw();
+        for i in (0..BANDS).filter(|&i| changed[i]) {
+            let (y0, y1) = upload::rows(h, i);
+            let rows = (y0 * w) as usize..(y1 * w) as usize;
+            self.sent[rows.clone()].copy_from_slice(&indices[rows]);
+        }
+        if redraw {
+            self.base_mut().queue_redraw();
+        }
     }
-}
-
-/// The strips of `indices` as R8 images. `None` if the engine refuses one.
-fn bands_from(w: i32, indices: &[u8], plan: &[Strip]) -> Option<Vec<Band>> {
-    let mut bands = Vec::with_capacity(plan.len());
-    for s in plan {
-        let start = (s.y * w) as usize;
-        let end = ((s.y + s.h) * w) as usize;
-        let bytes = PackedByteArray::from(&indices[start..end]);
-        let image = Image::create_from_data(w, s.h, false, Format::R8, &bytes)?;
-        let texture = ImageTexture::create_from_image(&image)?;
-        bands.push(Band {
-            y: s.y,
-            h: s.h,
-            image,
-            texture,
-        });
-    }
-    Some(bands)
 }
 
 /// The frame is uploaded as palette indices (`R8`, a quarter of RGBA's
