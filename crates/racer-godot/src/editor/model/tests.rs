@@ -258,14 +258,14 @@ fn undo_and_redo_are_exact_and_a_run_of_presses_is_one_step() {
     h.apply(&mut d, &Edit::Width { run: 3, steps: 1 });
     let wide = d.clone();
     h.apply(&mut d, &Edit::Delete { run: 0 });
-    assert!(h.undo(&mut d));
+    assert!(h.undo(&mut d, &mut (None, None)));
     assert_eq!(d, wide);
-    assert!(h.undo(&mut d), "both widths at once");
+    assert!(h.undo(&mut d, &mut (None, None)), "both widths at once");
     assert_eq!(d, bent);
-    assert!(h.undo(&mut d), "all four bends at once");
+    assert!(h.undo(&mut d, &mut (None, None)), "all four bends at once");
     assert_eq!(d, start);
-    assert!(!h.undo(&mut d));
-    assert!(h.redo(&mut d) && h.redo(&mut d));
+    assert!(!h.undo(&mut d, &mut (None, None)));
+    assert!(h.redo(&mut d, &mut (None, None)) && h.redo(&mut d, &mut (None, None)));
     assert_eq!(d, wide);
     // A new edit drops the redo.
     h.apply(&mut d, &Edit::Split { run: 0 });
@@ -276,13 +276,13 @@ fn undo_and_redo_are_exact_and_a_run_of_presses_is_one_step() {
     h2.apply(&mut d2, &Edit::Bend { run: 1, steps: 1 });
     h2.seal();
     h2.apply(&mut d2, &Edit::Bend { run: 1, steps: 1 });
-    assert!(h2.undo(&mut d2));
+    assert!(h2.undo(&mut d2, &mut (None, None)));
     assert_eq!(d2.bend(1), 5);
     // Replacing the draft is one step too.
     let mut d3 = Draft::blank();
     let mut h3 = History::default();
-    h3.replace(&mut d3, course());
-    assert!(h3.undo(&mut d3));
+    h3.replace(&mut d3, course(), (None, None));
+    assert!(h3.undo(&mut d3, &mut (None, None)));
     assert_eq!(d3, Draft::blank());
     // The history is bounded.
     let mut h4 = History::default();
@@ -297,7 +297,7 @@ fn undo_and_redo_are_exact_and_a_run_of_presses_is_one_step() {
         );
     }
     let mut n = 0;
-    while h4.undo(&mut d4) {
+    while h4.undo(&mut d4, &mut (None, None)) {
         n += 1;
     }
     assert_eq!(n, UNDO_DEPTH);
@@ -371,8 +371,35 @@ fn any_sequence_of_edits_keeps_a_buildable_codeable_layout_and_undoes_exactly() 
             );
         }
         // Undo walks back through drafts that were each seen.
-        while h.undo(&mut d) {
+        while h.undo(&mut d, &mut (None, None)) {
             assert!(seen.contains(&d));
         }
     }
+}
+
+#[test]
+fn a_replaced_draft_comes_back_with_its_home() {
+    let (mut d, mut h) = (Draft::blank(), History::default());
+    let mut home: Home = (Some(1), Some("ONE".into()));
+    // Opened from slot 2, then renamed (a step that holds no home), then
+    // saved in slot 3.
+    h.replace(&mut d, course(), home.clone());
+    home = (Some(2), None);
+    assert!(h.apply(&mut d, &Edit::Name("B".into())));
+    home.0 = Some(3);
+    // Undoing the name is the same draft, at home where it is now.
+    assert!(h.undo(&mut d, &mut home));
+    assert_eq!(home, (Some(3), None));
+    // Undoing the opening is the old draft, in the slot it had.
+    assert!(h.undo(&mut d, &mut home));
+    assert_eq!(
+        (d.clone(), home.clone()),
+        (Draft::blank(), (Some(1), Some("ONE".into())))
+    );
+    // And forward again: the opened draft, where it was last kept.
+    assert!(h.redo(&mut d, &mut home));
+    assert_eq!(
+        (d.layout.segments.len(), home.clone()),
+        (course().layout.segments.len(), (Some(3), None))
+    );
 }

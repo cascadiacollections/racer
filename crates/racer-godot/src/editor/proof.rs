@@ -129,6 +129,18 @@ impl Prover {
         (p, needs)
     }
 
+    /// Start again for another draft ([`Prover::loaded`]'s state and
+    /// answer). The job numbers carry on, so an answer still on its way for
+    /// the draft before is never taken for this one's.
+    pub fn reload(&mut self, layout: &Layout, trusted: bool) -> bool {
+        let (p, needs) = Prover::loaded(layout, trusted);
+        *self = Prover {
+            next_job: self.next_job,
+            ..p
+        };
+        needs
+    }
+
     /// Whether a proof is under way.
     pub fn busy(&self) -> bool {
         matches!(

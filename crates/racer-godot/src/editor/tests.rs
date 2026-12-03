@@ -724,3 +724,189 @@ fn every_editor_page_lays_out_its_buttons_inside_the_buffer_in_palette_colours()
         }
     }
 }
+
+// ---------------------------------------------------------------------
+// Bug hunt 2026-12-03: each of these fails on main (a316dae).
+
+/// HUNT 1. UNDO after opening another row brings the old draft back, but
+/// the slot it is tied to stays the opened row's: SAVE then writes the old
+/// draft over that slot with no TAP AGAIN.
+#[test]
+fn undo_after_opening_a_slot_does_not_save_over_it_unasked() {
+    let mut g = game();
+    let (a, b) = (bundled::layouts().remove(0), bundled::layouts().remove(1));
+    let mut s = Slots::default();
+    s.put(1, &a, None);
+    s.put(2, &b, None);
+    g.load_layouts(s.encode().as_deref(), None);
+    step(&mut g, vec![]);
+    tap(&mut g, Action::Tracks);
+    // EDIT slot 1 (the row after the four courses), then slot 2.
+    tap(&mut g, edit(Act::Row(4)));
+    tap(&mut g, edit(Act::Item(Item::Name)));
+    assert_eq!(
+        (g.editor.draft.layout.clone(), g.editor.slot),
+        (a.clone(), Some(1))
+    );
+    tap(&mut g, edit(Act::Menu));
+    tap(&mut g, edit(Act::Item(Item::Leave)));
+    tap(&mut g, edit(Act::Row(5)));
+    tap(&mut g, edit(Act::Item(Item::Name)));
+    assert_eq!(
+        (g.editor.draft.layout.clone(), g.editor.slot),
+        (b.clone(), Some(2))
+    );
+    assert_eq!(
+        g.editor.note(),
+        Some("OPENED: UNDO BRINGS THE OLD DRAFT BACK")
+    );
+    // UNDO: slot 1's layout is the draft again.
+    tap(&mut g, edit(Act::Undo));
+    assert_eq!(g.editor.draft.layout, a);
+    // SAVE, slot 2: that is another layout's slot, so it asks first.
+    tap(&mut g, edit(Act::Menu));
+    tap(&mut g, edit(Act::Item(Item::Save)));
+    let fx = tap(&mut g, edit(Act::Slot(2)));
+    assert!(
+        stored(&fx, StoreFile::Slots).is_empty(),
+        "slot 2 was written over without a second tap"
+    );
+    assert_eq!(g.editor.slots.get(2).unwrap().layout.as_ref(), Some(&b));
+}
+
+/// HUNT 2. UNDO (or anything that replaces the draft) starts the prover's
+/// job numbers again at 1, so the answer to a PROVE still on the worker is
+/// taken as the answer to the next PROVE, of another road.
+#[test]
+fn a_late_proof_of_the_old_draft_does_not_land_on_the_new_one() {
+    let (mut g, hold) = game_held(2.0);
+    hold.set(true);
+    open_editor(&mut g);
+    let blank = g.editor.draft.layout.clone();
+    let mut b = Inline::new(|_| fixtures::drag_strip());
+    g.editor.replace(
+        bundled::layouts().remove(0).unproven(),
+        None,
+        None,
+        true,
+        &mut b,
+    );
+    // PROVE the course: on the worker. UNDO to the blank road, PROVE that.
+    tap(&mut g, edit(Act::Prove));
+    assert!(matches!(g.editor.prover.state, ProofState::Proving(_)));
+    tap(&mut g, edit(Act::Undo));
+    assert_eq!(g.editor.draft.layout, blank);
+    tap(&mut g, edit(Act::Prove));
+    assert!(matches!(g.editor.prover.state, ProofState::Proving(_)));
+    // Both answers come back, the course's first.
+    hold.set(false);
+    settle(&mut g);
+    let draft = &g.editor.draft.layout;
+    assert_eq!(draft.segments, blank.segments, "still the blank road");
+    assert_ne!(
+        draft.standing(),
+        Standing::BadStamp,
+        "the draft carries another road's proof: {:?}",
+        draft.proof
+    );
+    assert_eq!(
+        matches!(g.editor.prover.state, ProofState::Proven(_)),
+        blank.prove().is_ok(),
+        "the badge says what proving this road says: {:?}",
+        g.editor.prover.state
+    );
+}
+
+/// HUNT 3. Changing the scenery (or the name) while PROVING throws the
+/// proof away, though neither is part of the road that is being proven.
+#[test]
+fn a_new_biome_while_proving_keeps_the_proof_when_it_comes() {
+    let (mut g, hold) = game_held(2.0);
+    hold.set(true);
+    open_editor(&mut g);
+    let course = bundled::layouts().remove(0);
+    let mut b = Inline::new(|_| fixtures::drag_strip());
+    g.editor
+        .replace(course.unproven(), None, None, true, &mut b);
+    tap(&mut g, edit(Act::Prove));
+    assert!(matches!(g.editor.prover.state, ProofState::Proving(_)));
+    let road = g.editor.draft.layout.hash();
+    tap(&mut g, edit(Act::Menu));
+    tap(&mut g, edit(Act::Item(Item::Biome)));
+    assert_eq!(g.editor.draft.layout.hash(), road, "the same road");
+    assert_ne!(g.editor.draft.layout.biome, course.biome);
+    hold.set(false);
+    settle(&mut g);
+    assert!(
+        matches!(g.editor.prover.state, ProofState::Proven(_)),
+        "the proof of this very road was dropped: {:?}",
+        g.editor.prover.state
+    );
+    assert_eq!(g.editor.draft.layout.proof, course.proof);
+}
+
+/// HUNT 4. A slot whose old proof failed its check is FAILS for the rest
+/// of the session, whatever is saved in that slot afterwards.
+#[test]
+fn a_slot_saved_over_is_not_still_listed_as_failing() {
+    use racer_sim::layout::ProveError;
+    use racer_sim::solver::Failure;
+    let builder = Inline::new(|_: BKey| fixtures::drag_strip())
+        .proving_with(|_| Err(ProveError::Failed(Failure::Undrivable, 0)));
+    let mut g = Game::new(Box::new(builder));
+    // Slot 1: a course whose proof is another epoch's.
+    let mut stale = bundled::layouts().remove(0);
+    stale.proof.as_mut().unwrap().epoch += 1;
+    let mut s = Slots::default();
+    s.put(1, &stale, None);
+    g.load_layouts(s.encode().as_deref(), None);
+    step(&mut g, vec![]);
+    tap(&mut g, Action::Tracks);
+    settle(&mut g);
+    let e = Entry::Slot(1);
+    assert!(g.editor.failed.contains(&e), "the stale proof did not hold");
+    // EDIT a bundled course (proven) and SAVE it over slot 1.
+    let good = bundled::layouts().remove(1);
+    tap(&mut g, edit(Act::Row(1)));
+    tap(&mut g, edit(Act::Item(Item::Name)));
+    tap(&mut g, edit(Act::Menu));
+    tap(&mut g, edit(Act::Item(Item::Save)));
+    tap(&mut g, edit(Act::Slot(1)));
+    tap(&mut g, edit(Act::Slot(1)));
+    assert_eq!(g.editor.slots.get(1).unwrap().layout.as_ref(), Some(&good));
+    tap(&mut g, edit(Act::Menu));
+    tap(&mut g, edit(Act::Item(Item::Leave)));
+    assert_eq!(g.editor.page, Page::Tracks);
+    assert_eq!(
+        g.editor.entry_layout(e).unwrap().standing(),
+        Standing::Proven
+    );
+    assert!(
+        !g.editor.failed.contains(&e),
+        "slot 1 holds a proven layout and is still listed FAILS"
+    );
+}
+
+/// HUNT 5. DELETE armed on one row stays armed while the keys move to
+/// another row and back, so the next DELETE empties the slot at once. (A
+/// tap on a row disarms it.)
+#[test]
+fn moving_off_a_row_with_the_keys_disarms_delete() {
+    let mut g = game();
+    let course = bundled::layouts().remove(0);
+    let mut s = Slots::default();
+    s.put(1, &course, None);
+    s.put(2, &course, None);
+    g.load_layouts(s.encode().as_deref(), None);
+    step(&mut g, vec![]);
+    tap(&mut g, Action::Tracks);
+    tap(&mut g, edit(Act::Row(4)));
+    keys(&mut g, &[K::Char(b'X')]);
+    assert_eq!(g.editor.armed, Some(Armed::Delete(1)));
+    let fx = keys(&mut g, &[K::Down, K::Up, K::Char(b'X')]);
+    assert_eq!(g.editor.list_sel, 4);
+    assert!(
+        stored(&fx, StoreFile::Slots).is_empty() && g.editor.slots.get(1).is_some(),
+        "slot 1 was emptied by one press after moving away and back"
+    );
+}

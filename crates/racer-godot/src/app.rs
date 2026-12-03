@@ -464,6 +464,10 @@ impl Game {
                     if let Some(t) = self.track(key) {
                         let more = self.editor.forked(key, &t, self.builder.as_mut());
                         self.carry_out(more);
+                    } else if self.road_refused(key) {
+                        // Refused before: the builder would not be asked
+                        // twice, and the answer does not change.
+                        self.editor.fork_refused(key);
                     } else {
                         self.request(key);
                     }
@@ -2207,5 +2211,62 @@ mod tests {
         g.start_custom(c);
         let race = g.run.as_ref().unwrap().race();
         assert_eq!(race.timer(), course.proof.unwrap().allot_ticks[0]);
+    }
+
+    // -----------------------------------------------------------------
+    // Bug hunt 2026-12-03: each of these fails on main (a316dae).
+
+    /// HUNT 6. Back on the fork screen drops the run: no run file, though
+    /// QUIT from the pause menu a moment earlier would have kept one.
+    #[derive(Default)]
+    struct RefusesOnce {
+        asked: BTreeSet<Key>,
+        refused: Vec<Key>,
+    }
+
+    impl Build for RefusesOnce {
+        fn request(&mut self, key: Key) {
+            if self.asked.insert(key) {
+                self.refused.push(key);
+            }
+        }
+        fn poll(&mut self) -> Vec<(Key, Arc<Track>)> {
+            Vec::new()
+        }
+        fn refused(&mut self) -> Vec<Key> {
+            std::mem::take(&mut self.refused)
+        }
+        fn prove(&mut self, _: u64, _: racer_sim::layout::Layout) {}
+        fn proofs(&mut self) -> Vec<(u64, crate::builder::Proved)> {
+            Vec::new()
+        }
+    }
+
+    /// HUNT 7. FROM SEED on a road already refused waits for ever: the
+    /// builder is never asked twice, so no second answer comes.
+    #[test]
+    fn from_seed_on_a_refused_road_does_not_wait_for_ever() {
+        let mut g = Game::new(Box::new(RefusesOnce::default()));
+        frame(&mut g, vec![], vec![]);
+        frame(&mut g, vec![Event::Key(K::Char(b'T'))], vec![]);
+        assert_eq!(g.mode, Mode::Editor);
+        g.editor.page = crate::editor::Page::Seed;
+        frame(&mut g, vec![Event::Key(K::Char(b'9'))], vec![]);
+        // FORK: refused, and said so.
+        frame(&mut g, vec![Event::Key(K::Enter)], vec![]);
+        frame(&mut g, vec![], vec![]);
+        assert!(g.road_refused((9, 0, 0)));
+        assert_eq!(g.editor.pending_fork, None);
+        assert_eq!(g.editor.note(), Some("COULD NOT PROVE THIS ROAD"));
+        // FORK again: the same answer, not BUILDING TRACK... for good.
+        frame(&mut g, vec![Event::Key(K::Enter)], vec![]);
+        for _ in 0..10 {
+            frame(&mut g, vec![], vec![]);
+        }
+        assert_eq!(
+            g.editor.pending_fork, None,
+            "still waiting for a road the builder will not be asked for again"
+        );
+        assert_eq!(g.editor.note(), Some("COULD NOT PROVE THIS ROAD"));
     }
 }
