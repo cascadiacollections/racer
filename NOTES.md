@@ -905,15 +905,59 @@ every frame (allocated, zeroed, filled, freed).
 So for this frame the upload is nearly all fixed cost, and what is left to
 take is in `render::road` and the swap.
 
+## The sky kept between frames (2026-12-02, #69)
+
+With the upload at its floor, `render::road` was 23% of the A16's GL
+thread. Timing its parts on the desktop put most of a race frame's raster
+behind the road, not in it: the sky's dithered gradient and the clouds
+(every pixel of a cloud's rows tested against its blobs) were over half,
+the horizon's backdrop most of the rest, and the road's own rows a
+twentieth.
+
+None of that depends on where the car is: only on the look, the horizon,
+the view's size and `bg_shift`, which stands still on a straight. So
+`render::Sky` keeps it. The gradient and the clouds (one period wide) are
+drawn once for a horizon and width; the sky's rows are composed from them,
+with the backdrop over them, only when the look or `bg_shift` changes; and
+each frame copies the rows the road leaves showing. The backdrop is drawn
+as if every row above the horizon were sky: it paints sky rows only and
+never reads the canvas, so a row a rising road hides is just not copied.
+What moves by itself (a twin's bats) is still drawn each frame
+(`scenery::backdrop_moving`).
+
+- **Exactness.** The golden digests are unchanged. A test holds the kept
+  sky against the old drawing, row by row and pixel by pixel, over 600
+  frames in which the scroll creeps, jumps and wraps, the look and the
+  view's height change, and the road rises over the horizon (it fails
+  within 60 frames if the look is left out of the key). 150 Movie Maker
+  frames of `--racer-bench` on the desktop are identical to main's.
+- **Desktop** (`raster_bench`, per frame): Meadow 158 → 16–24 µs (it varied between runs), Coast 122 →
+  14, Alpine 133 → 17, Desert 36 → 12, Night 48 → 14, and the five twins
+  40–49 → 13–15.
+- **A16**, 4 interleaved 80 s runs a build, no range overlapping: raster
+  0.870 → 0.278 ms; `process` 1.370 → 0.783 ms and its p95 1.550 →
+  0.974 ms; app CPU 62.1% → 57.1% of a core. The sky and clouds alone
+  (before the backdrop was kept too) gave 0.884 → 0.300 ms raster and
+  1.390 → 0.807 ms `process` in their own run: the backdrop adds little on
+  PUMPKIN PATCH, the profiling seed's track, and more where it is busier.
+- **Not done:** keeping the pad and the HUD's fixed parts. Once the sky was
+  kept they timed at 1.3 and 1.0 µs of a 21 µs frame on the desktop.
+
+What is left of the raster is the view's projection, the road's rows, the
+sprites and the scroll's recomposition on a bend, a few microseconds each
+on the desktop.
+
 ## What Salt Line's December 2026 profiling passes do and do not carry over
 
 Salt Line took three steps on the same A16 after this (its NOTES §11):
 tracking written columns as tiles, keeping unchanged strips of its overlay
 from frame to frame, and sending a small inset of a strip instead of the
 strip. All three rest on most of its frame not changing from one frame to
-the next. Here the road moves every frame, so every pixel is drawn and the
-whole 180×390 index frame goes up each time: there is nothing to keep, and
-at one byte a pixel the upload is already 70 KB. None of the three ports.
+the next. Here the road moves every frame and the whole 180×390 index
+frame goes up each time (70 KB at one byte a pixel; #67 measured strips
+and bands as no better). None of the three ports as it is. The idea
+behind them does, one level up: what does not depend on the car is drawn
+once and kept (the sky, above).
 
 What does carry over:
 

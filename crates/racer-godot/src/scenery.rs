@@ -392,6 +392,21 @@ fn stars() -> impl Iterator<Item = (i32, i32, u8)> {
 /// twin) mist and bats, over sky rows only: a road that rises above the
 /// horizon hides them. `anim` is the presentation clock the bats flap by.
 pub fn backdrop(c: &mut Canvas, v: &RoadView, bg_shift: i32, b: Look, anim: u32) {
+    backdrop_still(c, v, bg_shift, b);
+    backdrop_moving(c, v, bg_shift, b, anim);
+}
+
+/// The part of [`backdrop`] that moves by itself (a twin's bats, flapping
+/// by `anim`): drawn every frame, over the rest.
+pub fn backdrop_moving(c: &mut Canvas, v: &RoadView, bg_shift: i32, b: Look, anim: u32) {
+    if b.spooky() {
+        bats(c, v, bg_shift, anim);
+    }
+}
+
+/// All of [`backdrop`] but what moves by itself: it changes only with the
+/// look, the view and `bg_shift`, so `render` keeps it between frames.
+pub fn backdrop_still(c: &mut Canvas, v: &RoadView, bg_shift: i32, b: Look) {
     let (w, horizon) = (v.w, v.horizon);
     let sky = |y: i32| y >= 0 && y < horizon.min(v.h) && v.rows[y as usize].is_none();
     let sky_x = |bx: i32| (bx - bg_shift.div_euclid(3)).rem_euclid(SKY_PERIOD);
@@ -486,9 +501,6 @@ pub fn backdrop(c: &mut Canvas, v: &RoadView, bg_shift: i32, b: Look, anim: u32)
         Look::GhostCove => mist(c, v, bg_shift / 2, &[(2, 4), (7, 3), (12, 2)]),
         Look::HauntedPines => mist(c, v, bg_shift / 2, &[(1, 5), (3, 4), (6, 2)]),
         _ => {}
-    }
-    if b.spooky() {
-        bats(c, v, bg_shift, anim);
     }
 }
 
