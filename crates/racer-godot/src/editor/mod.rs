@@ -152,6 +152,10 @@ pub struct Editor {
     pub list_page: usize,
     /// Listed layouts whose proofs are being checked: job to entry.
     checking: BTreeMap<u64, Entry>,
+    /// Proofs that came in from outside and have not been proven again
+    /// here, as (road digest, stamp): UNDO and REDO do not take a draft
+    /// carrying one on trust.
+    doubted: Vec<(u64, u32)>,
     next_check: u64,
     /// Listed layouts whose proofs did not hold.
     pub failed: Vec<Entry>,
@@ -167,6 +171,11 @@ impl Default for Editor {
     fn default() -> Self {
         Editor::new()
     }
+}
+
+/// What marks `layout`'s proof, if it carries one: its road and its stamp.
+fn doubt(layout: &Layout) -> Option<(u64, u32)> {
+    layout.proof.as_ref().map(|p| (layout.hash(), p.stamp))
 }
 
 impl Editor {
@@ -195,6 +204,7 @@ impl Editor {
             list_sel: 0,
             list_page: 0,
             checking: BTreeMap::new(),
+            doubted: Vec::new(),
             next_check: 0,
             failed: Vec::new(),
             back_to: Page::Tracks,
@@ -349,14 +359,16 @@ impl Editor {
         trusted: bool,
         build: &mut dyn Build,
     ) -> Vec<Out> {
-        self.history.replace(&mut self.draft, Draft::new(layout));
+        let home = (self.slot, self.origin.take());
+        self.history
+            .replace(&mut self.draft, Draft::new(layout), home);
         self.origin = origin;
         self.slot = slot;
         self.sel = 0;
         self.sticky = None;
-        let (p, needs) = Prover::loaded(&self.draft.layout, trusted);
-        self.prover = p;
+        let needs = self.prover.reload(&self.draft.layout, trusted);
         if needs {
+            self.doubted.extend(doubt(&self.draft.layout));
             self.prover.verify(&self.draft.layout, build);
         }
         self.show_edit();
@@ -454,7 +466,11 @@ impl Editor {
                     self.say(format!("PROVEN  {s}"));
                     out.extend(self.save_draft());
                 }
-                Some(Outcome::Confirmed) => self.say("PROOF CHECKED: IT RACES TIMED"),
+                Some(Outcome::Confirmed) => {
+                    let ok = doubt(&before);
+                    self.doubted.retain(|d| Some(*d) != ok);
+                    self.say("PROOF CHECKED: IT RACES TIMED")
+                }
                 Some(Outcome::Failed) => {
                     self.draft.layout.proof = None;
                     out.extend(self.save_draft());
@@ -463,6 +479,15 @@ impl Editor {
             }
         }
         out
+    }
+
+    /// Slot `n` was emptied or given another layout: a check of what it
+    /// held, failed or still on its way, says nothing about what it holds
+    /// now, and an older draft that lived there has no claim to it.
+    fn slot_changed(&mut self, n: u32) {
+        self.failed.retain(|f| *f != Entry::Slot(n));
+        self.checking.retain(|_, e| *e != Entry::Slot(n));
+        self.history.forget_slot(n);
     }
 
     /// A listed layout's proof was checked.
@@ -498,10 +523,13 @@ impl Editor {
 
     /// Apply an edit, with its undo step, and keep the draft on disk.
     fn edit(&mut self, e: Edit) -> Vec<Out> {
+        let road = self.draft.layout.hash();
         if !self.history.apply(&mut self.draft, &e) {
             return Vec::new();
         }
-        if self.draft.layout.proof.is_none() {
+        // A name or a biome is not the road: a proof of it, come or still
+        // coming, stands.
+        if self.draft.layout.hash() != road {
             self.prover.edited();
         }
         self.sticky = None;
@@ -686,16 +714,32 @@ impl Editor {
                 Vec::new()
             }
             Act::Undo | Act::Redo => {
+                let was = (self.draft.layout.hash(), self.draft.layout.proof.clone());
+                // A step that replaced the draft brings its slot and origin
+                // back with it.
+                let mut home = (self.slot, self.origin.take());
                 let done = if a == Act::Undo {
-                    self.history.undo(&mut self.draft)
+                    self.history.undo(&mut self.draft, &mut home)
                 } else {
-                    self.history.redo(&mut self.draft)
+                    self.history.redo(&mut self.draft, &mut home)
                 };
+                (self.slot, self.origin) = home;
                 if !done {
                     return Vec::new();
                 }
-                // A proof travels with the draft it belongs to.
-                self.prover = Prover::loaded(&self.draft.layout, true).0;
+                self.armed = None;
+                // A proof travels with the draft it belongs to. The same
+                // road with the same proof (a name, a biome, a split undone)
+                // keeps the prover as it is, a proof on its way included.
+                let now = &self.draft.layout;
+                if (now.hash(), &now.proof) != (was.0, &was.1) {
+                    // One that came from outside and was never proven here
+                    // is checked again, not believed.
+                    let trusted = doubt(now).is_none_or(|d| !self.doubted.contains(&d));
+                    if self.prover.reload(now, trusted) {
+                        self.prover.verify(&self.draft.layout, build);
+                    }
+                }
                 self.sel = self.sel.min(self.draft.run_count() - 1);
                 self.save_draft().into_iter().collect()
             }
@@ -796,10 +840,9 @@ impl Editor {
                 out
             }
             Item::Discard => {
-                self.history.replace(&mut self.draft, Draft::blank());
-                self.origin = None;
-                self.slot = None;
-                self.prover = Prover::default();
+                let home = (self.slot.take(), self.origin.take());
+                self.history.replace(&mut self.draft, Draft::blank(), home);
+                self.prover.reload(&self.draft.layout, true);
                 self.sel = 0;
                 self.show_edit();
                 self.say("DRAFT DISCARDED: UNDO BRINGS IT BACK");
@@ -845,6 +888,7 @@ impl Editor {
                     return Vec::new();
                 }
                 self.slot = Some(n);
+                self.slot_changed(n);
                 self.show_edit();
                 self.say(format!("SAVED IN SLOT {n}"));
                 self.save_slots()
@@ -961,6 +1005,7 @@ impl Editor {
                 self.list_page =
                     (self.list_page as i64 + d as i64).clamp(0, pages as i64 - 1) as usize;
                 self.list_sel = (self.list_page * LIST_ROWS).min(entries.len().saturating_sub(1));
+                self.armed = None;
                 Vec::new()
             }
             // RACE
@@ -1004,6 +1049,7 @@ impl Editor {
                 }
                 self.armed = None;
                 self.slots.remove(n);
+                self.slot_changed(n);
                 if self.slot == Some(n) {
                     self.slot = None;
                 }
@@ -1111,6 +1157,7 @@ impl Editor {
                     return Some(Act::Back);
                 }
                 let n = MAX_SLOTS as usize;
+                let was = self.focus;
                 if p(bind::MENU_LEFT, bind::PAD_LEFT) {
                     self.focus = (self.focus + n - 1) % n;
                 } else if p(bind::MENU_RIGHT, bind::PAD_RIGHT) {
@@ -1119,6 +1166,10 @@ impl Editor {
                     self.focus = (self.focus + n - 4) % n;
                 } else if p(bind::MENU_DOWN, bind::PAD_DOWN) {
                     self.focus = (self.focus + 4) % n;
+                }
+                if self.focus != was {
+                    // TAP AGAIN TO REPLACE was about the slot left behind.
+                    self.armed = None;
                 } else if enter || p(&[K::Space], &[]) {
                     return Some(Act::Slot(self.focus as u8 + 1));
                 }
@@ -1132,9 +1183,11 @@ impl Editor {
                 if p(bind::MENU_UP, bind::PAD_UP) && self.list_sel > 0 {
                     self.list_sel -= 1;
                     self.list_page = self.list_sel / LIST_ROWS;
+                    self.armed = None;
                 } else if p(bind::MENU_DOWN, bind::PAD_DOWN) && self.list_sel + 1 < n {
                     self.list_sel += 1;
                     self.list_page = self.list_sel / LIST_ROWS;
+                    self.armed = None;
                 } else if enter || p(&[K::Space], &[]) {
                     return Some(Act::Item(Item::TestDrive));
                 } else {

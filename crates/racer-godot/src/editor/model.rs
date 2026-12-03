@@ -744,13 +744,36 @@ impl Draft {
     }
 }
 
+/// Where a draft is kept and where it came from: the slot it was opened
+/// from or last saved in, and its origin.
+pub type Home = (Option<u32>, Option<String>);
+
+/// One step: the draft to go back (or forward) to and, where the step
+/// replaced the whole draft, the home that draft had.
+#[derive(Clone, Debug)]
+struct Step {
+    draft: Draft,
+    home: Option<Home>,
+}
+
 /// Undo and redo: whole-draft snapshots.
 #[derive(Clone, Debug, Default)]
 pub struct History {
-    undo: Vec<Draft>,
-    redo: Vec<Draft>,
+    undo: Vec<Step>,
+    redo: Vec<Step>,
     /// The last edit's coalescing key, while presses of it coalesce.
     last: Option<(u8, usize)>,
+}
+
+impl Step {
+    /// Put this step's draft (and home, if it holds one) in place; the step
+    /// that puts back what was there.
+    fn swap(self, draft: &mut Draft, home: &mut Home) -> Step {
+        Step {
+            draft: std::mem::replace(draft, self.draft),
+            home: self.home.map(|h| std::mem::replace(home, h)),
+        }
+    }
 }
 
 impl History {
@@ -763,7 +786,7 @@ impl History {
         }
         let key = edit.coalesce_key();
         if key.is_none() || key != self.last {
-            self.push(before);
+            self.push(before, None);
         }
         self.last = key;
         self.redo.clear();
@@ -771,20 +794,35 @@ impl History {
     }
 
     /// Replace the whole draft (a fork, a paste, a layout opened): one
-    /// step, so UNDO brings the old draft back.
-    pub fn replace(&mut self, draft: &mut Draft, with: Draft) {
+    /// step, so UNDO brings the old draft back, and with it `home`, the
+    /// home it had: the new draft's slot is not the old draft's to save
+    /// over.
+    pub fn replace(&mut self, draft: &mut Draft, with: Draft, home: Home) {
         if *draft == with {
             return;
         }
-        self.push(std::mem::replace(draft, with));
+        self.push(std::mem::replace(draft, with), Some(home));
         self.redo.clear();
         self.last = None;
     }
 
-    fn push(&mut self, d: Draft) {
-        self.undo.push(d);
+    fn push(&mut self, draft: Draft, home: Option<Home>) {
+        self.undo.push(Step { draft, home });
         if self.undo.len() > UNDO_DEPTH {
             self.undo.remove(0);
+        }
+    }
+
+    /// Slot `slot` was emptied or given another layout: no draft kept here
+    /// has it for a home any more, so none comes back free to save over it
+    /// unasked.
+    pub fn forget_slot(&mut self, slot: u32) {
+        for step in self.undo.iter_mut().chain(&mut self.redo) {
+            if let Some((s, _)) = &mut step.home {
+                if *s == Some(slot) {
+                    *s = None;
+                }
+            }
         }
     }
 
@@ -793,22 +831,23 @@ impl History {
         self.last = None;
     }
 
-    /// Step back. Returns whether there was a step.
-    pub fn undo(&mut self, draft: &mut Draft) -> bool {
-        let Some(d) = self.undo.pop() else {
+    /// Step back, `home` with the draft where the step replaced it.
+    /// Returns whether there was a step.
+    pub fn undo(&mut self, draft: &mut Draft, home: &mut Home) -> bool {
+        let Some(step) = self.undo.pop() else {
             return false;
         };
-        self.redo.push(std::mem::replace(draft, d));
+        self.redo.push(step.swap(draft, home));
         self.last = None;
         true
     }
 
     /// Step forward again.
-    pub fn redo(&mut self, draft: &mut Draft) -> bool {
-        let Some(d) = self.redo.pop() else {
+    pub fn redo(&mut self, draft: &mut Draft, home: &mut Home) -> bool {
+        let Some(step) = self.redo.pop() else {
             return false;
         };
-        self.undo.push(std::mem::replace(draft, d));
+        self.undo.push(step.swap(draft, home));
         self.last = None;
         true
     }
