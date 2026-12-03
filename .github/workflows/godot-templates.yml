@@ -17,6 +17,7 @@ on:
     branches: [main]
     paths:
       - tools/godot_build_profile.json
+      - tools/godot_patches/**
       - tools/godot_template.py
       - .github/workflows/godot-templates.yml
 

@@ -6,7 +6,8 @@ from Salt Line's tools/godot_template.py. Standard library only, Python 3.9+.
     godot_template.py key
         Print the key: a hash of everything that decides what the build
         produces (Godot tag and commit, the SCons version, the build profile,
-        the SCons flags, and the source of this file's build functions). The
+        the patches, the SCons flags, and the source of this file's build
+        functions). The
         release holding a build is named godot-templates-<version>-<key>.
         CI workflow files are deliberately not part of it: bumping an action
         pin must not orphan the pinned engine (docs/godot-templates.md).
@@ -14,7 +15,8 @@ from Salt Line's tools/godot_template.py. Standard library only, Python 3.9+.
     godot_template.py build [--arch A] [--src DIR] [--out DIR] [-j N]
         Fetch the pinned Godot source (a shallow clone of the tag, checked
         against the pinned commit and refused if its tracked files are
-        changed) and build the Android release engine into --out (default
+        changed), apply tools/godot_patches/*.patch for the length of the
+        build, and build the Android release engine into --out (default
         build/godot-templates). Runs the pinned SCons through uv; needs
         ANDROID_HOME (Godot installs the NDK it wants with sdkmanager).
 
@@ -68,6 +70,9 @@ from typing import NoReturn, Optional
 ROOT = Path(__file__).resolve().parent.parent
 PROFILE = ROOT / "tools" / "godot_build_profile.json"
 LOCK = ROOT / "tools" / "godot_templates.lock.json"
+# Patches to the Godot source, applied in name order before the build and
+# taken off again after it (docs/godot-templates.md). Part of the key.
+PATCHES = ROOT / "tools" / "godot_patches"
 DEFAULT_OUT = ROOT / "build" / "godot-templates"
 ANDROID_BUILD = ROOT / "android" / "build"
 REPO = "cascadiacollections/racer"
@@ -137,6 +142,9 @@ def key() -> str:
     for fn in RECIPE:
         h.update(inspect.getsource(fn).encode())
     h.update(" ".join(scons_args(ARCH)).encode())
+    for patch in patches():
+        h.update(patch.name.encode())
+        h.update(patch.read_bytes())
     # Canonical JSON, so reformatting the profile does not force a rebuild.
     profile = json.loads(PROFILE.read_text(encoding="utf-8"))
     h.update(json.dumps(profile, sort_keys=True, separators=(",", ":")).encode())
@@ -166,7 +174,8 @@ def fetch_source(src: Path) -> None:
         cwd=src, check=True, capture_output=True, text=True,
     ).stdout.strip()
     if dirty:
-        fail(f"{src} has local changes to tracked files:\n{dirty}")
+        fail(f"{src} has local changes to tracked files (a build that was killed leaves "
+             f"its patches on: `git -C {src} checkout -- .` takes them off):\n{dirty}")
 
 
 def check_profile(src: Path) -> None:
@@ -189,10 +198,28 @@ def check_profile(src: Path) -> None:
         fail(f"{PROFILE.name} sets options Godot {GODOT_TAG} does not have: {', '.join(unknown)}")
 
 
+def patches() -> list[Path]:
+    return sorted(PATCHES.glob("*.patch"))
+
+
+def patch_source(src: Path, reverse: bool = False) -> None:
+    """Apply every patch to the source tree, or take them off again. A patch
+    that does not apply cleanly (a Godot upgrade moved the code) fails the
+    build instead of building something half patched."""
+    todo = patches()
+    for patch in reversed(todo) if reverse else todo:
+        run(["git", "apply", *(["--reverse"] if reverse else []), "--whitespace=nowarn", str(patch)], cwd=src)
+
+
 def build(arch: str, src: Path, out: Path, jobs: int) -> None:
     fetch_source(src)
     check_profile(src)
-    run([*SCONS, f"-j{jobs}", *scons_args(arch), f"build_profile={PROFILE}"], cwd=src)
+    patch_source(src)
+    try:
+        run([*SCONS, f"-j{jobs}", *scons_args(arch), f"build_profile={PROFILE}"], cwd=src)
+    finally:
+        # The tree goes back to the tag, so the next build's check of it holds.
+        patch_source(src, reverse=True)
     # Android builds move the library into the Gradle project's libs.
     abi = {"arm64": "arm64-v8a", "x86_64": "x86_64"}.get(arch, arch)
     built = src / "platform" / "android" / "java" / "lib" / "libs" / "release" / abi / "libgodot_android.so"
@@ -432,7 +459,8 @@ def write_lock(engine: Path, local: bool) -> None:
 
 
 # What `key` hashes the source of. Defined after them; read at call time.
-RECIPE = (scons_args, fetch_source, check_profile, build, elf_comment, check_compiler, write_aar)
+RECIPE = (scons_args, fetch_source, check_profile, patches, patch_source, build, elf_comment,
+          check_compiler, write_aar)
 
 
 def main() -> None:
