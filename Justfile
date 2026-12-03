@@ -184,6 +184,13 @@ android profile="debug" features="": (android-apk profile features)
     "{{ adb }}" shell input keyevent KEYCODE_WAKEUP
     "{{ adb }}" shell monkey -p {{ package }} -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1
 
+# Build the profiling APK (its own package, never the player's game) to
+# build/racer-profile.apk, or run it on the attached device:
+# `just android-profile build`, `just android-profile run build/racer-profile.apk`,
+# `just android-profile run --gpu-check` (tools/android_profile.py).
+android-profile *args:
+    ADB="{{ adb }}" python3 tools/android_profile.py {{ args }}
+
 # Count (`stat`) or sample (`record`) the installed build's GL thread with
 # simpleperf (tools/android_simpleperf.py says what each prints and how to
 # build so that `record` can name the game's functions).

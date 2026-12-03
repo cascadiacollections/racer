@@ -1029,6 +1029,37 @@ Not checked: any GPU but the A16's Mali-G57. racer has no check that the
 screen shows the bytes it drew; Salt Line's profiling build does, and the
 same patch passes it there on the same phone, in all three scenes.
 
+## A check that the screen is what was drawn (2026-12-03)
+
+The engine patch above changed how every frame reaches the GPU and racer
+had no way to say the picture was still right; it leaned on Salt Line's
+check. The profiling build now has its own (`profiling::GpuCheck`,
+`--racer-gpu-check`, `just android-profile run --gpu-check`): after each
+drawn racing frame it reads the viewport back and every pixel must be the
+palette colour of the index under it. Two scenes of 900 frames, the
+profiling seed by day and in the Halloween season.
+
+- **What it covers.** The upload, the palette shader (an index is a byte
+  read as a float and rounded; a colour is a uniform written to an 8-bit
+  target) and nearest scaling to the window. A pixel centre within 1/256
+  of a pixel of a texel edge is skipped, as in Salt Line after its S24
+  finding; at a phone's whole-number scales none is.
+- **What it does not.** The direct-to-screen path leaves no image to read,
+  so the check turns it off and reads the ordinary viewport. The mirrored
+  draw that path needs is not checked; getting it wrong is a picture
+  upside down, which nobody needs a tool to see.
+- **It fails when it should.** With the shader made to paint the top fifth
+  of the screen red, all 900 frames failed with the first wrong pixels
+  listed. A first try at breaking it (one index in one corner) passed,
+  because no pixel there had that index: a pass says the frames drawn
+  were right, not that every index was exercised.
+- **Results.** Desktop radeonsi and a Pixel 10 (PowerVR D-Series DX, a
+  whole 6x scale) on the pinned engine with the texture patch: exact on
+  all 1800 frames each.
+- **The args file.** A file adb writes into the app's external directory
+  is the shell user's, and on Android 17 the app could not read it until
+  it was made world-readable; the runner does that.
+
 ## What Salt Line's December 2026 profiling passes do and do not carry over
 
 Salt Line took three steps on the same A16 after this (its NOTES §11):

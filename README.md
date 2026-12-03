@@ -67,12 +67,30 @@ Always build before launching Godot: the editor loads the extension from
 
 ### Device profiling
 
-Build with `just android-apk release profiling` to log raster, process,
-frame-interval and texture-upload means and p95s every two seconds of racing. In this build,
-`--racer-profile-seed=7` starts the same automated demo on every launch.
-For an Android export, temporarily set `command_line/extra_args` to that
-flag in the Android preset; restore the preset after exporting. Android's
-launcher does not pass arbitrary command-line extras through to the game.
+The profiling build logs raster, process, frame-interval and
+texture-upload means and p95s every two seconds of racing, on an automated
+demo of a fixed seed. On Android it is its own package
+(`com.cascadiacollections.racer.profile`), so it never installs over the
+game:
+
+```sh
+just android-profile build                              # build/racer-profile.apk
+just android-profile run build/racer-profile.apk        # install, race 60 s, print the timings
+just android-profile run --gpu-check                    # is the screen what the game drew?
+```
+
+`--gpu-check` reads the viewport back after every drawn frame, 900 frames
+by day and 900 in the Halloween season, and fails unless each pixel is the
+colour of the texel under it: the upload, the palette shader and the
+scaling, on that phone's GPU. Run it after anything that changes how the
+frame reaches the screen (an engine patch, the shader, the upload). It
+runs with the direct-to-screen path off, since that path leaves no image
+to read. On a desktop the same check is
+`godot --path . -- --racer-gpu-check` on a `--features profiling` build.
+
+Android's launcher does not pass command-line extras to the game, so the
+runner writes the flags to a file the profiling build reads at launch
+(`profiling::launch_args`).
 
 Compare repeated baseline and candidate runs with the same seed, season,
 track sections and power state; retain logcat, memory and thermal captures.
