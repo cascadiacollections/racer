@@ -56,6 +56,11 @@ lint:
 balance seeds="200":
     {{ cargo }} run --release -p racer-sim --bin batch -- --seeds {{ seeds }}
 
+# What the generator's first draws fail on, before the solver's ladder hides
+# it (NOTES §3): `just survey draws`, `hits` or `losses`, `--seeds N`.
+survey *args:
+    {{ cargo }} run --release -p racer-sim --bin survey -- {{ args }}
+
 # Cross-platform determinism digest (DESIGN §6): 200 noisy bot runs, each
 # replayed from its log. CI compares the digest across platforms.
 digest:
