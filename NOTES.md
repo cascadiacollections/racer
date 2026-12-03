@@ -745,10 +745,9 @@ target; display latching is unchanged.
 
 Tried and dropped: two textures uploaded in turn (so an upload never
 re-specifies the texture the GPU may still read) cut the upload by about
-0.02 ms, inside the noise. Not tried: uploading palette indices (8-bit, a
-quarter of the bytes and of the driver's conversion) with a palette-lookup
-canvas shader; the upload is the largest CPU item left, but it needs the
-canvas to keep indices and a shader on the stripped engine.
+0.02 ms, inside the noise. Uploading palette indices (8-bit, a quarter of
+the bytes and of the driver's conversion) with a palette-lookup canvas
+shader came later: "Palette-index upload" below.
 
 ## Cheaper proofs (2026-11-25)
 
@@ -871,6 +870,40 @@ Again every candidate run beat every baseline run on upload and `process`.
 Not measured: GPU time (the tablet's GPU counters need root). The shader adds
 one array lookup to the pass that already sampled the texture. iOS has not
 run this yet.
+
+## The upload, profiled and trimmed (2026-12-02, #67)
+
+A simpleperf profile of the A16's GL thread while racing
+(`just android-simpleperf record`, the build of #66): drawing the road in
+software is 23% of it and the swap 14%. The upload is about a tenth: the
+driver converting the 70 KB of indices to its block layout 5.3%,
+`glTexImage2D` itself 3.6%, and about 4% making a new `PackedByteArray`
+every frame (allocated, zeroed, filled, freed).
+
+- **Kept:** the indices are copied into one of two buffers filled in turn,
+  so an update allocates nothing and never writes into the buffer the
+  image still holds; and the node is asked to draw again only when a
+  texture is made or the picture is flipped, not after every update in
+  place. A16, 4 interleaved 80 s runs a build: upload 0.466 → 0.413 ms
+  (ranges 0.438–0.483 and 0.409–0.418), `process` 1.421 → 1.400 ms, app
+  CPU the same (62.5% and 62.6% of a core). On the desktop, 150 Movie
+  Maker frames of `--racer-bench` are identical to main's.
+- **Rejected: thirteen 32-row strips,** each its own texture, sending only
+  the strips whose bytes changed (#67 as first written). Slower than the
+  one texture: upload 0.482 → 0.513 ms, `process` +3%, app CPU 62.9% →
+  65.7%. Every strip is a draw call every frame, and the road crosses
+  several.
+- **Rejected: a whole-frame texture with five bands over it** (Salt Line's
+  scheme, with the buffers above). A racing frame changes only about 53 of
+  390 rows, nearly all the road's, so the bands send about 28 KB where the
+  whole frame is 70 KB. In the same three-way run: upload 0.445 ms,
+  `process` 1.429 ms, CPU 63.0%. Better than main on upload, worse than
+  the buffers alone on everything: at 70 KB the bytes saved are worth less
+  than the extra draws and the comparison. Counted on the GL thread it was
+  even with main (2.28M instructions a frame against 2.29M).
+
+So for this frame the upload is nearly all fixed cost, and what is left to
+take is in `render::road` and the swap.
 
 ## What Salt Line's December 2026 profiling passes do and do not carry over
 

@@ -131,6 +131,12 @@ pub struct Racer {
     redraw: Redraw,
     image: Option<Gd<Image>>,
     texture: Option<Gd<ImageTexture>>,
+    /// The frame's indices for the image, in two buffers filled in turn so
+    /// that an update neither allocates nor writes into the one the image
+    /// still holds.
+    bufs: [PackedByteArray; 2],
+    /// The buffer the image is not holding, filled by the next update.
+    flip: usize,
     /// Looks the texture's palette indices up as colours (`PALETTE_SHADER`).
     material: Option<Gd<ShaderMaterial>>,
     /// The palette last handed to `material`, so it is set only on change.
@@ -188,6 +194,8 @@ impl INode2D for Racer {
             redraw: Redraw::default(),
             image: None,
             texture: None,
+            bufs: [PackedByteArray::new(), PackedByteArray::new()],
+            flip: 0,
             material: None,
             shown_palette: None,
             project_cap: 0,
@@ -638,6 +646,7 @@ impl Racer {
             .viewport_set_render_direct_to_screen(window.get_viewport_rid(), direct);
         self.flip_y = direct;
         self.redraw.mark();
+        self.base_mut().queue_redraw();
         godot_print!("racer: direct to screen {direct}");
     }
 
@@ -1057,17 +1066,31 @@ impl Racer {
             }
         }
         let (w, h) = (self.canvas.w, self.canvas.h);
-        let bytes = PackedByteArray::from(self.canvas.indices());
+        let indices = self.canvas.indices();
         let same = self
             .image
             .as_ref()
-            .is_some_and(|i| i.get_width() == w && i.get_height() == h);
+            .is_some_and(|i| i.get_width() == w && i.get_height() == h)
+            && self.bufs[0].len() == indices.len();
         if same {
             if let (Some(image), Some(texture)) = (self.image.as_mut(), self.texture.as_mut()) {
-                image.set_data(w, h, false, Format::R8, &bytes);
+                // Into whichever buffer the image is not holding: a new
+                // array every frame is allocated, zeroed, filled and freed.
+                let buf = &mut self.bufs[self.flip];
+                buf.as_mut_slice().copy_from_slice(indices);
+                image.set_data(w, h, false, Format::R8, buf);
+                self.flip ^= 1;
                 texture.update(&*image);
             }
-        } else if let Some(image) = Image::create_from_data(w, h, false, Format::R8, &bytes) {
+            // Updated in place: the node's drawing commands are as they were.
+            return;
+        }
+        self.bufs = [
+            PackedByteArray::from(indices),
+            PackedByteArray::from(indices),
+        ];
+        self.flip = 1;
+        if let Some(image) = Image::create_from_data(w, h, false, Format::R8, &self.bufs[0]) {
             self.texture = ImageTexture::create_from_image(&image);
             self.image = Some(image);
         }
