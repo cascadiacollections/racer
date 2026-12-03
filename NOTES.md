@@ -926,8 +926,8 @@ What moves by itself (a twin's bats) is still drawn each frame
 (`scenery::backdrop_moving`).
 
 - **Exactness.** The golden digests are unchanged. A test holds the kept
-  sky against the old drawing, row by row and pixel by pixel, over 600
-  frames in which the scroll creeps, jumps and wraps, the look and the
+  sky against the old drawing, row by row and pixel by pixel, over 1200
+  frames (every look, a few hundred of them cloudy) in which the scroll creeps, jumps and wraps, the look and the
   view's height change, and the road rises over the horizon (it fails
   within 60 frames if the look is left out of the key). 150 Movie Maker
   frames of `--racer-bench` on the desktop are identical to main's.
@@ -944,8 +944,20 @@ What moves by itself (a twin's bats) is still drawn each frame
   kept they timed at 1.3 and 1.0 µs of a 21 µs frame on the desktop.
 
 What is left of the raster is the view's projection, the road's rows, the
-sprites and the scroll's recomposition on a bend, a few microseconds each
-on the desktop.
+sprites and the scroll's recomposition on a bend (the work that was always
+done, on the hidden rows too, plus a copy of the view), a few microseconds
+each on the desktop.
+
+**The swap is at its floor (#70).** With the raster small, `eglSwapBuffers`
+is 18% of the GL thread while racing, and about three quarters of that is
+`Surface::queueBuffer`: Android queueing the frame, a fixed cost for each
+frame presented. The direct-to-screen path is taken and one quad is all
+the driver draws. Still screens are already capped at `frame::IDLE_FPS`,
+and a swap with nothing behind it costs about 7M cycles a second there,
+well under 1% of a core. Godot's low-processor mode could remove that, but
+it redraws only when the engine thinks something changed, and the frame's
+texture is updated in place without asking the node to draw again (#67):
+not worth the risk of a screen that does not refresh.
 
 ## What Salt Line's December 2026 profiling passes do and do not carry over
 

@@ -368,6 +368,8 @@ struct Sky {
     composed: Option<(Look, i32)>,
     /// The sky as drawn: its first `horizon` rows.
     sky: Canvas,
+    /// One row being composed.
+    over: Vec<u8>,
 }
 
 /// In [`Sky::clouds`]: no cloud here.
@@ -382,6 +384,7 @@ impl Default for Sky {
             cloudy: Vec::new(),
             composed: None,
             sky: Canvas::new(1, 1),
+            over: Vec::new(),
         }
     }
 }
@@ -438,13 +441,16 @@ impl Sky {
                     continue;
                 }
                 let cloud = &self.clouds[y * period..][..period];
-                let mut over = [0u8; 512];
-                let over = &mut over[..wu.min(512)];
-                for (x, px) in over.iter_mut().enumerate() {
+                self.over.clear();
+                self.over.extend((0..wu).map(|x| {
                     let k = cloud[(x + scroll) % period];
-                    *px = if k == NO_CLOUD { row[x] } else { k };
-                }
-                self.sky.copy_row(y as i32, over);
+                    if k == NO_CLOUD {
+                        row[x]
+                    } else {
+                        k
+                    }
+                }));
+                self.sky.copy_row(y as i32, &self.over);
             }
             // The backdrop over every row above the horizon, road or not.
             let mut open = v.clone();
@@ -1150,12 +1156,13 @@ pub(crate) mod tests {
         let mut s = scene(&track, 20.0, 0.0, 0);
         let (mut h, mut shift) = (390, 0i32);
         let (mut hidden, mut still, mut moved) = (0, 0, 0);
-        for i in 0..600u32 {
+        let (mut cloudy, mut cloudy_back, mut looks) = (0, 0, std::collections::BTreeSet::new());
+        for i in 0..1200u32 {
             let r = next();
-            if r % 41 == 0 {
+            if r % 23 == 0 {
                 s.biome = Biome::ALL[(r >> 8) as usize % Biome::ALL.len()];
             }
-            if r % 97 == 0 {
+            if r % 61 == 0 {
                 s.season = if s.season == Season::None {
                     Season::Halloween
                 } else {
@@ -1163,7 +1170,7 @@ pub(crate) mod tests {
                 };
             }
             if r % 53 == 0 {
-                h = [320, 360, 390, 420][(r >> 16) as usize % 4];
+                h = [320, 360, 390, 400][(r >> 16) as usize % 4];
             }
             // Mostly still or creeping, sometimes a jump, sometimes far off.
             let before = shift;
@@ -1176,6 +1183,11 @@ pub(crate) mod tests {
             };
             still += u32::from(shift == before);
             moved += u32::from(shift != before);
+            looks.insert(format!("{:?}", s.look()));
+            if scenery::has_clouds(s.look()) {
+                cloudy += 1;
+                cloudy_back += u32::from(shift < 0);
+            }
             s.bg_shift = shift;
             s.car.z = 20.0 + ((r >> 40) % 1500) as f64 * 0.5;
             s.car.x = ((r >> 52) % 9) as f64 - 4.0;
@@ -1209,6 +1221,11 @@ pub(crate) mod tests {
         }
         assert!(hidden > 0, "no frame had road above the horizon");
         assert!(still > 100 && moved > 100, "{still} still, {moved} moved");
+        assert!(
+            cloudy > 100 && cloudy_back > 20,
+            "{cloudy} cloudy frames, {cloudy_back} scrolled back"
+        );
+        assert_eq!(looks.len(), 10, "every look: {looks:?}");
     }
 
     /// A drift corner with a gravel run-in, a crest and traffic: one of
