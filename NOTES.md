@@ -156,6 +156,8 @@ dependencies are proptest and insta.
   skill gap below 8% and crash-prone spots. The generator could aim better
   (fewer post-lined carousels, more crests on easy tracks) to spend less
   time redrawing.
+  Surveyed on December 3, 2026 (`survey`, below): see "What first draws
+  fail on".
 - **Human fidelity** (plan risk): aim σ, delay, lapses and overcooking are
   guesses until M2 playtests on the Pixel, A16 and tablet.
 - **Skill gap sits low in its band** (means 10–12%). The band could be
@@ -163,6 +165,42 @@ dependencies are proptest and insta.
 - **Upgrades only help.** The weakest-loadout calibration assumes nothing
   is ever worse than base; upgrades that trade (§4.2) will need a
   per-upgrade report and maybe per-loadout calibration.
+
+### What first draws fail on (2026-12-03)
+
+`cargo run --release -p racer-sim --bin survey -- draws|hits|losses` looks
+at first draws, before the ladder hides them. Over 400 run seeds (3,600
+tracks), 58% of first draws pass; margins reject 21%, the skill gap 8%,
+crash-prone 7%, the perfect band 6%. By track: 76% pass on the first, 86 to
+90% on the second, 56 to 65% on the third, 47 to 48% on the fourth, 37% and
+20% on the two sides of the last.
+
+- **Margins are the drift corner and the loadout count, not the hazards.**
+  Without a drift-required corner 2% of draws fail margins; with one, 25%;
+  with two, 35%. The floor asks 15 of 16 on every reachable loadout (8 by
+  the last track), and the bot loses half a second or more to its own
+  median somewhere on about one drive in ten: lapses on plain straights
+  alone are a third of that. No placement rule moves this much.
+- **What the bot hits**, per placement per drive: a rock on a straight
+  4.6% (7% on a straight under 20 segments, on a narrowed one, or straight
+  after a hairpin), a rock on a dip 3.1%, posts outside a drift corner
+  3.8%, a post row on a straight 1.0% (2.2% after a crest), posts outside
+  a hairpin 0.6%, an S-bend 0.1%, a traffic car 0.9%.
+- **Tried, 200-seed batch each, and not kept:**
+
+  | | first draws | fallbacks | ticks per track | human run failure |
+  |---|---:|---:|---:|---:|
+  | main | 1015 / 1800 | 22 (1.22%) | 1.46M | 3.8% |
+  | no rock or post row on a short or narrowed straight, after a hairpin, a drift corner or a crest | 1047 | 16 (0.89%) | 1.42M | 3.2% |
+  | that, and a drift corner's posts 2 m out instead of 1 | 1047 | 19 (1.06%) | 1.43M | 3.2% |
+  | that, and no posts at a drift corner | 1113 | 7 (0.39%) | 1.29M | **2.8%, under the 3% floor** |
+
+  The first two buy 3% more first draws and take the run-failure gate from
+  3.8% to 3.2%, against a floor of 3: not worth a sim epoch. Moving the
+  posts out does nothing (a drift runs wider than 2 m). Taking them away is
+  the one change that matters (a third of the fallbacks, 12% fewer ticks),
+  and it trips the gate this section already calls the tight one. It is the
+  change to make when playtest data re-centres that floor, not before.
 
 ## 4. M2a renderer (feature/renderer)
 

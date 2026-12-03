@@ -417,6 +417,23 @@ fn floor_is_forced() -> bool {
     }
 }
 
+/// What the ladder's checks make of one draft of track `(index, branch)`:
+/// the evidence, or why it failed. For surveys of what the generator draws
+/// (`bin/batch.rs --survey`).
+pub fn judge(
+    draft: &Draft,
+    run_seed: u64,
+    index: u32,
+    branch: u8,
+    effort: Effort,
+) -> Result<Report, Failure> {
+    let loadouts = reachable(run_seed, index, branch);
+    let seed = track_seed(run_seed, index, branch);
+    validate(draft, index, &loadouts, seed, effort, true)
+        .map(|(_, report)| report)
+        .map_err(|(f, _)| f)
+}
+
 /// Run every check on a draft. `strict` applies the difficulty bands and
 /// the drift-corner test; the fallback runs without them. On failure,
 /// returns why and the ticks it cost to find out.
