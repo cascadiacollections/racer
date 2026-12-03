@@ -163,6 +163,10 @@ pub struct Racer {
     audio: Players,
     #[cfg(feature = "profiling")]
     profile: crate::profiling::Profile,
+    /// `--racer-gpu-check`: the comparison of the screen with the frame
+    /// drawn, and which of its scenes is running (`start_check_scene`).
+    #[cfg(feature = "profiling")]
+    gpu_check: Option<(crate::profiling::GpuCheck, u32)>,
     /// When this frame's `process` began, to time the frame (`perf`).
     frame_started: Option<std::time::Instant>,
     device_reads: perf::DeviceReads,
@@ -208,6 +212,8 @@ impl INode2D for Racer {
             audio: Players::default(),
             #[cfg(feature = "profiling")]
             profile: crate::profiling::Profile::default(),
+            #[cfg(feature = "profiling")]
+            gpu_check: None,
             frame_started: None,
             device_reads: perf::DeviceReads::default(),
             #[cfg(debug_assertions)]
@@ -247,6 +253,8 @@ impl INode2D for Racer {
     }
 
     fn process(&mut self, delta: f64) {
+        #[cfg(feature = "profiling")]
+        self.check_screen();
         let started = std::time::Instant::now();
         let frame_ms = self
             .frame_started
@@ -280,6 +288,14 @@ impl INode2D for Racer {
             self.upload();
             #[cfg(feature = "profiling")]
             self.profile.upload(upload.elapsed());
+            #[cfg(feature = "profiling")]
+            if let Some((check, _)) = self.gpu_check.as_mut() {
+                // Only racing frames: a scene's count is of the road.
+                if self.g.mode == Mode::Racing && !self.g.paused {
+                    let c = &self.canvas;
+                    check.expect(c.indices(), c.palette(), c.w, c.h);
+                }
+            }
         }
         #[cfg(feature = "profiling")]
         for line in self.profile.frame(delta, started.elapsed(), &self.g) {
@@ -639,6 +655,10 @@ impl Racer {
             return;
         };
         let direct = window.get_final_transform().origin == Vector2::ZERO;
+        // The GPU check reads the viewport's image, which a viewport drawn
+        // direct to the screen does not have.
+        #[cfg(feature = "profiling")]
+        let direct = direct && self.gpu_check.is_none();
         if direct == self.flip_y {
             return;
         }
@@ -663,15 +683,32 @@ impl Racer {
             .chain(os.get_cmdline_user_args().as_slice())
             .map(|s| s.to_string())
             .collect();
+        // Flags from the args file (`profiling::launch_args`), the only way
+        // to hand one to an installed APK.
+        #[cfg(feature = "profiling")]
+        let args: Vec<String> = args
+            .into_iter()
+            .chain(crate::profiling::launch_args())
+            .collect();
         // A fixed-seed bot run makes on-device profiling captures comparable.
         // This entry point is absent from ordinary builds.
         #[cfg(feature = "profiling")]
-        if let Some(seed) = args
-            .iter()
-            .find_map(|a| a.strip_prefix("--racer-profile-seed=")?.parse::<u64>().ok())
         {
-            godot_print!("racer-prof: starting demo seed {seed}");
-            self.g.start_seed(seed, true);
+            let check = args.iter().any(|a| a == "--racer-gpu-check");
+            let seed = args
+                .iter()
+                .find_map(|a| a.strip_prefix("--racer-profile-seed=")?.parse::<u64>().ok())
+                .or(check.then_some(crate::profiling::SEED));
+            if let Some(seed) = seed {
+                godot_print!("racer-prof: starting demo seed {seed}");
+                self.g.fixed_forks = true;
+                self.g.start_seed(seed, true);
+            }
+            if check {
+                self.gpu_check = Some((crate::profiling::GpuCheck::default(), 0));
+                self.direct_to_screen();
+                self.start_check_scene();
+            }
         }
         let dev = crate::cli::DevArgs::parse(&args);
         self.g.tier =
@@ -1036,6 +1073,74 @@ impl Racer {
                     }
                 }
             }
+        }
+    }
+
+    /// The GPU check's scene: the profiling run by day, then the same seed
+    /// in the Halloween season (another palette, the moon and the bats).
+    /// Past the last, nothing.
+    #[cfg(feature = "profiling")]
+    fn start_check_scene(&mut self) {
+        let Some((check, scene)) = self.gpu_check.as_mut() else {
+            return;
+        };
+        let (name, frames, season) = match *scene {
+            0 => ("race", 900, crate::season::Season::None),
+            1 => ("race-halloween", 900, crate::season::Season::Halloween),
+            _ => {
+                godot_print!("racer-prof: gpu check done");
+                return;
+            }
+        };
+        check.start(name, frames);
+        godot_print!("racer-prof: gpu check scene={name} starting");
+        if *scene > 0 {
+            self.g.forced_season = Some(season);
+            self.g.start_seed(self.g.seed, true);
+        } else if self.g.forced_season.is_none() {
+            self.g.forced_season = Some(season);
+        }
+    }
+
+    /// Compare the viewport, which now holds the last frame drawn, with
+    /// that frame (`profiling::GpuCheck`), and move to the next scene when
+    /// this one's report is in.
+    #[cfg(feature = "profiling")]
+    fn check_screen(&mut self) {
+        if !self.gpu_check.as_ref().is_some_and(|(c, _)| c.pending()) {
+            return;
+        }
+        // The frame's place in the viewport's own render target: its
+        // stretch and canvas transforms, but not the root window's final
+        // transform, which also moves by the letterbox margin; the render
+        // target holds only the content area.
+        let Some(viewport) = self.base().get_viewport() else {
+            return;
+        };
+        let transform = viewport.get_stretch_transform()
+            * viewport.get_canvas_transform()
+            * self.base().get_global_transform();
+        let origin = transform * Vector2::ZERO;
+        let end = transform * Vector2::new(self.canvas.w as f32, self.canvas.h as f32);
+        let at = crate::profiling::Placed {
+            x: f64::from(origin.x),
+            y: f64::from(origin.y),
+            w: f64::from(end.x - origin.x),
+            h: f64::from(end.y - origin.y),
+        };
+        let Some(mut image) = viewport.get_texture().and_then(|t| t.get_image()) else {
+            return;
+        };
+        image.convert(Format::RGBA8);
+        let (iw, ih) = (image.get_width(), image.get_height());
+        let data = image.get_data();
+        let Some((check, scene)) = self.gpu_check.as_mut() else {
+            return;
+        };
+        if let Some(report) = check.compare(data.as_slice(), iw, ih, at) {
+            godot_print!("{report}");
+            *scene += 1;
+            self.start_check_scene();
         }
     }
 
