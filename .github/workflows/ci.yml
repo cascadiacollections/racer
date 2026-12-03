@@ -105,7 +105,7 @@ jobs:
       - name: test racer-godot (no Godot installed)
         run: cargo test -p racer-godot
       - name: profiling build tests (the GPU check's comparison)
-        run: cargo test -p racer-godot --features profiling profiling::
+        run: cargo test -p racer-godot --features profiling -- 'profiling::'
       - name: determinism digest
         shell: bash
         env:
