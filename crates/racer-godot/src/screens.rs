@@ -51,13 +51,13 @@ fn settings_button(c: &mut Canvas, out: &mut Vec<Button>) {
 fn settings(g: &Game, c: &mut Canvas, l: &Layout) -> Vec<Button> {
     c.set_palette(&COLOURS);
     c.fill(INK);
-    banner(c, l.w / 2, 30, "SETTINGS", WHITE, 3);
-    c.text_centred(l.w / 2, 76, "DRIVING CONTROLS", ICE, 1);
+    banner(c, l.w / 2, 24, "SETTINGS", WHITE, 3);
+    c.text_centred(l.w / 2, 62, "DRIVING CONTROLS", ICE, 1);
     let mut out = Vec::new();
     labelled(
         c,
         &mut out,
-        Rect::new(10, 96, l.w - 20, 40),
+        Rect::new(10, 76, l.w - 20, 34),
         if g.modern_touch {
             "ONE THUMB  ON"
         } else {
@@ -66,21 +66,44 @@ fn settings(g: &Game, c: &mut Canvas, l: &Layout) -> Vec<Button> {
         Action::ToggleControls,
         true,
     );
+    if g.modern_touch {
+        // The pad under the road, with its marker following the thumb. Off,
+        // the road has the whole screen.
+        labelled(
+            c,
+            &mut out,
+            Rect::new(10, 190, l.w - 20, 30),
+            if g.touch_pad {
+                "TOUCH PAD  ON"
+            } else {
+                "TOUCH PAD  OFF"
+            },
+            Action::TogglePad,
+            false,
+        );
+    }
     for (y, text) in if g.modern_touch {
         [
-            (154, "DRAG LEFT / RIGHT TO STEER"),
-            (170, "PUSH UP TO DRIFT"),
-            (186, "PULL DOWN TO BRAKE"),
-            (202, "CENTRE TO ACCELERATE"),
-            (218, "TOUCH DOWN ANYWHERE BELOW HUD"),
+            (120, "DRAG LEFT / RIGHT TO STEER"),
+            (134, "PUSH UP TO DRIFT"),
+            (148, "PULL DOWN TO BRAKE"),
+            (162, "CENTRE TO ACCELERATE"),
+            (
+                176,
+                if g.touch_pad {
+                    "TOUCH DOWN ANYWHERE BELOW HUD"
+                } else {
+                    "TOUCH DOWN ANYWHERE"
+                },
+            ),
         ]
     } else {
         [
-            (154, "ORIGINAL TOUCH BUTTONS"),
-            (170, "LEFT / RIGHT STEER"),
-            (186, "HOLD BRAKE TO SLOW"),
-            (202, "HOLD DRIFT THROUGH A TURN"),
-            (218, "KEYBOARD AND PAD ALSO WORK"),
+            (120, "ORIGINAL TOUCH BUTTONS"),
+            (134, "LEFT / RIGHT STEER"),
+            (148, "HOLD BRAKE TO SLOW"),
+            (162, "HOLD DRIFT THROUGH A TURN"),
+            (176, "KEYBOARD AND PAD ALSO WORK"),
         ]
     } {
         c.text_centred(l.w / 2, y, text, WHITE, 1);
@@ -289,7 +312,17 @@ fn racing(g: &Game, c: &mut Canvas, art: &Art, l: &Layout) -> Vec<Button> {
     scene.ghost = g.ghost().map(|gh| (gh.car().z, gh.car().x));
     scene.ghost_note = g.ghost_note();
     let held = if g.paused { Held::default() } else { g.held };
-    if g.modern_touch {
+    // One thumb with its pad hidden (the default): the road has the pad's
+    // rows, and the thumb may touch down anywhere.
+    let wide = l.without_pad();
+    let l = if g.road_fills() { &wide } else { l };
+    if g.road_fills() {
+        render::road(c, l, art, &g.decor, &scene);
+        render::hud(c, l, &scene);
+        render::hud_held(c, l, held);
+        // The gesture area under the strip.
+        c.rect(l.pad.x, l.pad.y, l.pad.w, l.pad.h, INK);
+    } else if g.modern_touch {
         render::road(c, l, art, &g.decor, &scene);
         render::hud(c, l, &scene);
         render::touch_pad(c, l, held, if g.paused { None } else { g.touch.gesture() });
@@ -329,6 +362,11 @@ fn racing(g: &Game, c: &mut Canvas, art: &Art, l: &Layout) -> Vec<Button> {
         settings_button(c, &mut out);
         return out;
     }
+    // Under the pause button, which is laid out after it and so wins a
+    // touch on both: with the pad hidden the thumb's surface is the screen.
+    if g.modern_touch {
+        button(&mut out, l.controls, Action::Drive);
+    }
     // The pause button: top-left of the road view.
     let pr = Rect::new(2, 2, 16, 14);
     c.rect(pr.x, pr.y, pr.w, pr.h, INK);
@@ -336,9 +374,7 @@ fn racing(g: &Game, c: &mut Canvas, art: &Art, l: &Layout) -> Vec<Button> {
     c.rect(pr.x + 9, pr.y + 3, 2, 8, WHITE);
     // Generous hit area: a thumb is bigger than the icon.
     button(&mut out, Rect::new(0, 0, 28, 24), Action::Pause);
-    if g.modern_touch {
-        button(&mut out, l.controls, Action::Drive);
-    } else {
+    if !g.modern_touch {
         button(&mut out, l.left, Action::Left);
         button(&mut out, l.right, Action::Right);
         button(&mut out, l.brake, Action::Brake);
@@ -891,6 +927,7 @@ mod tests {
         assert_eq!(g.mode, Mode::Racing);
         assert!(has(&b, Action::Drive) && has(&b, Action::Pause));
         out.push(("racing_start", c));
+        out.extend(racing_variants());
         let (c, b) = step(&mut g, vec![Event::Back]);
         assert!(has(&b, Action::Resume) && !has(&b, Action::Left));
         out.push(("paused", c));
@@ -914,6 +951,68 @@ mod tests {
         assert!(has(&b, Action::Continue) && has(&b, Action::Retry));
         out.push(("time_up", c));
         out.extend(editor_screens());
+        out
+    }
+
+    /// The start of a race as the other touch settings draw it: one thumb
+    /// with its pad shown, one thumb holding a drift with the pad hidden,
+    /// and the settings screen that chooses.
+    fn racing_variants() -> Vec<(&'static str, Canvas)> {
+        let mut out = Vec::new();
+        let mut g = game();
+        g.touch_pad = true;
+        step(&mut g, vec![]);
+        step(&mut g, vec![Event::Key(Key::Enter)]);
+        let (c, b) = step(&mut g, vec![]);
+        let drive = b.iter().find(|x| x.action == Action::Drive).unwrap();
+        assert_eq!(drive.rect, g.layout.controls, "the pad is the surface");
+        out.push(("racing_touch_pad", c));
+
+        let mut g = game();
+        step(&mut g, vec![]);
+        step(&mut g, vec![Event::Key(Key::Enter)]);
+        let (_, b) = step(&mut g, vec![]);
+        // The whole screen above the inset steers, bar the pause button.
+        let drive = b.iter().find(|x| x.action == Action::Drive).unwrap();
+        assert_eq!(drive.rect, Rect::new(0, 0, 180, g.layout.bottom()));
+        let mut t = crate::touch::TouchPad::default();
+        t.finger_down(0, 5.0, 5.0, &b);
+        t.finger_down(1, 90.0, 60.0, &b);
+        assert_eq!(t.finger(0), Some(Action::Pause));
+        assert_eq!(t.finger(1), Some(Action::Drive));
+        // A thumb down on the road, pushed up: a drift, named in the HUD.
+        step(
+            &mut g,
+            vec![Event::FingerDown {
+                index: 0,
+                x: 90.0,
+                y: 120.0,
+            }],
+        );
+        step(
+            &mut g,
+            vec![Event::FingerMoved {
+                index: 0,
+                x: 90.0,
+                y: 100.0,
+            }],
+        );
+        let (c, _) = step(&mut g, vec![]);
+        assert!(g.held.drift && !g.held.brake);
+        out.push(("racing_drift_held", c));
+
+        let mut g = game();
+        step(&mut g, vec![]);
+        g.settings = true;
+        let (c, b) = step(&mut g, vec![]);
+        assert!(has(&b, Action::TogglePad) && has(&b, Action::ToggleControls));
+        for x in &b {
+            assert!(x.rect.y + x.rect.h <= g.layout.bottom(), "{:?}", x.action);
+        }
+        out.push(("settings", c));
+        g.modern_touch = false;
+        let (_, b) = step(&mut g, vec![]);
+        assert!(!has(&b, Action::TogglePad), "the buttons are always shown");
         out
     }
 

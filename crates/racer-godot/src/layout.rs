@@ -1,6 +1,7 @@
 //! The portrait layout (DESIGN §5): a fixed 180 px wide buffer whose height
 //! floats with the window's aspect, split top to bottom into the road view,
-//! the HUD strip and the thumb-zone control pad.
+//! the HUD strip and the thumb-zone control pad. A one-thumb race with its
+//! pad hidden, the default, has no pad: [`Layout::without_pad`].
 //!
 //! Salt Line fixes the short side and lets the long side float; this is the
 //! same rule rotated. A window wider than it is tall (a desktop) gets the
@@ -125,6 +126,26 @@ impl Layout {
         }
     }
 
+    /// The same buffer with no control pad, for the one-thumb scheme when
+    /// its pad is not shown: the road view runs down to the HUD strip, the
+    /// strip sits on the inset, and a thumb may touch down anywhere above
+    /// the inset (`controls`). The four buttons have no place.
+    pub fn without_pad(&self) -> Layout {
+        let hud_y = self.bottom() - HUD_H;
+        let none = Rect::default();
+        Layout {
+            road: Rect::new(0, 0, W, hud_y),
+            hud: Rect::new(0, hud_y, W, HUD_H),
+            pad: Rect::new(0, self.bottom(), W, self.inset),
+            controls: Rect::new(0, 0, W, self.bottom()),
+            left: none,
+            right: none,
+            brake: none,
+            drift: none,
+            ..*self
+        }
+    }
+
     /// The lowest row anything touchable or read may use, exclusive: the
     /// buffer's height less the inset.
     pub fn bottom(&self) -> i32 {
@@ -196,6 +217,22 @@ mod tests {
         // a quarter of the window.
         assert_eq!(bottom_inset_px(2400, 120, 420, true), 120);
         assert_eq!(bottom_inset_px(400, 300, 160, false), 100);
+    }
+
+    #[test]
+    fn without_a_pad_the_road_takes_its_rows_and_the_inset_stays_clear() {
+        for h in [H_MIN, 360, H_MAX] {
+            for inset in [0, 14, INSET_MAX] {
+                let with = Layout::with_inset(h, inset);
+                let l = with.without_pad();
+                assert_eq!(l.road.h, with.road.h + PAD_H);
+                assert_eq!(l.road.h + l.hud.h + l.pad.h, h);
+                assert_eq!(l.hud.y + l.hud.h, l.bottom());
+                assert_eq!((l.pad.y, l.pad.h), (l.bottom(), inset));
+                assert_eq!(l.controls, Rect::new(0, 0, W, l.bottom()));
+                assert_eq!((l.w, l.h, l.inset), (with.w, with.h, with.inset));
+            }
+        }
     }
 
     #[test]

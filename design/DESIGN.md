@@ -294,8 +294,9 @@ Decided, not built:
 - **View**: pseudo-3D scanline road toward a horizon, curves and hills and
   crests; the car fixed bottom-centre of the road view. The projection is
   pinned in the sim's metres.
-- **Portrait**: road view on top, thumb-zone controls and HUD below, one
-  software-rastered buffer. Assumed logical width 180, height floating with
+- **Portrait**: road view on top, the HUD strip below it, one
+  software-rastered buffer. The thumb-zone pad under the HUD is drawn for
+  the button scheme, and for one thumb only when asked for (below). Assumed logical width 180, height floating with
   the aspect: Salt Line's "fix the short side" rule, rotated.
 - **Art rules**: Salt Line's — a 16-colour palette, 4× source art, nearest
   filtering everywhere.
@@ -317,10 +318,14 @@ Decided, not built:
   can carry it. The ghost is the player's car, pale, its body
   checkerboarded inside a solid outline, with a marker over it past
   ~15 m.
-- **Controls**: Portrait touch defaults to one thumb in the area below the
-  HUD: horizontal drag steers proportionally, upward drag holds drift,
-  downward drag brakes; neutral vertical position returns to automatic
-  throttle. Lift, cancellation, resize or focus loss releases the gesture.
+- **Controls**: Portrait touch defaults to one thumb anywhere on the screen
+  but the pause button: horizontal drag steers proportionally, upward drag
+  holds drift, downward drag brakes; neutral vertical position returns to
+  automatic throttle. Lift, cancellation, resize or focus loss releases the
+  gesture. Nothing is drawn for the thumb: the road runs down to the HUD
+  strip, whose right end reads DRIFT or BRAKE while one is held. A saved
+  Settings toggle, TOUCH PAD, brings back the pad below the HUD (the thumb's
+  surface again) with a marker that follows the thumb.
   A saved Settings toggle restores the original left/right, brake and drift
   buttons. Keys/pad remain first-class; every scheme records the same input byte.
 - **Devices**: Android export with Salt Line's stripped templates and the

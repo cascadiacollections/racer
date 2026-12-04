@@ -7,7 +7,8 @@
 //! lifts (capture on down), so a finger held through a screen change never
 //! presses whatever appears under it.
 //!
-//! The default Drive surface captures one thumb at its touch-down point:
+//! The default Drive surface (the whole screen, or the pad when it is
+//! shown) captures one thumb at its touch-down point:
 //! sideways drag steers, up holds drift and down brakes. Lift resets every
 //! axis. A second thumb never steals the active gesture.
 //!
@@ -30,6 +31,8 @@ pub enum Action {
     Drive,
     Settings,
     ToggleControls,
+    /// SETTINGS: show or hide the one-thumb scheme's pad.
+    TogglePad,
     CloseSettings,
     Left,
     Right,
