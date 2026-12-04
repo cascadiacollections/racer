@@ -35,6 +35,7 @@ use crate::audio::{Loops, Sfx, Tune, AMBIENT_FILE, DRIFT_FILE, ENGINE_FILE};
 use crate::builder::{generate, worker_count, Worker};
 use crate::daily::DailyRecord;
 use crate::frame::{frame_cap, tighter_cap, Redraw};
+use crate::haptics::Haptic;
 use crate::input::{self, Event, Intents};
 use crate::perf;
 use crate::raster::Canvas;
@@ -75,6 +76,8 @@ const PADS: [(input::Pad, JoyButton); 12] = [
 
 /// A trigger past this reads as pressed.
 const TRIGGER_PULL: f32 = 0.5;
+/// The vibration setting: `on` or `off`, in the user data directory.
+const HAPTICS_FILE: &str = "haptics.txt";
 
 /// The title music sits under the effects.
 const MUSIC_DB: f32 = -7.0;
@@ -170,6 +173,11 @@ pub struct Racer {
     /// When this frame's `process` began, to time the frame (`perf`).
     frame_started: Option<std::time::Instant>,
     device_reads: perf::DeviceReads,
+    /// The pad whose button was the last thing pressed, if a key or a
+    /// finger has not been since: the pad to rumble.
+    pad: Option<i32>,
+    /// A phone or tablet: a device that can vibrate itself.
+    handheld: bool,
     /// The debug frame-time overlay (`perf::Hud`); absent from release
     /// builds, and until `ready`.
     #[cfg(debug_assertions)]
@@ -216,6 +224,8 @@ impl INode2D for Racer {
             gpu_check: None,
             frame_started: None,
             device_reads: perf::DeviceReads::default(),
+            pad: None,
+            handheld: false,
             #[cfg(debug_assertions)]
             hud: None,
             #[cfg(debug_assertions)]
@@ -246,6 +256,9 @@ impl INode2D for Racer {
         self.g.touch_pad = self
             .take_save(&user_path(TOUCH_PAD_FILE))
             .is_some_and(|(_, text)| text.trim() == "on");
+        self.handheld = Os::singleton().has_feature("mobile");
+        self.g.haptics =
+            std::fs::read_to_string(user_path(HAPTICS_FILE)).map_or(true, |s| s.trim() != "off");
         self.setup_audio();
         self.dev_flags();
         godot_print!(
@@ -355,6 +368,7 @@ impl INode2D for Racer {
         let event = match event.try_cast::<InputEventKey>() {
             Ok(key) => {
                 if key.is_pressed() && !key.is_echo() {
+                    self.pad = None;
                     let code = key.get_keycode();
                     if let Some((k, _)) = KEYS.iter().find(|(_, g)| *g == code) {
                         self.events.push(Event::Key(*k));
@@ -374,6 +388,7 @@ impl INode2D for Racer {
         let event = match event.try_cast::<InputEventJoypadButton>() {
             Ok(b) => {
                 if b.is_pressed() {
+                    self.pad = Some(b.get_device());
                     let idx = b.get_button_index();
                     if let Some((p, _)) = PADS.iter().find(|(_, g)| *g == idx) {
                         self.events.push(Event::Pad(*p));
@@ -398,6 +413,7 @@ impl INode2D for Racer {
         if let Ok(touch) = event.try_cast::<InputEventScreenTouch>() {
             let index = touch.get_index();
             if touch.is_pressed() && !touch.is_canceled() {
+                self.pad = None;
                 let pos = self.local(touch.clone().upcast(), touch.get_position());
                 self.events.push(Event::FingerDown {
                     index,
@@ -797,6 +813,25 @@ impl Racer {
         };
     }
 
+    /// Send one pulse: to the pad if a pad is what the player is using,
+    /// otherwise to the phone. Elsewhere there is nothing to shake.
+    fn pulse(&mut self, h: Haptic) {
+        let p = h.pulse();
+        let mut input = Input::singleton();
+        if let Some(pad) = self.pad {
+            input
+                .start_joy_vibration_ex(pad, p.strength * 0.5, p.strength)
+                .duration(p.ms as f32 / 1000.0)
+                .done();
+        } else if self.handheld {
+            input
+                .vibrate_handheld_ex()
+                .duration_ms(p.ms)
+                .amplitude(p.strength)
+                .done();
+        }
+    }
+
     /// Write a run file. A failure is logged, never fatal: playtest data is
     /// a nicety, the game goes on. An existing file that is not a run,
     /// including one that is not text, is renamed aside first, and the
@@ -1013,6 +1048,13 @@ impl Racer {
                         godot_warn!("racer: could not save the touch pad setting: {e}");
                     }
                 }
+                Effect::SaveHaptics(on) => {
+                    let path = user_path(HAPTICS_FILE);
+                    if let Err(e) = write_atomic(&path, if on { "on\n" } else { "off\n" }) {
+                        godot_warn!("racer: could not save {}: {e}", path.display());
+                    }
+                }
+                Effect::Haptic(h) => self.pulse(h),
                 Effect::Redraw => self.redraw.mark(),
                 Effect::Buffer { w, h } => {
                     self.canvas.resize(w, h);

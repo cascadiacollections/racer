@@ -45,6 +45,7 @@ pub mod engine_classes;
 pub mod font;
 pub mod frame;
 pub mod game;
+pub mod haptics;
 pub mod input;
 pub mod layout;
 pub mod palette;

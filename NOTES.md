@@ -1096,3 +1096,32 @@ What does carry over:
   cores; a table or a shift removed them. `raster.rs` here indexes rows
   directly and has no such bookkeeping, so there is nothing to fix now, but
   it is the first thing to check if per-call tracking is ever added.
+
+## Haptics (2026-12-03)
+
+The race is felt where it is heard. `haptics.rs` maps a one-shot sound to a
+pulse (gate 20 ms at 0.35, mini boost 40 ms at 0.5, super boost 90 ms at
+0.8, spin 220 ms at full, time up 350 ms at 0.7, win 160 ms at 0.6); menu
+clicks and the countdown ticks have none. A frame sends only its strongest
+pulse, because a new pulse cuts the last one off. DEMO is silent and so is
+not felt.
+
+- **Where it goes.** The phone (`Input.vibrate_handheld`, with amplitude)
+  on Android and iOS; the pad (`Input.start_joy_vibration`) when a pad
+  button was the last thing pressed and no key or finger has been since.
+  A keyboard on a desktop gets nothing.
+- **Setting.** SETTINGS has VIBRATION ON/OFF, saved as `haptics.txt` (`on`
+  or `off`) in the user data directory; a missing file is on. Turning it on
+  plays the super boost pulse as a sample.
+- **Permission.** The three Android presets ask for `VIBRATE`, a normal
+  permission with no prompt. Without it the call does nothing.
+- **Not part of the sim.** Pulses are effects derived from sounds, so they
+  touch neither the epoch nor a replay.
+- **Checked on the Pixel 10** (Android 17) through `dumpsys
+  vibrator_manager`: the sample (90 ms, 0.80), a gate (20 ms, 0.35) and time
+  up (350 ms, 0.70) were each played with the amplitude asked for. How they
+  feel in the hand has not been judged, and the boost, spin and win pulses,
+  the pad path and iOS have not been run on hardware. The numbers above are
+  first guesses.
+- **Open.** Hitting the barrier without drifting makes no sound, so it is
+  not felt either; it may deserve both.

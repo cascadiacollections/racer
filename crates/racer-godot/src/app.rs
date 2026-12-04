@@ -84,6 +84,7 @@ use crate::custom::Custom;
 use crate::daily::{self, DailyRecord, Score};
 use crate::editor::store::StoreFile;
 use crate::editor::{Act, Editor, Out};
+use crate::haptics::Haptic;
 use crate::input::{bind, pressed, Controls, Event, Intents, SteerRamp};
 use crate::layout::{buffer_size, inset_rows, Layout, H_MIN};
 use crate::render::{Decor, Held};
@@ -145,6 +146,11 @@ pub enum Effect {
     SaveRun { name: String, text: String },
     /// Play a one-shot sound once.
     Sound(Sfx),
+    /// Pulse the phone or the pad once. Only when vibration is on, and
+    /// never for DEMO.
+    Haptic(Haptic),
+    /// Persist the vibration setting in the user data directory.
+    SaveHaptics(bool),
     /// Set the engine and tyre loops: start, stop or retune them.
     Loops(Loops),
     /// Play a title tune (stopping any other), or stop the music.
@@ -203,6 +209,8 @@ pub struct Game {
     /// marker that follows the thumb (SETTINGS, TOUCH PAD). Off by default:
     /// the road has the whole screen and the thumb goes down anywhere.
     pub touch_pad: bool,
+    /// Whether the race is felt as well as heard (SETTINGS, VIBRATION).
+    pub haptics: bool,
     /// Settings overlay, accessible on the title and while paused.
     pub settings: bool,
     /// What is held, for drawing the pad.
@@ -322,6 +330,7 @@ impl Game {
             touch: TouchPad::default(),
             modern_touch: true,
             touch_pad: false,
+            haptics: true,
             settings: false,
             held: Held::default(),
             decor: Decor::default(),
@@ -646,6 +655,11 @@ impl Game {
         if quiet {
             sfx.clear();
         }
+        if self.haptics {
+            if let Some(h) = crate::haptics::strongest(sfx.iter().copied()) {
+                self.fx.push(Effect::Haptic(h));
+            }
+        }
         let mut seen = Vec::with_capacity(sfx.len());
         let season = self.season();
         for s in sfx.drain(..) {
@@ -745,6 +759,14 @@ impl Game {
                 self.touch.release_all();
                 self.held = Held::default();
                 self.fx.push(Effect::SaveTouchPad(self.touch_pad));
+            } else if self.touch.pressed(Action::ToggleHaptics) {
+                self.haptics = !self.haptics;
+                self.touch.release_all();
+                self.fx.push(Effect::SaveHaptics(self.haptics));
+                if self.haptics {
+                    // A sample, so turning it on can be felt.
+                    self.fx.push(Effect::Haptic(Haptic::BoostSuper));
+                }
             } else if back || pause || confirm || self.touch.pressed(Action::CloseSettings) {
                 self.settings = false;
                 self.touch.release_all();
@@ -1506,6 +1528,67 @@ mod tests {
         assert!(!g.modern_touch, "a held touch cannot toggle twice");
         frame(&mut g, vec![Event::Back], vec![]);
         assert!(!g.settings);
+    }
+
+    fn felt(fx: &[Effect]) -> Vec<Haptic> {
+        fx.iter()
+            .filter_map(|e| match e {
+                Effect::Haptic(h) => Some(*h),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn tap_haptics_toggle(g: &mut Game) -> Vec<Effect> {
+        g.settings = true;
+        g.set_buttons(vec![Button {
+            rect: crate::layout::Rect::new(0, 0, 180, 200),
+            action: Action::ToggleHaptics,
+        }]);
+        let fx = frame(
+            g,
+            vec![Event::FingerDown {
+                index: 0,
+                x: 80.0,
+                y: 100.0,
+            }],
+            vec![],
+        );
+        frame(g, vec![Event::FingerUp { index: 0 }], vec![]);
+        fx
+    }
+
+    #[test]
+    fn the_vibration_toggle_saves_and_gives_a_sample_when_turned_on() {
+        let mut g = game(30.0);
+        frame(&mut g, vec![], vec![]);
+        assert!(g.haptics, "on by default");
+        let fx = tap_haptics_toggle(&mut g);
+        assert!(!g.haptics);
+        assert!(fx.contains(&Effect::SaveHaptics(false)));
+        assert_eq!(felt(&fx), vec![], "turning it off is not felt");
+        let fx = tap_haptics_toggle(&mut g);
+        assert!(g.haptics);
+        assert!(fx.contains(&Effect::SaveHaptics(true)));
+        assert_eq!(felt(&fx).len(), 1);
+    }
+
+    #[test]
+    fn a_race_is_felt_where_it_is_heard_unless_vibration_is_off() {
+        for on in [true, false] {
+            let mut g = game(30.0);
+            g.haptics = on;
+            start(&mut g);
+            let fx = race_on(&mut g, 0);
+            let heard: Vec<Haptic> = sounds(&fx).into_iter().filter_map(Haptic::of).collect();
+            assert!(heard.contains(&Haptic::Gate), "the run passed a gate");
+            if on {
+                assert!(felt(&fx).contains(&Haptic::Gate));
+                assert!(felt(&fx).len() <= heard.len(), "one pulse a frame at most");
+            } else {
+                assert_eq!(felt(&fx), vec![]);
+            }
+        }
     }
 
     #[test]
