@@ -958,6 +958,20 @@ pub fn hud(c: &mut Canvas, l: &Layout, s: &RaceScene) {
     }
 }
 
+/// DRIFT or BRAKE at the right of the HUD strip while one is held: what
+/// the one-thumb scheme shows of the thumb when its pad is hidden.
+pub fn hud_held(c: &mut Canvas, l: &Layout, held: Held) {
+    let (text, ink) = if held.brake {
+        ("BRAKE", RED)
+    } else if held.drift {
+        ("DRIFT", YELLOW)
+    } else {
+        return;
+    };
+    let w = crate::font::small_width(text) as i32;
+    c.text(l.hud.x + l.hud.w - 3 - w, l.hud.y + 2, text, ink, 1);
+}
+
 // ------------------------------------------------------------------ the pad
 
 /// A pad button's plate, pressed or not.

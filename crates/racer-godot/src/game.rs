@@ -243,6 +243,9 @@ impl INode2D for Racer {
         self.g.modern_touch = self
             .take_save(&user_path("controls.txt"))
             .is_none_or(|(_, text)| text.trim() != "buttons");
+        self.g.touch_pad = self
+            .take_save(&user_path(TOUCH_PAD_FILE))
+            .is_some_and(|(_, text)| text.trim() == "on");
         self.setup_audio();
         self.dev_flags();
         godot_print!(
@@ -547,6 +550,10 @@ impl Racer {
 }
 
 /// `user://<name>` as a filesystem path.
+/// Whether the one-thumb pad is shown: `on` or `off`, in the user data
+/// directory. Missing means off.
+const TOUCH_PAD_FILE: &str = "touch-pad.txt";
+
 fn user_path(name: &str) -> std::path::PathBuf {
     let dir = ProjectSettings::singleton()
         .globalize_path("user://")
@@ -997,6 +1004,13 @@ impl Racer {
                     let text = if modern { "touch\n" } else { "buttons\n" };
                     if let Err(e) = write_atomic(&path, text) {
                         godot_warn!("racer: could not save controls: {e}");
+                    }
+                }
+                Effect::SaveTouchPad(on) => {
+                    let path = user_path(TOUCH_PAD_FILE);
+                    let text = if on { "on\n" } else { "off\n" };
+                    if let Err(e) = write_atomic(&path, text) {
+                        godot_warn!("racer: could not save the touch pad setting: {e}");
                     }
                 }
                 Effect::Redraw => self.redraw.mark(),

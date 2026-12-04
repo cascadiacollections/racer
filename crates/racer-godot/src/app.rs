@@ -130,6 +130,8 @@ pub enum Effect {
     Redraw,
     /// Persist the selected touch controls in the user data directory.
     SaveControls(bool),
+    /// Persist whether the one-thumb pad is shown.
+    SaveTouchPad(bool),
     /// The buffer is `w` by `h`: resize the canvas and the window's content
     /// scale.
     Buffer { w: i32, h: i32 },
@@ -197,6 +199,10 @@ pub struct Game {
     pub touch: TouchPad,
     /// One-thumb gestures by default; false restores the original buttons.
     pub modern_touch: bool,
+    /// Whether the one-thumb scheme draws its pad under the road, with the
+    /// marker that follows the thumb (SETTINGS, TOUCH PAD). Off by default:
+    /// the road has the whole screen and the thumb goes down anywhere.
+    pub touch_pad: bool,
     /// Settings overlay, accessible on the title and while paused.
     pub settings: bool,
     /// What is held, for drawing the pad.
@@ -315,6 +321,7 @@ impl Game {
             clock: 0.0,
             touch: TouchPad::default(),
             modern_touch: true,
+            touch_pad: false,
             settings: false,
             held: Held::default(),
             decor: Decor::default(),
@@ -548,6 +555,12 @@ impl Game {
         self.buttons = buttons;
     }
 
+    /// Whether a race is drawn with the road down to the HUD strip and no
+    /// pad: one thumb, its pad hidden.
+    pub fn road_fills(&self) -> bool {
+        self.modern_touch && !self.touch_pad
+    }
+
     /// Whether the DEMO bot is driving.
     pub fn demo(&self) -> bool {
         self.demo.is_some()
@@ -727,6 +740,11 @@ impl Game {
                 self.held = Held::default();
                 self.ramp = SteerRamp::default();
                 self.fx.push(Effect::SaveControls(self.modern_touch));
+            } else if self.modern_touch && self.touch.pressed(Action::TogglePad) {
+                self.touch_pad = !self.touch_pad;
+                self.touch.release_all();
+                self.held = Held::default();
+                self.fx.push(Effect::SaveTouchPad(self.touch_pad));
             } else if back || pause || confirm || self.touch.pressed(Action::CloseSettings) {
                 self.settings = false;
                 self.touch.release_all();
@@ -1488,6 +1506,33 @@ mod tests {
         assert!(!g.modern_touch, "a held touch cannot toggle twice");
         frame(&mut g, vec![Event::Back], vec![]);
         assert!(!g.settings);
+    }
+
+    #[test]
+    fn the_touch_pad_toggle_saves_and_is_off_until_asked_for() {
+        let mut g = game(30.0);
+        frame(&mut g, vec![], vec![]);
+        assert!(!g.touch_pad && g.road_fills());
+        g.settings = true;
+        g.set_buttons(vec![Button {
+            rect: crate::layout::Rect::new(0, 0, 180, 200),
+            action: Action::TogglePad,
+        }]);
+        let down = || {
+            vec![Event::FingerDown {
+                index: 0,
+                x: 80.0,
+                y: 100.0,
+            }]
+        };
+        let fx = frame(&mut g, down(), vec![]);
+        assert!(g.touch_pad && !g.road_fills() && !g.touch.active());
+        assert!(fx.contains(&Effect::SaveTouchPad(true)));
+        // The buttons scheme always shows its pad: the toggle does nothing.
+        g.modern_touch = false;
+        let fx = frame(&mut g, down(), vec![]);
+        assert!(g.touch_pad && !g.road_fills());
+        assert!(!fx.iter().any(|e| matches!(e, Effect::SaveTouchPad(_))));
     }
 
     #[test]

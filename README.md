@@ -168,12 +168,16 @@ preset sets no launcher icons and `project.godot` sets no `config/icon`.
 | Drift | Push up while steering | `Space` or `Shift` | A, R1 or R2 |
 | Pause | the pause button, top left | `Esc` or `P` | Start or Back |
 
-One-thumb controls are the default in portrait: touch anywhere in the control
-area below the HUD, drag sideways to steer, up to drift, and down to brake.
+One-thumb controls are the default in portrait: touch anywhere on the screen
+(bar the pause button), drag sideways to steer, up to drift, and down to brake.
 Return vertically to centre to accelerate; lift to release all controls. A
 small dead zone and hysteresis prevent accidental changes. Either thumb works.
-**Settings**, on the title and pause screens, switches to the original
-left/right, brake and drift buttons; the choice is saved across launches.
+The road fills the screen down to the HUD strip, which shows DRIFT or BRAKE
+while one is held. **Settings**, on the title and pause screens, has two
+choices, both saved across launches: **Touch pad** brings back the pad under
+the road, with a marker that follows the thumb (the thumb then goes down on
+the pad), and the first button switches to the original left/right, brake and
+drift buttons.
 
 The throttle is automatic. Keys and the original touch buttons ramp the steering to full lock
 over 200 ms, so a tap is a nudge; the stick is not ramped. On a phone the pads
