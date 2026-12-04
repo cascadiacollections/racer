@@ -915,6 +915,11 @@ impl Game {
             Mode::Title => self.fx.push(Effect::Quit),
             Mode::Racing => self.set_paused(!self.paused),
             Mode::Editor => {}
+            // Leaving at a fork abandons the run, as QUIT from pause does.
+            Mode::Fork => {
+                self.save_run(Ending::Quit);
+                self.go_to_title();
+            }
             _ => self.go_to_title(),
         }
     }
@@ -1742,6 +1747,25 @@ mod tests {
             }
         }
         panic!("the run never reached results");
+    }
+
+    #[test]
+    fn back_at_a_fork_keeps_the_abandoned_run() {
+        let mut g = game(30.0);
+        start(&mut g);
+        race_on(&mut g, 0);
+        assert_eq!(g.mode, Mode::Fork);
+        let fx = frame(&mut g, vec![Event::Back], vec![]);
+        assert_eq!(g.mode, Mode::Title);
+        let saved: Vec<_> = fx
+            .iter()
+            .filter_map(|e| match e {
+                Effect::SaveRun { text, .. } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(saved.len(), 1, "the abandoned run was not saved");
+        assert!(saved[0].contains("ending quit"));
     }
 
     #[test]

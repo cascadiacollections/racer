@@ -337,7 +337,8 @@ requires its digest to match the OS matrix.
 
 The bot's numbers (reaction, noise, the 3–15% run-failure band) are guesses
 until compared with real drivers. Every player run that ends (won, out of
-time, or quit from pause; never DEMO) is saved as a run file
+time, quit from pause, or left by Back at a fork; never DEMO) is saved as a
+run file
 (`replay::encode_run`: epoch, ending, seed, the input log) to the app's
 external files directory, `.../files/Documents/runs/` on Android, from
 `OS.get_system_dir(SYSTEM_DIR_DOCUMENTS, false)` (no permission, adb-readable),
