@@ -23,9 +23,9 @@ pub struct DevArgs {
     /// `--racer-perf`: show the debug frame-time overlay from launch, on a
     /// desktop too (`perf::Hud`). Debug builds only; a phone shows it anyway.
     pub perf: bool,
-    /// `--racer-bench`: the soak benchmark (`perf::Bench`): the demo bot on
-    /// `perf::BENCH_SEED` with fixed fork picks, every frame written as CSV
-    /// under `user://bench/`, then quit.
+    /// `--racer-bench`: the soak and the stress scenario (`perf::Bench`): the
+    /// demo bot on `perf::BENCH_SEED` with fixed fork picks, every frame
+    /// written as CSV under `user://bench/`, then quit.
     pub bench: bool,
     /// `--racer-bench-seconds <s>`: how long `--racer-bench` runs;
     /// `perf::BENCH_SECONDS` when absent or not a positive number.

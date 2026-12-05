@@ -68,7 +68,7 @@ Every frame is kept in memory and written once at the end, to `Documents/bench/b
 The log line `racer-bench: ...` gives the mean, p95 and p99 frame time after a 2 s warm-up, the worst thermal state, and the lowest headroom. The CSV columns are:
 
 ```text
-frame,t_s,frame_ms,process_ms,rendered,draw_calls,static_mib,video_mib,thermal,available_mib
+frame,t_s,frame_ms,process_ms,physics_ms,sim_tick_ms,rendered,draw_calls,node_count,boundary_calls,static_mib,video_mib,thermal,available_mib
 ```
 
 `process_ms` is the node's own `process`: input, tick, raster and upload. `rendered` is 0 on frames the dirty flag skipped.

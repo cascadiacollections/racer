@@ -10,14 +10,14 @@ is a preview with matching export templates. It is not a migration.
 
 ## What gdext can target
 
-The locked crate is `godot` 0.5.5 (`gdextension-api` 0.5.1). `tools/godot_48_trial.py report`
+The locked crate is `godot` 0.5.6 (`gdextension-api` 0.5.1). `tools/godot_48_trial.py report`
 prints the features Cargo actually resolved. As of this trial:
 
 - Pregenerated API levels are `api-4-2` through `api-4-7`. There is no `api-4-8`.
 - `api-custom` generates bindings from a Godot binary (`GDRUST_GODOT_BIN`;
   `GODOT4_BIN` is the deprecated alias). `api-custom-json` reads
   `GDRUST_GODOT_API_JSON`. When the binary's minor is newer than the prebuilt
-  header (4.7 in this release), godot-bindings 0.5.5 dumps
+  header (4.7 in this release), godot-bindings 0.5.6 dumps
   `gdextension_interface.json` from the binary instead of using the prebuilt one.
 - gdext loads only when the runtime is at least the API it was compiled for.
   The committed `api-4-7` library is the one that can run on 4.7.2 and on 4.8.
