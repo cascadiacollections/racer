@@ -1,0 +1,54 @@
+# Device checklist
+
+For a person with the phone. Nothing in this file was measured on a device.
+Desktop numbers, where they exist, are labeled as desktop in
+[hotspots.md](hotspots.md) and [opt-level.md](opt-level.md).
+
+Use a release export. A debug build still has the perf overlay and an
+unoptimised Rust library, so its frame times are not the ones to keep.
+
+## Android
+
+The release APK CI already builds is the baseline in
+[baseline.md](baseline.md): arm64, stripped engine, about 32 MB. After a
+template or profile change, install that APK (uninstall first if the signing
+key changed; that deletes saved runs).
+
+1. Cold start. `adb logcat` should show `racer: sim epoch` and must not show
+   `this Godot engine build lacks classes racer uses`.
+2. `Device power: backend=android_plugin` (or the Java fallback, which caps
+   frames at 60). Note which one.
+3. Play one real run through a finish, not only DEMO. Quit with the back
+   gesture from the title and it should leave the app; from a race it should
+   pause or return, not kill the process from the middle of a track.
+4. Touch: steer, brake, drift. Letterbox presses must not steer.
+5. Optional: `just android-profile` is a different package. It is the one
+   with the 2-second timing log. The shipping release APK does not print it.
+
+Record the APK byte size, the log lines above, and whether a run finished.
+Do not compare those notes with a desktop `--racer-bench`.
+
+## iPhone
+
+The low-end phone is the iPhone SE (2nd generation). Setup is
+[profiling-ios.md](../profiling-ios.md). The release template is not in git.
+
+1. On a Mac with Xcode: `just ios-template`. That writes
+   `build/godot-templates/ios.zip`. The first run compiles Godot.
+2. `just ios release`, then launch on the phone.
+3. Cold start. The log should show the sim epoch and must not show the
+   missing-class panic. The renderer line from `--racer-bench` should say
+   the Mobile renderer unless you passed `--rendering-method gl_compatibility`.
+4. `just ios-bench 60` for a short soak, then `just ios-bench-pull`. Keep the
+   CSV. The overlay is not in a release build; the CSV is the timing record.
+5. Repeat once with `just ios-bench 60 gl_compatibility` if you are comparing
+   renderers. Compatibility is not what the iOS preset ships.
+6. Save and resume: start a real run, leave, force-quit, launch again. The
+   run file should still be there.
+
+`just ios` without `release` stays on the official debug template and does
+not need `ios.zip`.
+
+Record which template zip you used (its sha256 if you have it), the phone,
+iOS version, the bench mean/p95/p99, and the worst thermal state. Those are
+the device results. This repository does not have them yet.

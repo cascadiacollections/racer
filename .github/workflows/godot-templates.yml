@@ -9,12 +9,23 @@ name: godot-templates
 # file does.
 #
 # It runs when an input changes on main, or by hand. A hand run on another
-# branch builds (to try a profile) but never publishes. A build is tens of
-# minutes; nothing on a pull request waits for it.
+# branch builds Android (to try a profile) but never publishes. The Android
+# job does not run on pull requests: it is tens of minutes and the pinned
+# engine only changes when the key changes on main.
+#
+# The iOS job does run on a pull request that touches these paths, and on
+# main. It builds the stripped release template (build-ios) and uploads
+# ios.zip. It does not publish and does not move the Android key.
 on:
   workflow_dispatch:
   push:
     branches: [main]
+    paths:
+      - tools/godot_build_profile.json
+      - tools/godot_patches/**
+      - tools/godot_template.py
+      - .github/workflows/godot-templates.yml
+  pull_request:
     paths:
       - tools/godot_build_profile.json
       - tools/godot_patches/**
@@ -70,7 +81,7 @@ jobs:
   build:
     name: build (android arm64)
     needs: key
-    if: needs.key.outputs.exists != 'true'
+    if: needs.key.outputs.exists != 'true' && github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
@@ -90,6 +101,30 @@ jobs:
         with:
           name: godot-template-android
           path: build/godot-templates/libgodot.android.template_release.arm64.so
+          if-no-files-found: error
+
+  # iOS release template. Runs on pull requests that touch the template
+  # inputs, and on main, so a push to the PR branch builds it. macOS because
+  # platform=ios needs Xcode. Does not publish: the Android key is unchanged
+  # and ios.sha256 in the lock stays empty until a reviewed pin.
+  ios:
+    name: build (ios arm64)
+    runs-on: macos-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: "0.13.0"
+          enable-cache: false
+      - name: build
+        run: python3 tools/godot_template.py build-ios --src "$RUNNER_TEMP/godot"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: godot-template-ios
+          path: build/godot-templates/ios.zip
           if-no-files-found: error
 
   # Only main publishes: `lock --release` trusts a build only if its

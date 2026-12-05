@@ -20,6 +20,19 @@ from Salt Line's tools/godot_template.py. Standard library only, Python 3.9+.
         build/godot-templates). Runs the pinned SCons through uv; needs
         ANDROID_HOME (Godot installs the NDK it wants with sdkmanager).
 
+    godot_template.py build-ios [--optimize size_extra|size] [--src DIR] [--out DIR] [-j N]
+        Same profile and patches, for the iOS arm64 release static library,
+        packed into build/godot-templates/ios.zip by replacing
+        libgodot.a inside the official 4.7.2 ios.zip. Needs Xcode (macOS).
+        The committed profile sets metal=false; this command drops that one
+        key, because Godot 4.7.2 applies a profile after the command line
+        and iOS's Mobile renderer needs Metal. Not part of the Android key.
+
+    godot_template.py build-linux [--optimize size_extra|size] [--src DIR] [--out DIR] [-j N]
+        The Android profile and flags, for a Linux x86_64 release template.
+        Desktop uses gl_compatibility, so metal=false stays. Not part of
+        the Android key.
+
     godot_template.py check
         Report whether tools/godot_templates.lock.json pins an engine for the
         current key. Drift and an unpinned lock are warnings (exports fall
@@ -63,9 +76,10 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import urllib.request
 import zipfile
 from pathlib import Path
-from typing import NoReturn, Optional
+from typing import Callable, NoReturn, Optional
 
 ROOT = Path(__file__).resolve().parent.parent
 PROFILE = ROOT / "tools" / "godot_build_profile.json"
@@ -418,6 +432,16 @@ def check() -> None:
         warn(f"{reason}; Android release exports fall back to the official Godot engine")
     else:
         print(f"lock pins {lock['release']} for the current key {lock['key']}")
+    ios = lock.get("ios") or {}
+    ios_sha = ios.get("sha256")
+    if not ios_sha:
+        # Not a warning: an unpinned iOS zip is the steady state until a
+        # macOS build is published and locked. A warning here would annotate
+        # every CI run. The Android pin above is the build-id check.
+        print("ios.zip is not pinned (no sha256); release exports use "
+              "build/godot-templates/ios.zip from build-ios")
+    else:
+        print(f"lock pins ios.zip sha256 {ios_sha}")
 
 
 def lock_from_release() -> None:
@@ -453,14 +477,163 @@ def write_lock(engine: Path, local: bool) -> None:
     }
     if local:
         lock["source"] = "local"
+    # build-ios does not change the Android key. Keep an iOS note across a
+    # later Android re-lock so `check` still says whether ios.zip is pinned.
+    previous_ios = read_lock().get("ios")
+    if previous_ios:
+        lock["ios"] = previous_ios
     LOCK.write_text(json.dumps(lock, indent=2) + "\n", encoding="utf-8")
     print(f"wrote {LOCK.relative_to(ROOT)} for {lock['release']}"
           + (" (local build: do not commit)" if local else ""))
 
 
 # What `key` hashes the source of. Defined after them; read at call time.
+# build_ios / build_linux are deliberately not here. Hashing them would move
+# the Android key and drop the pinned engine before a new attested build
+# exists. They call the functions above; they do not change those functions.
 RECIPE = (scons_args, fetch_source, check_profile, patches, patch_source, build, elf_comment,
           check_compiler, write_aar)
+
+# Official export templates for this pin. build-ios swaps one static library
+# inside ios.zip; it does not change the Android engine.
+TEMPLATES_NAME = "Godot_v4.7.2-stable_export_templates.tpz"
+TEMPLATES_URL = (
+    "https://github.com/godotengine/godot/releases/download/"
+    f"{GODOT_TAG}/{TEMPLATES_NAME}"
+)
+TEMPLATES_SHA512 = (
+    "ca4d71c4d7b81dfc15d1a98baa07534aa95b03fdda78a0075b06672e1648d2e5"
+    "f40980c9adc28d23e1b92e732ee7bf3461997aa804af74ec2fcd7a93ccb84079"
+)
+# Inside the official ios.zip. Godot 4.7.2's Apple export looks this up by
+# the xcframework name (editor/export/editor_export_platform_apple_embedded.cpp).
+IOS_LIB_SUFFIX = "libgodot.ios.release.xcframework/ios-arm64/libgodot.a"
+
+
+def sha512(path: Path) -> str:
+    h = hashlib.sha512()
+    with path.open("rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def release_flags(platform: str, arch: str, optimize: str) -> list[str]:
+    """The Android release flags, for another platform. `swappy` is Android-only
+    (it paces Vulkan, and this profile has no Vulkan)."""
+    if optimize not in ("size", "size_extra"):
+        fail(f"optimize must be size or size_extra, not {optimize}")
+    return [
+        f"platform={platform}",
+        "target=template_release",
+        "production=yes",
+        "lto=full",
+        f"optimize={optimize}",
+        "debug_symbols=no",
+        f"arch={arch}",
+    ]
+
+
+def ios_profile(dest: Path) -> Path:
+    """The committed profile with `metal` removed.
+
+    Godot 4.7.2's SConstruct copies a profile's options onto the environment
+    after it has read the command line, so `metal=yes` on the scons line
+    cannot override `"metal": false`. platform/ios/detect.py defaults Metal
+    on, and the iOS preset ships the Mobile renderer, which is Metal.
+    """
+    profile = json.loads(PROFILE.read_text(encoding="utf-8"))
+    profile.setdefault("disabled_build_options", {}).pop("metal", None)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    dest.write_text(json.dumps(profile, indent="\t") + "\n", encoding="utf-8")
+    return dest
+
+
+def scons_release(src: Path, jobs: int, flags: list[str], profile: Path) -> None:
+    fetch_source(src)
+    check_profile(src)
+    patch_source(src)
+    try:
+        run([*SCONS, f"-j{jobs}", *flags, f"build_profile={profile}"], cwd=src)
+    finally:
+        patch_source(src, reverse=True)
+
+
+def one_product(src: Path, pred: Callable[[str], bool]) -> Path:
+    found = sorted(p for p in (src / "bin").iterdir() if p.is_file() and pred(p.name))
+    if len(found) != 1:
+        names = ", ".join(sorted(p.name for p in (src / "bin").glob("*"))) or "(empty bin/)"
+        fail(f"expected one build product, found {len(found)} ({names})")
+    return found[0]
+
+
+def official_ios_zip(cache: Path) -> Path:
+    """ios.zip from the official 4.7.2 export templates, sha512-checked."""
+    dest = cache / "ios.zip"
+    if dest.is_file():
+        return dest
+    cache.mkdir(parents=True, exist_ok=True)
+    tpz = cache / TEMPLATES_NAME
+    if not tpz.is_file() or sha512(tpz) != TEMPLATES_SHA512:
+        print(f"downloading {TEMPLATES_URL}", flush=True)
+        urllib.request.urlretrieve(TEMPLATES_URL, tpz)
+        got = sha512(tpz)
+        if got != TEMPLATES_SHA512:
+            tpz.unlink(missing_ok=True)
+            fail(f"{TEMPLATES_NAME} sha512 {got} != {TEMPLATES_SHA512}")
+    with zipfile.ZipFile(tpz) as archive:
+        name = next((n for n in archive.namelist() if n.endswith("/ios.zip") or n == "ios.zip"), None)
+        if name is None:
+            fail(f"{TEMPLATES_NAME} has no ios.zip")
+        dest.write_bytes(archive.read(name))
+    return dest
+
+
+def repack_ios(official: Path, library: Path, dest: Path) -> None:
+    data = library.read_bytes()
+    replaced = False
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    tmp = dest.with_suffix(".zip.partial")
+    with zipfile.ZipFile(official) as src, zipfile.ZipFile(tmp, "w") as out:
+        for info in src.infolist():
+            payload = src.read(info.filename)
+            if info.filename.endswith(IOS_LIB_SUFFIX):
+                payload = data
+                replaced = True
+            out.writestr(info, payload)
+    if not replaced:
+        tmp.unlink(missing_ok=True)
+        fail(f"{official} has no member ending in {IOS_LIB_SUFFIX}")
+    tmp.replace(dest)
+
+
+def build_ios(src: Path, out: Path, jobs: int, optimize: str, official_zip: Optional[Path]) -> None:
+    profile = ios_profile(out / "godot_build_profile.ios.json")
+    flags = [*release_flags("ios", "arm64", optimize), "simulator=no"]
+    scons_release(src, jobs, flags, profile)
+    library = one_product(
+        src,
+        lambda name: "template_release" in name and name.endswith(".a") and "simulator" not in name and "ios" in name,
+    )
+    official = official_zip if official_zip is not None else official_ios_zip(src.parent)
+    dest = out / "ios.zip"
+    repack_ios(official, library, dest)
+    print(f"{dest}  {dest.stat().st_size} bytes  sha256 {sha256(dest)}")
+    print(f"static library {library.name}  {library.stat().st_size} bytes")
+    print("not pinned: tools/godot_templates.lock.json ios.sha256 stays empty until a published zip is locked")
+
+
+def build_linux(src: Path, out: Path, jobs: int, optimize: str) -> None:
+    scons_release(src, jobs, release_flags("linuxbsd", "x86_64", optimize), PROFILE)
+    binary = one_product(
+        src,
+        lambda name: "template_release" in name and "linux" in name and not name.endswith((".o", ".a", ".debug")),
+    )
+    out.mkdir(parents=True, exist_ok=True)
+    dest = out / binary.name
+    shutil.copy2(binary, dest)
+    dest.chmod(0o755)
+    print(f"{dest}  {dest.stat().st_size} bytes  sha256 {sha256(dest)}")
 
 
 def main() -> None:
@@ -473,6 +646,14 @@ def main() -> None:
     b.add_argument("--src", type=Path, default=Path.home() / ".cache" / "racer" / f"godot-{GODOT_TAG}")
     b.add_argument("--out", type=Path, default=DEFAULT_OUT)
     b.add_argument("-j", "--jobs", type=int, default=os.cpu_count() or 4)
+    for name in ("build-ios", "build-linux"):
+        extra = sub.add_parser(name)
+        extra.add_argument("--src", type=Path, default=Path.home() / ".cache" / "racer" / f"godot-{GODOT_TAG}")
+        extra.add_argument("--out", type=Path, default=DEFAULT_OUT)
+        extra.add_argument("-j", "--jobs", type=int, default=os.cpu_count() or 4)
+        extra.add_argument("--optimize", choices=("size", "size_extra"), default="size_extra")
+        if name == "build-ios":
+            extra.add_argument("--official-zip", type=Path)
     for name in ("prepare-android", "engine"):
         p = sub.add_parser(name)
         p.add_argument("--require", action="store_true")
@@ -488,6 +669,11 @@ def main() -> None:
         check()
     elif args.cmd == "build":
         build(args.arch, args.src.resolve(), args.out.resolve(), args.jobs)
+    elif args.cmd == "build-ios":
+        official = args.official_zip.resolve() if args.official_zip else None
+        build_ios(args.src.resolve(), args.out.resolve(), args.jobs, args.optimize, official)
+    elif args.cmd == "build-linux":
+        build_linux(args.src.resolve(), args.out.resolve(), args.jobs, args.optimize)
     elif args.cmd == "prepare-android":
         prepare_android(args.require)
     elif args.cmd == "engine":

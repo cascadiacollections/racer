@@ -252,6 +252,12 @@ testflight *args:
 # The iOS preset's application/min_ios_version; the library is built for the same floor.
 ios_min := "16.0"
 
+# Stripped iOS release template (macOS, Xcode). Writes build/godot-templates/ios.zip
+# and points the iOS preset's custom_template/release at it. Debug exports stay
+# on the official template. Not the Android key: docs/perf/templates.md.
+ios-template *args:
+    python3 tools/godot_template.py build-ios {{ args }}
+
 # Build the GDExtension for iOS.
 ios-lib profile="debug":
     rustup target add aarch64-apple-ios
@@ -262,6 +268,10 @@ ios-lib profile="debug":
 ios-project profile="debug": build (ios-lib profile)
     #!/usr/bin/env bash
     set -euo pipefail
+    if [ "{{ profile }}" = "release" ] && [ ! -f build/godot-templates/ios.zip ]; then
+        echo "error: release iOS export uses ./build/godot-templates/ios.zip; run 'just ios-template' first" >&2
+        exit 1
+    fi
     rm -rf build/ios && mkdir -p build/ios
     bash tools/godot_headless.sh --frame-delay 800 --import
     bash tools/godot_headless.sh --export-{{ profile }} "iOS" build/ios/Racer.ipa
