@@ -10,6 +10,10 @@ license = "MIT"
 [profile.release]
 lto = true
 codegen-units = 1
+# Kept at 3 after measuring 3 / "s" / "z" (docs/perf/opt-level.md). "s" is
+# larger once symbols are stripped. "z" saves about 97 KB and slows
+# Game::tick by about 80%.
+opt-level = 3
 # The default, spelled out because it is load-bearing: gdext catches a panic
 # in a Godot callback by unwinding, so the game survives long enough to show
 # an error. With `abort` a panic would take the whole process down.

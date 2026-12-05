@@ -2421,4 +2421,69 @@ mod tests {
         );
         assert_eq!(g.editor.note(), Some("COULD NOT PROVE THIS ROAD"));
     }
+
+    /// Release timing for `Game::tick` on a fixed seed. Not part of `cargo test`:
+    ///
+    /// ```text
+    /// SIM_TICK_OPT=3 cargo test --release -p racer-godot --lib sim_tick_bench -- --ignored --nocapture
+    /// ```
+    ///
+    /// The road is a long fixed fixture (the seed does not regenerate it) so the
+    /// number is the frame tick, including the 120 Hz sim steps, and not track
+    /// generation. `docs/perf/opt-level.md` records one run per opt-level.
+    #[test]
+    #[ignore = "timing only; run with --ignored --nocapture at --release"]
+    fn sim_tick_bench() {
+        use std::hint::black_box;
+        use std::time::Instant;
+        const SEED: u64 = 20261004;
+        const WARMUP: u32 = 120;
+        // 20_000 frames is 40_000 sim steps. The road below is long enough
+        // that this stays inside the race, so the time is sim ticks, not
+        // the results screen.
+        const FRAMES: u32 = 20_000;
+        let mut g = Game::new(Box::new(Inline::new(|_| {
+            let mut b = racer_sim::track::Builder::new();
+            for _ in 0..80 {
+                b.straight(40).bend(50, 16, 8).straight(20).checkpoint();
+            }
+            b.straight(20);
+            let mut t = b.build();
+            let n = t.checkpoints().len();
+            t.set_allotments(vec![racer_sim::ticks(180.0); n]);
+            t
+        })));
+        g.fixed_forks = true;
+        g.start_seed(SEED, true);
+        for _ in 0..8 {
+            frame(&mut g, vec![], vec![]);
+        }
+        assert_eq!(g.mode, Mode::Racing, "seed {SEED} did not reach a race");
+        for _ in 0..WARMUP {
+            frame(&mut g, vec![], vec![]);
+        }
+        assert_eq!(g.mode, Mode::Racing, "warmup left the race");
+        let ticks0 = g.run.as_ref().unwrap().race().tick();
+        let started = Instant::now();
+        for _ in 0..FRAMES {
+            black_box(frame(&mut g, vec![], vec![]));
+        }
+        let elapsed = started.elapsed();
+        assert_eq!(g.mode, Mode::Racing, "timed frames left the race");
+        let race = g.run.as_ref().unwrap().race();
+        let ticks1 = race.tick();
+        black_box(race.car().z);
+        let sim_ticks = ticks1.saturating_sub(ticks0);
+        let opt = std::env::var("SIM_TICK_OPT").unwrap_or_else(|_| "default".into());
+        println!(
+            "sim_tick_bench opt={opt} seed={SEED} frames={FRAMES} sim_ticks={sim_ticks} \
+             frame_ns={} sim_tick_ns={}",
+            elapsed.as_nanos() / u128::from(FRAMES),
+            if sim_ticks == 0 {
+                0
+            } else {
+                elapsed.as_nanos() / u128::from(sim_ticks)
+            },
+        );
+    }
 }
