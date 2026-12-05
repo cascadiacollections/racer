@@ -201,7 +201,7 @@ The numbers below are the **host** release cdylib, same workspace
 | `.text` | 1,455,365 |
 | `.rodata` | 118,964 |
 | `.eh_frame` | 121,148 |
-| DWARF (`.debug_info`, `.debug_str`, `.debug_line`, `.debug_ranges`, `.debug_abbrev`, `.debug_aranges`) | 4,151,911 |
+| DWARF debug sections | 4,151,911 |
 
 The file is large because DWARF is still in it (`debug = false` is the
 Cargo release default, and this profile does not override it; the debug
