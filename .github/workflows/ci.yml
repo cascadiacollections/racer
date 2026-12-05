@@ -496,6 +496,14 @@ jobs:
             echo
             echo "\`$(stat -c %s "$apk")\` bytes, $("$tools/aapt2" dump badging "$apk" | head -1)"
           } >> "$GITHUB_STEP_SUMMARY"
+      # After the APK exists and the manifest check above. Fails when the
+      # package is more than 5% over docs/perf/size-budget.json. Component
+      # sizes are printed only. STRIPPED_ENGINE=off skips it: that switch
+      # ships the official engine, which this stripped-APK budget cannot fit.
+      - name: size budget
+        env:
+          STRIPPED_ENGINE: ${{ vars.STRIPPED_ENGINE }}
+        run: python3 tools/check_apk_size.py dist/Racer-android-arm64.apk
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: dist-android
