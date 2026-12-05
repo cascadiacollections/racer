@@ -1,0 +1,13 @@
+{
+  "apk_bytes": 32046420,
+  "max_growth_percent": 5,
+  "commit": "f3d6a58215011bb1370738576bbf5659e255ff99",
+  "ci_run": 47564615744,
+  "components": {
+    "lib/arm64-v8a/libgodot_android.so": 22913256,
+    "lib/arm64-v8a/libracer_godot.so": 2051264,
+    "lib/arm64-v8a/libc++_shared.so": 1374336,
+    "classes.dex": 5141408,
+    "assets_uncompressed": 433923
+  }
+}
