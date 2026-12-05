@@ -104,21 +104,30 @@ fn thousandths_db(v: u16) -> f32 {
 }
 
 /// Start, retune or stop a loop: silent is stopped.
-fn set_loop(player: &mut Option<Gd<AudioStreamPlayer>>, volume: u16, pitch: Option<u16>) {
-    let Some(p) = player else { return };
+/// How many engine calls this made. A silent player is zero.
+fn set_loop(player: &mut Option<Gd<AudioStreamPlayer>>, volume: u16, pitch: Option<u16>) -> u32 {
+    let Some(p) = player else { return 0 };
+    let mut n = 0;
     if volume == 0 {
+        n += 1;
         if p.is_playing() {
             p.stop();
+            n += 1;
         }
-        return;
+        return n;
     }
     p.set_volume_db(thousandths_db(volume));
+    n += 1;
     if let Some(pitch) = pitch {
         p.set_pitch_scale((f32::from(pitch) / 1000.0).max(0.05));
+        n += 1;
     }
+    n += 1;
     if !p.is_playing() {
         p.play();
+        n += 1;
     }
+    n
 }
 
 /// The game node.
@@ -188,6 +197,8 @@ pub struct Racer {
     hud_shown: bool,
     /// `--racer-bench`: the soak benchmark, while it runs.
     bench: Option<perf::Bench>,
+    /// Engine API calls so far this frame. Reset at the start of `process`.
+    boundary: u32,
 }
 
 #[godot_api]
@@ -232,6 +243,7 @@ impl INode2D for Racer {
             hud_shown: false,
             bench: None,
             hold_saves: false,
+            boundary: 0,
         }
     }
 
@@ -269,6 +281,7 @@ impl INode2D for Racer {
     }
 
     fn process(&mut self, delta: f64) {
+        self.boundary = 0;
         #[cfg(feature = "profiling")]
         self.check_screen();
         let started = std::time::Instant::now();
@@ -281,13 +294,16 @@ impl INode2D for Racer {
             self.g.start_seed(perf::BENCH_SEED, true);
         }
         self.gather();
+        let sim_at = std::time::Instant::now();
         let fx = self.g.tick(delta, &self.intents);
+        let sim_tick_ms = sim_at.elapsed().as_secs_f64() * 1000.0;
         self.apply(fx);
         let cap = frame_cap(
             self.g.on_menu(),
             tighter_cap(self.project_cap, self.platform_cap),
         );
         if cap != self.cap {
+            self.cross(1);
             Engine::singleton().set_max_fps(cap);
             self.cap = cap;
         }
@@ -318,7 +334,7 @@ impl INode2D for Racer {
             godot_print!("{line}");
         }
         if let Some(frame_ms) = frame_ms {
-            self.measure(frame_ms, started.elapsed(), rendered, delta);
+            self.measure(frame_ms, started.elapsed(), sim_tick_ms, rendered, delta);
         }
     }
 
@@ -355,12 +371,15 @@ impl INode2D for Racer {
         if self.flip_y {
             // Mirror the drawing (not the node, so input is unchanged): row
             // y lands on row h - y.
+            self.cross(1);
             let h = t.get_height() as f32;
+            self.cross(1);
             self.base_mut()
                 .draw_set_transform_ex(Vector2::new(0.0, h))
                 .scale(Vector2::new(1.0, -1.0))
                 .done();
         }
+        self.cross(1);
         self.base_mut().draw_texture(&t, Vector2::ZERO);
     }
 
@@ -516,12 +535,32 @@ impl Racer {
     /// One frame's timing, for the overlay and the benchmark (`perf`). The
     /// monitors read here (draw calls, video memory) describe the frame the
     /// renderer last finished, one behind the one just processed.
-    fn measure(&mut self, frame_ms: f64, process: std::time::Duration, rendered: bool, delta: f64) {
+    /// Count `n` engine API calls on this frame's boundary tally.
+    fn cross(&mut self, n: u32) {
+        self.boundary = self.boundary.saturating_add(n);
+    }
+
+    fn measure(
+        &mut self,
+        frame_ms: f64,
+        process: std::time::Duration,
+        sim_tick_ms: f64,
+        rendered: bool,
+        delta: f64,
+    ) {
         #[cfg(not(debug_assertions))]
         if self.bench.is_none() {
             return;
         }
-        let mut sample = perf::Sample::read(frame_ms, process.as_secs_f64() * 1000.0, rendered);
+        // Sample::read issues five Performance monitor queries.
+        self.cross(5);
+        let mut sample = perf::Sample::read(
+            frame_ms,
+            process.as_secs_f64() * 1000.0,
+            sim_tick_ms,
+            self.boundary,
+            rendered,
+        );
         self.device_reads.fill(&mut sample);
         #[cfg(debug_assertions)]
         if let Some(hud) = self.hud.as_mut() {
@@ -671,6 +710,7 @@ impl Racer {
     /// Android only, where it was measured; desktops keep the copy (on
     /// Windows, ANGLE already flips the screen).
     fn direct_to_screen(&mut self) {
+        self.cross(2);
         if !Os::singleton().has_feature("android") {
             return;
         }
@@ -984,18 +1024,23 @@ impl Racer {
 
     /// This frame's intents: the queued events and what is held now.
     fn gather(&mut self) {
+        self.cross(1);
         let input = Input::singleton();
         let mut i = std::mem::take(&mut self.intents);
         i.clear();
         i.events.append(&mut self.events);
+        self.cross(KEYS.len() as u32);
         i.keys_held.extend(
             KEYS.iter()
                 .filter(|(_, k)| input.is_key_pressed(*k))
                 .map(|(c, _)| *c),
         );
+        self.cross(1);
         let mut stick = 0.0f32;
         for dev in input.get_connected_joypads().iter_shared() {
             let dev = dev as i32;
+            // One button query per pad binding, then the two triggers and the stick.
+            self.cross(PADS.len() as u32 + 3);
             for (c, b) in PADS {
                 if input.is_joy_button_pressed(dev, b) && !i.pads_held.contains(&c) {
                     i.pads_held.push(c);
@@ -1013,6 +1058,7 @@ impl Racer {
             }
         }
         i.stick_x = stick;
+        self.cross(2);
         let size = DisplayServer::singleton().window_get_size();
         i.window = (size.x, size.y);
         if i.window != self.inset_for {
@@ -1021,6 +1067,7 @@ impl Racer {
             self.direct_to_screen();
         }
         i.bottom_inset = self.inset;
+        self.cross(3);
         let t = Time::singleton();
         let now = t.get_unix_time_from_system();
         i.entropy = (now * 1e6) as u64 ^ t.get_ticks_usec();
@@ -1058,14 +1105,22 @@ impl Racer {
                 Effect::Redraw => self.redraw.mark(),
                 Effect::Buffer { w, h } => {
                     self.canvas.resize(w, h);
+                    self.cross(1);
                     if let Some(mut window) = self.base().get_window() {
+                        self.cross(1);
                         window.set_content_scale_size(Vector2i::new(w, h));
                     }
                     self.direct_to_screen();
                     self.redraw.mark();
                 }
-                Effect::KeepScreenOn(on) => DisplayServer::singleton().screen_set_keep_on(on),
-                Effect::Quit => self.base().get_tree().quit(),
+                Effect::KeepScreenOn(on) => {
+                    self.cross(2);
+                    DisplayServer::singleton().screen_set_keep_on(on);
+                }
+                Effect::Quit => {
+                    self.cross(2);
+                    self.base().get_tree().quit();
+                }
                 Effect::SaveRun { name, text } => self.save_run(&name, &text),
                 Effect::SaveGhosts { text } => {
                     if self.hold_saves {
@@ -1090,13 +1145,26 @@ impl Racer {
                     let ok = store_layouts_file(file.name(), text.as_deref());
                     self.g.stored(file, ok);
                 }
-                Effect::CopyText(text) => DisplayServer::singleton().clipboard_set(&text),
+                Effect::CopyText(text) => {
+                    self.cross(2);
+                    DisplayServer::singleton().clipboard_set(&text);
+                }
                 Effect::ReadClipboard => {
+                    self.cross(2);
                     let text = DisplayServer::singleton().clipboard_get().to_string();
                     let fx = self.g.pasted(&text);
                     self.apply(fx);
                 }
                 Effect::Sound(sfx) => {
+                    let play = self
+                        .audio
+                        .sfx
+                        .get(sfx as usize)
+                        .and_then(|p| p.as_ref())
+                        .is_some();
+                    if play {
+                        self.boundary += 1;
+                    }
                     if let Some(p) = self
                         .audio
                         .sfx
@@ -1112,21 +1180,27 @@ impl Racer {
                     drift_volume,
                     ambient_volume,
                 }) => {
-                    set_loop(&mut self.audio.engine, engine_volume, Some(engine_pitch));
-                    set_loop(&mut self.audio.drift, drift_volume, None);
-                    set_loop(&mut self.audio.ambient, ambient_volume, None);
+                    let n = set_loop(&mut self.audio.engine, engine_volume, Some(engine_pitch))
+                        + set_loop(&mut self.audio.drift, drift_volume, None)
+                        + set_loop(&mut self.audio.ambient, ambient_volume, None);
+                    self.boundary += n;
                 }
                 Effect::Music(tune) => {
+                    let mut n = 0;
                     for (t, p) in Tune::ALL.iter().zip(self.audio.music.iter_mut()) {
                         let Some(p) = p else { continue };
                         if Some(*t) == tune {
+                            n += 1;
                             if !p.is_playing() {
+                                n += 1;
                                 p.play();
                             }
                         } else {
+                            n += 1;
                             p.stop();
                         }
                     }
+                    self.boundary += n;
                 }
             }
         }
@@ -1216,7 +1290,8 @@ impl Racer {
     /// is not), and its palette to the shader when that changed.
     fn upload(&mut self) {
         let pal = *self.canvas.palette();
-        if self.shown_palette != Some(pal) {
+        if self.shown_palette != Some(pal) && self.material.is_some() {
+            self.boundary += 1;
             if let Some(m) = self.material.as_mut() {
                 let colours: PackedColorArray = pal
                     .iter()
@@ -1227,13 +1302,16 @@ impl Racer {
             }
         }
         let (w, h) = (self.canvas.w, self.canvas.h);
-        let indices = self.canvas.indices();
-        let same = self
-            .image
-            .as_ref()
-            .is_some_and(|i| i.get_width() == w && i.get_height() == h)
-            && self.bufs[0].len() == indices.len();
+        let index_len = self.canvas.indices().len();
+        let dims = self.image.as_ref().map(|i| (i.get_width(), i.get_height()));
+        if dims.is_some() {
+            self.cross(2);
+        }
+        let same =
+            dims.is_some_and(|(iw, ih)| iw == w && ih == h) && self.bufs[0].len() == index_len;
         if same {
+            self.boundary += 2;
+            let indices = self.canvas.indices();
             if let (Some(image), Some(texture)) = (self.image.as_mut(), self.texture.as_mut()) {
                 // Into whichever buffer the image is not holding: a new
                 // array every frame is allocated, zeroed, filled and freed.
@@ -1246,15 +1324,19 @@ impl Racer {
             // Updated in place: the node's drawing commands are as they were.
             return;
         }
+        let indices = self.canvas.indices();
         self.bufs = [
             PackedByteArray::from(indices),
             PackedByteArray::from(indices),
         ];
         self.flip = 1;
+        self.cross(1);
         if let Some(image) = Image::create_from_data(w, h, false, Format::R8, &self.bufs[0]) {
+            self.cross(1);
             self.texture = ImageTexture::create_from_image(&image);
             self.image = Some(image);
         }
+        self.cross(1);
         self.base_mut().queue_redraw();
     }
 }

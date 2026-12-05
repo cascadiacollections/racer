@@ -10,10 +10,13 @@
 //!   exists only in builds with debug assertions (the `*.debug` libraries in
 //!   `racer.gdextension`), so a release build carries none of it. It shows
 //!   from launch on a phone; `--racer-perf` shows it on a desktop.
-//! * [`Bench`], `--racer-bench`: the demo bot driving a fixed seed
-//!   ([`BENCH_SEED`]) with fixed fork picks for [`BENCH_SECONDS`], every
-//!   frame recorded and written as CSV under `user://bench/` when it ends,
-//!   then quit. It works in any build, so a release export can be soaked.
+//! * [`Bench`], `--racer-bench`: the stress scenario as well as the soak.
+//!   The demo bot drives seed [`BENCH_SEED`] with fixed fork picks for
+//!   [`BENCH_SECONDS`], every frame recorded and written as CSV under
+//!   `user://bench/` when it ends, then quit. The generated tracks are the
+//!   busiest scene the game has (traffic, roadside sprites, the HUD raster);
+//!   there is no separate Godot scene full of nodes. It works in any build,
+//!   so a release export can be soaked.
 //!   `--racer-profile-seed` (the `profiling` feature's log lines) stays as
 //!   it was.
 //!
@@ -223,9 +226,19 @@ pub struct Sample {
     pub frame_ms: f64,
     /// The node's own `process`: input, tick, raster and upload.
     pub process_ms: f64,
+    /// Godot's `TIME_PHYSICS_PROCESS`, in milliseconds. racer does not use
+    /// Godot physics, so this stays near zero; the sim time is `sim_tick_ms`.
+    pub physics_ms: f64,
+    /// Time inside `Game::tick` this frame, in milliseconds.
+    pub sim_tick_ms: f64,
     /// Whether the frame was rasterised and uploaded (`frame::Redraw`).
     pub rendered: bool,
     pub draw_calls: u32,
+    /// `OBJECT_NODE_COUNT`, including the root.
+    pub node_count: u32,
+    /// Engine API calls from this frame's process and draw path. Not gdext's
+    /// internal lookups, and not the debug overlay's own `Label` update.
+    pub boundary_calls: u32,
     pub static_bytes: u64,
     pub video_bytes: u64,
     pub thermal: Option<Thermal>,
@@ -235,7 +248,16 @@ pub struct Sample {
 impl Sample {
     /// The engine's side of a frame: its monitors, and the device shim's
     /// answers (`device` is read by the caller at its own rate).
-    pub fn read(frame_ms: f64, process_ms: f64, rendered: bool) -> Sample {
+    /// Five `Performance` monitor reads. The caller counts them as boundary
+    /// calls (`RENDER_TOTAL_DRAW_CALLS_IN_FRAME`, `MEMORY_STATIC`,
+    /// `RENDER_VIDEO_MEM_USED`, `TIME_PHYSICS_PROCESS`, `OBJECT_NODE_COUNT`).
+    pub fn read(
+        frame_ms: f64,
+        process_ms: f64,
+        sim_tick_ms: f64,
+        boundary_calls: u32,
+        rendered: bool,
+    ) -> Sample {
         use godot::classes::performance::Monitor;
         use godot::classes::Performance;
         use godot::obj::Singleton as _;
@@ -244,8 +266,12 @@ impl Sample {
         Sample {
             frame_ms,
             process_ms,
+            physics_ms: get(Monitor::TIME_PHYSICS_PROCESS) * 1000.0,
+            sim_tick_ms,
             rendered,
             draw_calls: get(Monitor::RENDER_TOTAL_DRAW_CALLS_IN_FRAME) as u32,
+            node_count: get(Monitor::OBJECT_NODE_COUNT) as u32,
+            boundary_calls,
             static_bytes: get(Monitor::MEMORY_STATIC) as u64,
             video_bytes: get(Monitor::RENDER_VIDEO_MEM_USED) as u64,
             thermal: None,
@@ -298,8 +324,13 @@ pub fn hud_text(summary: Option<Summary>, s: &Sample) -> String {
     }
     let _ = write!(
         out,
-        "DRAW {}  STATIC {:.1}M  VRAM {:.1}M",
+        "PROC {:.2}  PHYS {:.2}  SIM {:.2}\nDRAW {}  NODES {}  BOUND {}  STATIC {:.1}M  VRAM {:.1}M",
+        s.process_ms,
+        s.physics_ms,
+        s.sim_tick_ms,
         s.draw_calls,
+        s.node_count,
+        s.boundary_calls,
         s.static_bytes as f64 / MIB,
         s.video_bytes as f64 / MIB
     );
@@ -407,7 +438,7 @@ impl Bench {
 
 /// The CSV header; one row a frame follows.
 pub const CSV_HEADER: &str =
-    "frame,t_s,frame_ms,process_ms,rendered,draw_calls,static_mib,video_mib,thermal,available_mib";
+    "frame,t_s,frame_ms,process_ms,physics_ms,sim_tick_ms,rendered,draw_calls,node_count,boundary_calls,static_mib,video_mib,thermal,available_mib";
 
 fn csv(rows: &[(f64, Sample)]) -> String {
     let mut out = String::with_capacity(64 * (rows.len() + 1));
@@ -416,11 +447,15 @@ fn csv(rows: &[(f64, Sample)]) -> String {
     for (i, (t, s)) in rows.iter().enumerate() {
         let _ = writeln!(
             out,
-            "{i},{t:.4},{:.3},{:.3},{},{},{:.2},{:.2},{},{}",
+            "{i},{t:.4},{:.3},{:.3},{:.3},{:.3},{},{},{},{},{:.2},{:.2},{},{}",
             s.frame_ms,
             s.process_ms,
+            s.physics_ms,
+            s.sim_tick_ms,
             u8::from(s.rendered),
             s.draw_calls,
+            s.node_count,
+            s.boundary_calls,
             s.static_bytes as f64 / MIB,
             s.video_bytes as f64 / MIB,
             s.thermal.map_or("", Thermal::name),
@@ -513,7 +548,9 @@ mod tests {
         let text = hud_text(t.summary(), &s);
         assert_eq!(
             text,
-            "62.5 FPS  16.00 ms  p95 16.00  p99 16.00\nDRAW 5  STATIC 32.0M  VRAM 7.0M"
+            "62.5 FPS  16.00 ms  p95 16.00  p99 16.00\n\
+             PROC 0.00  PHYS 0.00  SIM 0.00\n\
+             DRAW 5  NODES 0  BOUND 0  STATIC 32.0M  VRAM 7.0M"
         );
         let ios = Sample {
             thermal: Some(Thermal::Serious),
@@ -548,7 +585,7 @@ mod tests {
         assert_eq!(
             csv(&rows),
             format!(
-                "{CSV_HEADER}\n0,0.0000,16.667,0.000,1,3,0.00,0.00,,\n1,0.0167,17.000,0.000,0,0,0.00,0.00,fair,1536.0\n"
+                "{CSV_HEADER}\n0,0.0000,16.667,0.000,0.000,0.000,1,3,0,0,0.00,0.00,,\n1,0.0167,17.000,0.000,0.000,0.000,0,0,0,0,0.00,0.00,fair,1536.0\n"
             )
         );
     }

@@ -22,7 +22,9 @@ the template's release `godot-lib` AAR is replaced.
 Because the Gradle template stores native libraries uncompressed and does
 not extract them, the installed size tracks the APK. Measured October 18,
 2026 from a local build (`just godot-template`, SCons 4.11.1, NDK
-29.0.14206865, 5m47s on 16 threads). On the phone, a release profiling
+29.0.14206865, 5m47s on 16 threads). The December 2026 CI APK on current
+`main` is larger (32,045,508 bytes, engine library 22,913,256 inside the
+APK); that measurement is [docs/perf/baseline.md](perf/baseline.md). On the phone, a release profiling
 build on the stripped engine ran DEMO at 120 fps on USB and 60 fps with
 `dumpsys battery unplug`, with `Device power: backend=android_plugin`, the
 engine class check passing and no engine errors in logcat.
@@ -45,7 +47,7 @@ production=yes lto=full optimize=size_extra debug_symbols=no`.
 | `vulkan`, `d3d12`, `metal` | `rendering_method` is `gl_compatibility` everywhere (project.godot). |
 | `module_text_server_*`, `module_freetype`, `module_msdfgen`, `brotli` | No Godot text is drawn (`font.rs` is a bitmap font). Godot falls back to its built-in dummy text server. |
 | `module_webp`, `module_svg`, `jpg`, `tga`, `bmp`, `hdr`, `dds`, `ktx`, `tinyexr`, `basis_universal`, `astcenc`, `etcpak`, `bcdec`, `betsy`, `cvtt` | racer imports no image at all: its one texture is made at runtime (`Image::create_from_data`). PNG (the boot splash) is core. |
-| `ogg`, `vorbis`, `mp3`, `theora`, `interactive_music` | No audio yet; see below. |
+| `ogg`, `vorbis`, `mp3`, `theora`, `interactive_music` | Playback is WAV (`art/audio`, `AudioStreamWAV`), which is core. |
 | `gltf`, `fbx`, `csg`, `gridmap`, `meshoptimizer`, `xatlas_unwrap`, `vhacd`, `lightmapper_rd`, `raycast`, `noise`, `visual_shader`, `navigation_*`, `godot_physics_*`, `jolt_physics`, `openxr`, `mobile_vr`, `webxr`, `camera` | 3D, physics, XR and editor-side tooling. |
 | `enet`, `multiplayer`, `webrtc`, `websocket`, `upnp`, `jsonrpc`, `mbedtls`, `regex`, `zip`, `minizip` | No networking, no TLS, no regex, no zip packs. Core's own hashing still builds its few mbedtls files. |
 | `objectdb_profiler`, `mono`, `accesskit`, `glslang` | Debugging, C#, screen readers, Vulkan shader compilation. |
@@ -60,13 +62,12 @@ and Godot's lossless texture import stores WebP inside the `.ctex` (unless
 textures, so nothing decodes WebP. The first imported image (a title card, a
 sprite sheet) needs `module_webp` back, or `force_png` on.
 
-**Audio.** racer plays nothing yet. The audio server, `AudioStreamPlayer` and
-`AudioStreamWAV` are core and stay whatever the profile says (a build profile
-can only drop them with `disabled_classes`, which this one leaves empty). So
-the first sound effect works on this engine as long as it is a WAV, as every
-Salt Line sound is; OGG Vorbis or MP3 music needs `module_ogg` +
-`module_vorbis` or `module_mp3` back in the profile. Keeping the profile
-identical to Salt Line's here is deliberate: the two games then need the
+**Audio.** racer plays WAV (`art/audio/*.wav` through `AudioStreamPlayer` and
+`AudioStreamWAV`). Those types are core and stay whatever the profile says (a
+build profile can only drop them with `disabled_classes`, which this one
+leaves empty). OGG Vorbis or MP3 needs `module_ogg` + `module_vorbis` or
+`module_mp3` back in the profile. Keeping the disabled audio modules identical
+to Salt Line's here is deliberate: the two games then need the
 same engine, apart from WebP.
 
 **Android plugin v2 (device_power).** The Kotlin plugin is Java side and
