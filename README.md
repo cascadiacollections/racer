@@ -179,6 +179,10 @@ the road, with a marker that follows the thumb (the thumb then goes down on
 the pad), and the first button switches to the original left/right, brake and
 drift buttons.
 
+The race is felt as well as heard: a tap at each gate, a pulse for a boost
+and a heavy one for a spin, on the phone or on a pad that rumbles. Settings
+turns **Vibration** off; that choice is saved too.
+
 The throttle is automatic. Keys and the original touch buttons ramp the steering to full lock
 over 200 ms, so a tap is a nudge; the stick is not ramped. On a phone the pads
 sit above Android's gesture area. Every device quantises to the same one byte

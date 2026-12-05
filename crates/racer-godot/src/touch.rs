@@ -33,6 +33,7 @@ pub enum Action {
     ToggleControls,
     /// SETTINGS: show or hide the one-thumb scheme's pad.
     TogglePad,
+    ToggleHaptics,
     CloseSettings,
     Left,
     Right,

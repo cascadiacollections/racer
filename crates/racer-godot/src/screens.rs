@@ -108,6 +108,19 @@ fn settings(g: &Game, c: &mut Canvas, l: &Layout) -> Vec<Button> {
     } {
         c.text_centred(l.w / 2, y, text, WHITE, 1);
     }
+    // Felt on a phone and on a pad that rumbles: spins, boosts, gates.
+    labelled(
+        c,
+        &mut out,
+        Rect::new(10, 224, l.w - 20, 28),
+        if g.haptics {
+            "VIBRATION  ON"
+        } else {
+            "VIBRATION  OFF"
+        },
+        Action::ToggleHaptics,
+        false,
+    );
     labelled(
         c,
         &mut out,
