@@ -33,6 +33,8 @@ just ios-launch --rendering-method gl_compatibility
 
 To ship it, set the `.ios` line to `"gl_compatibility"`. Run the benchmark on both renderers before choosing; the SE has only 3 GB. The Android direct-to-screen path (`Racer::direct_to_screen`) stays Android-only.
 
+On iOS 27 Compatibility does not start: on an iPhone 18 Pro (December 2026) OpenGL ES fails to create its framebuffer (`failed to make complete framebuffer object 0`) and the app dies on SIGSEGV. So `rendering_device/fallback_to_opengl3` is no safety net there either, and Mobile is the only renderer to benchmark until that changes.
+
 ## Perf overlay (debug builds)
 
 A debug build shows the overlay from launch on a phone, top left over the sky:
