@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Opt-in Godot 4.8-rc1 compatibility trial.
+"""Opt-in Godot 4.8-rc2 compatibility trial.
 
 The stable pin stays Godot 4.7.2: editor, CI, export templates and the
 stripped Android engine (tools/godot_template.py, tools/godot_templates.lock.json).
@@ -13,7 +13,7 @@ those commands.
         What the locked gdext crate can say about a 4.8 API.
 
     godot_48_trial.py fetch
-        Download the official 4.8-rc1 Linux editor and export templates,
+        Download the official 4.8-rc2 Linux editor and export templates,
         and the 4.7.2 pair used only as a size baseline. SHA-512 is the
         digest published in that release's SHA512-SUMS.txt.
 
@@ -32,7 +32,7 @@ those commands.
         on 4.7.2.
 
     godot_48_trial.py build-engine [--dry-run]
-        Custom Android arm64 engine from the 4.8-rc1 commit, for a later
+        Custom Android arm64 engine from the 4.8-rc2 commit, for a later
         device experiment. Refuses Python older than 3.10 before it clones
         anything. Does not publish, attest, or lock. Not used by CI.
 
@@ -68,10 +68,10 @@ STABLE_VERSION = "4.7.2"
 STABLE_TAG = "4.7.2-stable"
 STABLE_COMMIT = "ed1daf0bf001b61586d9930840f2f1394092c079"
 
-# Official 4.8 RC 1, 27 November 2026. The source tag is not on
+# Official 4.8 RC 2, 4 December 2026. The source tag is not on
 # godotengine/godot; godot-builds names the commit in the release notes.
-TRIAL_VERSION = "4.8-rc1"
-TRIAL_COMMIT = "7c97c297793ce4711679491d34693a5719a79ebe"
+TRIAL_VERSION = "4.8-rc2"
+TRIAL_COMMIT = "5ba7e0ac415f3c73859c42241a0c4c174f7d29a1"
 TRIAL_COMMIT_SHORT = TRIAL_COMMIT[:9]
 # SConstruct on that commit calls EnsurePythonVersion(3, 10) (GH-122597).
 # The stable 4.7.2 build script stays on its own 3.9+ note.
@@ -92,14 +92,14 @@ TRIAL_PROFILE_SETS: dict[str, object] = {"rendering_device": False}
 
 # SHA-512 lines copied from SHA512-SUMS.txt on each godot-builds release.
 RELEASES = {
-    "4.8-rc1": {
-        "tag": "4.8-rc1",
+    "4.8-rc2": {
+        "tag": "4.8-rc2",
         "commit": TRIAL_COMMIT,
-        "version_prefix": "4.8.rc1",
-        "editor": "Godot_v4.8-rc1_linux.x86_64.zip",
-        "editor_sha512": "474c3e41c53a1f4a77960c6cba8a0297f7ea0fb8090f392aabf5c38221eba085b078dc5a063702117bacd32ec98a702833c958e0952801b9124c075ce4e61ce6",
-        "templates": "Godot_v4.8-rc1_export_templates.tpz",
-        "templates_sha512": "26185f9cc76ef720adecb20e3f9d695721bcd160bc30ccef9890de7569a8697a19197906f835c236fcd424c85fe0e26d5fd5cfd05e304d6eec4a1b93595c14f1",
+        "version_prefix": "4.8.rc2",
+        "editor": "Godot_v4.8-rc2_linux.x86_64.zip",
+        "editor_sha512": "1f1ec6b7e20b77a9600094bf91477e1a6010f90a1db41606543ef735d54ea08f5b87573ed150836e42b8788d34fa0425fcaf60ed5e5b3aba927be945bccc4e66",
+        "templates": "Godot_v4.8-rc2_export_templates.tpz",
+        "templates_sha512": "2e371b880b91f8806beda708d865b25bc2e1c941abb83be2f4fda4bc4150b9e0509bcbac3aac1918d0a6504439b275a6c940e5506d6e7e6c54849ed49a973b88",
     },
     "4.7.2": {
         "tag": "4.7.2-stable",
@@ -339,7 +339,7 @@ def prepare(label: str) -> dict[str, object]:
     spec = RELEASES[label]
     editor_zip, tpz = fetch_release(label)
     # version.txt is the template build key and the export-templates directory
-    # name (GODOT_VERSION_FULL_CONFIG, e.g. 4.7.2.stable or 4.8.rc1).
+    # name (GODOT_VERSION_FULL_CONFIG, e.g. 4.7.2.stable or 4.8.rc2).
     # `godot --version` is longer: it appends the build and the commit
     # (4.7.2.stable.official.ed1daf0bf).
     version_txt = read_zip_text(tpz, "templates/version.txt").strip()
@@ -540,7 +540,7 @@ def describe_so(path: Path) -> str:
     return f"{path.relative_to(ROOT)}  {path.stat().st_size} bytes  {elf_desc(header)}"
 
 
-# 4.8-rc1 warns when the desktop GameMode daemon is absent. racer does not
+# 4.8-rc2 warns when the desktop GameMode daemon is absent. racer does not
 # use that daemon; 4.7.2 simply did not print the line. It is not a load failure.
 _GAME_MODE_WARNING = "WARNING: GameMode: Failed to enable"
 
@@ -662,7 +662,7 @@ def probe_api_custom(binary: Path) -> list[str]:
         if proc.returncode == 0:
             lines.append(
                 "api-custom probe: typecheck succeeded against bindings generated from "
-                "the 4.8-rc1 editor. That is not the library this repo ships. "
+                "the 4.8-rc2 editor. That is not the library this repo ships. "
                 "gdext would refuse to load it on 4.7.2 (runtime older than the compiled API)."
             )
         else:
@@ -722,7 +722,7 @@ def cmd_run(skip_baseline: bool, skip_probe: bool) -> None:
     before = snapshot_status()
     saved = project_bytes()
     lines = cmd_report()
-    labels = ["4.8-rc1"] if skip_baseline else ["4.7.2", "4.8-rc1"]
+    labels = ["4.8-rc2"] if skip_baseline else ["4.7.2", "4.8-rc2"]
     try:
         prepared = {label: prepare(label) for label in labels}
         for label, item in prepared.items():
@@ -759,7 +759,7 @@ def cmd_run(skip_baseline: bool, skip_probe: bool) -> None:
             lines.append(f"## Linux release export ({label}, official templates, api-4-7 extension)")
             lines.extend(export_listing(dest))
         if not skip_probe:
-            trial = prepared["4.8-rc1"]
+            trial = prepared["4.8-rc2"]
             binary = trial["binary"]
             assert isinstance(binary, Path)
             lines.append("## api-custom")
@@ -786,7 +786,7 @@ def sconstruct_python(src: Path) -> tuple[int, int]:
 
 
 def fetch_trial_source(src: Path) -> None:
-    """Shallow checkout of the trial commit. There is no 4.8-rc1 git tag."""
+    """Shallow checkout of the trial commit. There is no 4.8-rc2 git tag."""
     src.parent.mkdir(parents=True, exist_ok=True)
     if not (src / ".git").exists():
         run(["git", "init", str(src)])
@@ -905,8 +905,8 @@ def cmd_build_engine(dry_run: bool, jobs: int) -> None:
         f"sets {', '.join(f'{k}={v}' for k, v in TRIAL_PROFILE_SETS.items())}"
     )
     env = os.environ.copy()
-    # Release notes: a custom build is recognized as rc1 only with this set.
-    env["GODOT_VERSION_STATUS"] = "rc1"
+    # Release notes: a custom build is recognized as rc2 only with this set.
+    env["GODOT_VERSION_STATUS"] = "rc2"
     env["ANDROID_HOME"] = android
     cmd = [
         *gt.SCONS,
@@ -970,8 +970,8 @@ def cmd_self_test() -> None:
                 names.append(f'"{option}"')
         (tree / "SConstruct").write_text("\n".join(names))
         check_trial_profile(tree)
-    if TRIAL_COMMIT_SHORT != "7c97c2977":
-        fail("short commit no longer matches the 4.8-rc1 release notes")
+    if TRIAL_COMMIT_SHORT != "5ba7e0ac4":
+        fail("short commit no longer matches the 4.8-rc2 release notes")
     print("self-test ok: stable pin is 4.7.2, trial Python floor rejects 3.9, trial profile drops regex and sets rendering_device=false")
 
 
@@ -995,9 +995,9 @@ def main() -> None:
     elif args.cmd == "report":
         print("\n".join(cmd_report()))
     elif args.cmd == "fetch":
-        cmd_fetch(["4.7.2", "4.8-rc1"])
+        cmd_fetch(["4.7.2", "4.8-rc2"])
     elif args.cmd == "provenance":
-        print("\n".join(cmd_provenance(["4.7.2", "4.8-rc1"])))
+        print("\n".join(cmd_provenance(["4.7.2", "4.8-rc2"])))
     elif args.cmd == "run":
         cmd_run(args.skip_baseline, args.skip_probe)
     elif args.cmd == "build-engine":
