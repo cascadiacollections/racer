@@ -18,15 +18,17 @@ just testflight --upload
 
 ## Release template
 
-The iOS preset's `custom_template/release` is `./build/godot-templates/ios.zip`. `just testflight` and `just ios release` run `python3 tools/godot_template.py prepare-ios` before exporting, which fills that path:
+The iOS preset's `custom_template/release` is `./build/godot-templates/ios.zip`. `just testflight` and `just ios release` run `python3 tools/godot_template.py prepare-ios --require` before exporting. That does not copy in the official engine. It fills the path from:
 
-1. The zip whose sha256 is `ios.sha256` in `tools/godot_templates.lock.json`, from a local file or from that lock's GitHub release.
-2. Otherwise a local `just ios-template` build (`ios-stripped.zip`, or an `ios.zip` it already wrote).
-3. Otherwise the official Godot 4.7.2 `ios.zip` (the editor's installed export templates, or the sha512-pinned download), with a warning that this is not the stripped engine.
+1. The zip whose sha256 is `ios.sha256` in `tools/godot_templates.lock.json`, when `ios.key` matches `python3 tools/godot_template.py ios-key`, from a local file or from `ios.release`.
+2. Otherwise a local `just ios-template` build.
+3. Otherwise `ios.zip` on the GitHub release `godot-templates-ios-4.7.2-<ios-key>`, and only if `gh attestation verify` shows the godot-templates workflow on `main` built it.
 
-`ios.sha256` is null until a stripped iOS zip is published and pinned, so a Mac that has not compiled Godot uses the official template. `STRIPPED_ENGINE=off` forces that too. `--require` makes the fallback an error. Debug exports (`just ios`) never use this zip.
+The macOS job in `.github/workflows/godot-templates.yml` builds that zip. On `main`, `publish-ios` attests it and uploads the release. `python3 tools/godot_template.py lock --ios` writes the hash into the lock. Until that release exists, `just testflight` stops instead of uploading the official template. `just ios` (debug) never uses this zip.
 
-The Rust library is still built for `aarch64-apple-ios` and `racer.gdextension` maps `ios.release` at `target/aarch64-apple-ios/release/libracer_godot.dylib`. The export refuses to continue if that framework is missing.
+The profile is `tools/godot_build_profile.json`, the same shape as Salt Line's, with `module_webp` left out (racer imports no images). The iOS build drops the profile's `metal: false` so the Mobile renderer stays. `disabled_classes` is empty. GDScript stays enabled. Label, Shader, ShaderMaterial and AudioStreamWAV are not behind `disable_advanced_gui` in Godot 4.7.2, and the startup check in `engine_classes.rs` names every class the game uses.
+
+The Rust library is still built for `aarch64-apple-ios` and `racer.gdextension` maps `ios.release` at `target/aarch64-apple-ios/release/libracer_godot.dylib`. The export refuses to continue if that framework is missing. The release build passes `profile.release.debug=true` so `dsymutil` can write a dSYM, then `strip -S -x` removes debug info from the framework that ships. The dSYM is copied into the xcarchive's `dSYMs` folder. `uploadSymbols` is already set, so App Store Connect receives it. The dSYM UUID is checked against the binary before and after strip.
 
 Godot 4.7.2 writes its platform floor, `15.0`, into that framework's `Info.plist` `MinimumOSVersion`. The library is built with `IPHONEOS_DEPLOYMENT_TARGET` 16.0, the same as the app. After export, the framework plist is set to 16.0 (or higher if the binary's Mach-O min OS is higher). App Store Connect rejects a plist minimum below the binary.
 

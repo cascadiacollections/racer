@@ -53,7 +53,9 @@ def read_what_to_test() -> str:
 
 
 def prepare_ios_template(dry_run: bool) -> None:
-    args = ["python3", "tools/godot_template.py", "prepare-ios"]
+    # --require: a TestFlight build does not ship the official iOS engine
+    # when the stripped zip is missing.
+    args = ["python3", "tools/godot_template.py", "prepare-ios", "--require"]
     if dry_run:
         args.append("--dry-run")
     run(*args)
@@ -86,6 +88,37 @@ def format_os_version(version: tuple[int, int, int]) -> str:
 
 def _decode_os_version(packed: int) -> tuple[int, int, int]:
     return (packed >> 16) & 0xFFFF, (packed >> 8) & 0xFF, packed & 0xFF
+
+
+_LC_UUID = 0x1B
+
+
+def _load_commands(data: bytes):
+    """(cmd, payload) for a thin little-endian 64-bit Mach-O. Payload excludes cmd and cmdsize."""
+    if len(data) < 32 or int.from_bytes(data[0:4], "little") != _MH_MAGIC_64:
+        return
+    ncmds = int.from_bytes(data[16:20], "little")
+    sizeofcmds = int.from_bytes(data[20:24], "little")
+    offset = 32
+    end = min(len(data), 32 + sizeofcmds)
+    for _ in range(ncmds):
+        if offset + 8 > end:
+            return
+        cmd = int.from_bytes(data[offset : offset + 4], "little")
+        cmdsize = int.from_bytes(data[offset + 4 : offset + 8], "little")
+        if cmdsize < 8 or offset + cmdsize > len(data):
+            return
+        yield cmd, data[offset + 8 : offset + cmdsize]
+        offset += cmdsize
+
+
+def macho_uuid(path: Path) -> str | None:
+    """LC_UUID of a thin arm64 Mach-O, as 32 lowercase hex digits."""
+    data = path.read_bytes()
+    for cmd, payload in _load_commands(data):
+        if cmd == _LC_UUID and len(payload) >= 16:
+            return payload[:16].hex()
+    return None
 
 
 def macho_min_os(path: Path) -> tuple[int, int, int] | None:
@@ -169,6 +202,70 @@ def align_rust_framework(project: Path, minimum: str = IOS_MIN) -> str:
         )
     return written
 
+
+def _dsymutil(binary: Path, dsym: Path) -> None:
+    if dsym.exists():
+        shutil.rmtree(dsym)
+    subprocess.run(["dsymutil", str(binary), "-o", str(dsym)], check=True)
+
+
+def _strip_binary(binary: Path) -> None:
+    # -S drops debug info, -x drops local symbols. Global exports stay, and
+    # LC_UUID is not a symbol, so the dSYM still matches.
+    subprocess.run(["strip", "-S", "-x", str(binary)], check=True)
+
+
+def _dwarf_binary(dsym: Path, name: str) -> Path:
+    return dsym / "Contents" / "Resources" / "DWARF" / name
+
+
+def symbolicate_export(project: Path, dest: Path, *, dsymutil=None, strip=None) -> list[Path]:
+    """Write a dSYM for each gdext framework, then strip the shipped binary.
+
+    Release cargo is built with debug info so dsymutil has symbols to copy.
+    The framework that lands in the app is stripped. The dSYM's UUID has to
+    match the binary before and after strip, or crash reports will not.
+    """
+    if dsymutil is None:
+        dsymutil = _dsymutil
+    if strip is None:
+        strip = _strip_binary
+    frameworks = sorted(project.rglob(f"{LIB}.framework"))
+    if not frameworks:
+        raise RuntimeError(f"no {LIB}.framework under {project}")
+    dest.mkdir(parents=True, exist_ok=True)
+    written: list[Path] = []
+    for framework in frameworks:
+        binary = framework_binary(framework)
+        if binary is None:
+            raise RuntimeError(f"{framework} has no {LIB} binary")
+        before = macho_uuid(binary)
+        if before is None:
+            raise RuntimeError(f"{binary} has no LC_UUID")
+        dsym = dest / f"{framework.name}.dSYM"
+        dsymutil(binary, dsym)
+        dwarf = _dwarf_binary(dsym, binary.name)
+        if macho_uuid(dwarf) != before:
+            raise RuntimeError(f"dSYM UUID does not match {binary} ({before})")
+        strip(binary)
+        if macho_uuid(binary) != before:
+            raise RuntimeError(f"strip changed the UUID of {binary}")
+        print(f"{binary}: stripped; dSYM {dsym} UUID {before}", flush=True)
+        written.append(dsym)
+    return written
+
+
+def install_dsyms(archive: Path, dsyms: list[Path]) -> None:
+    """Put dSYMs where xcodebuild -exportArchive looks when uploadSymbols is set."""
+    root = archive / "dSYMs"
+    root.mkdir(parents=True, exist_ok=True)
+    for dsym in dsyms:
+        target = root / dsym.name
+        if target.exists():
+            shutil.rmtree(target)
+        shutil.copytree(dsym, target)
+        print(f"archive dSYM: {target}", flush=True)
+
 def default_build_number():
     now = datetime.datetime.now(datetime.timezone.utc)
     days = (now.date() - datetime.date(2020, 1, 1)).days
@@ -212,7 +309,11 @@ def main():
     env = dict(os.environ, RUSTC=rustc, IPHONEOS_DEPLOYMENT_TARGET=IOS_MIN)
     run("rustup", "target", "add", IOS_TARGET)
     run(cargo, "build", "-p", CRATE, env=env)
-    run(cargo, "build", "--release", "-p", CRATE, "--target", IOS_TARGET, env=env)
+    # debug info stays in this dylib so dsymutil can write a dSYM. The copy
+    # inside the exported framework is stripped afterwards. Other release
+    # builds (Android, desktop) are not given this debug info.
+    run(cargo, "build", "--release", "-p", CRATE, "--target", IOS_TARGET,
+        "--config", "profile.release.debug=true", env=env)
     stage = ROOT / "build" / "testflight" / args.build_number
     stage.mkdir(parents=True, exist_ok=False)
     project = stage / "project"
@@ -223,6 +324,7 @@ def main():
         raise RuntimeError("Export is missing the iOS GDExtension framework")
     # Godot writes MinimumOSVersion 15.0 into the framework. The binary is 16.0.
     align_rust_framework(project)
+    dsyms = symbolicate_export(project, stage / "dSYMs")
     info = project / APP / f"{APP}-Info.plist"
     with info.open("rb") as f:
         metadata = plistlib.load(f)
@@ -239,6 +341,7 @@ def main():
         "-archivePath", archive, "-allowProvisioningUpdates", f"DEVELOPMENT_TEAM={team}",
         f"PRODUCT_BUNDLE_IDENTIFIER={BUNDLE}", "CODE_SIGN_STYLE=Automatic", "CODE_SIGN_IDENTITY=Apple Development",
         "PROVISIONING_PROFILE_SPECIFIER=", "archive")
+    install_dsyms(archive, dsyms)
     print(f"Archive: {archive}", flush=True)
     staged_notes = stage / "WhatToTest.en-US.txt"
     staged_notes.write_text(notes + "\n", encoding="utf-8")

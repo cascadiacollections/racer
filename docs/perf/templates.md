@@ -72,11 +72,10 @@ edited, so the Android key stays `180324282fc917f5`.
 them there would orphan the pinned Android engine.
 
 `tools/godot_templates.lock.json` still pins the Android library's sha256.
-`ios.sha256` is JSON `null`. `godot_template.py check` prints that and still
-exits 0. A null hash is not a stand-in for a build-id: there is no iOS
-binary in this environment to hash. Until a published zip is pinned,
-release exports fall back to the official template (`prepare-ios`). Filling
-the hash in is `lock --release` after a published zip, which is a later commit.
+`ios.sha256` stays null until `lock --ios` records the attested
+`godot-templates-ios-4.7.2-<ios-key>` zip. `just testflight` and
+`just ios release` pass `prepare-ios --require`, so they use that release
+(or a local `just ios-template` zip) and do not copy the official engine.
 
 ## Linux, for a desktop boot
 

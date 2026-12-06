@@ -31,14 +31,13 @@ Do not compare those notes with a desktop `--racer-bench`.
 ## iPhone
 
 The low-end phone is the iPhone SE (2nd generation). Setup is
-[profiling-ios.md](../profiling-ios.md). The stripped release template is
-not in git. `just ios release` still exports: `prepare-ios` uses a local
-`just ios-template` zip when one exists, and otherwise the official Godot
-4.7.2 template, and it says which.
+[profiling-ios.md](../profiling-ios.md). `just ios release` uses the
+stripped template: the published `godot-templates-ios` release, or a local
+`just ios-template` zip. It does not copy the official engine.
 
-1. On a Mac with Xcode, optional: `just ios-template`. That compiles Godot
-   and writes `build/godot-templates/ios.zip`. Skip it to measure the
-   official template instead.
+1. On a Mac with Xcode, if that release is not published yet:
+   `just ios-template`. That compiles Godot and writes
+   `build/godot-templates/ios.zip`.
 2. `just ios release`, then launch on the phone.
 3. Cold start. The log should show the sim epoch and must not show the
    missing-class panic. The renderer line from `--racer-bench` should say

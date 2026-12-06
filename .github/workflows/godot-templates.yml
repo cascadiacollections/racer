@@ -13,9 +13,10 @@ name: godot-templates
 # job does not run on pull requests: it is tens of minutes and the pinned
 # engine only changes when the key changes on main.
 #
-# The iOS job does run on a pull request that touches these paths, and on
-# main. It builds the stripped release template (build-ios) and uploads
-# ios.zip. It does not publish and does not move the Android key.
+# The iOS job runs on a pull request that touches these paths, and on main.
+# It builds the stripped release template (build-ios). On main, publish-ios
+# attests ios.zip and uploads it to godot-templates-ios-<version>-<ios-key>.
+# That key is not the Android key. `lock --ios` pins the attested hash.
 on:
   workflow_dispatch:
   push:
@@ -104,10 +105,9 @@ jobs:
           if-no-files-found: error
 
   # iOS release template. Runs on pull requests that touch the template
-  # inputs, and on main, so a push to the PR branch builds it. macOS because
-  # platform=ios needs Xcode. Does not publish: the Android key is unchanged
-  # and ios.sha256 in the lock stays empty until a reviewed pin. Until that
-  # pin exists, prepare-ios falls back to the official iOS template.
+  # inputs, and on main. macOS because platform=ios needs Xcode. This job
+  # does not publish; publish-ios does, on main only. The Android key is
+  # unchanged. The iOS zip's own key is `godot_template.py ios-key`.
   ios:
     name: build (ios arm64)
     runs-on: macos-latest
@@ -143,8 +143,7 @@ jobs:
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: godot-template-*
-          merge-multiple: true
+          name: godot-template-android
           path: dist
       - name: checksums
         working-directory: dist
@@ -171,6 +170,75 @@ jobs:
             echo "### Published $TAG"
             echo
             echo "Pin it: \`python3 tools/godot_template.py lock --release\` on this commit, then open a pull request with the lock file."
+            echo
+            echo '```'
+            cat SHA256SUMS
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  # iOS zip, attested, on its own release. The Android publish above does
+  # not wait for this and does not upload ios.zip. A published ios key is
+  # not replaced: a different zip for the same key fails the job.
+  publish-ios:
+    name: publish ios
+    needs: ios
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: godot-template-ios
+          path: dist
+      - name: checksums
+        working-directory: dist
+        run: |
+          set -eu
+          sha256sum ios.zip > SHA256SUMS
+          cat SHA256SUMS
+      - name: attest build provenance
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: dist/ios.zip
+      - name: publish the prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          cd dist
+          key=$(python3 ../tools/godot_template.py ios-key)
+          version=$(sed -n 's/^GODOT_VERSION = "\(.*\)"$/\1/p' ../tools/godot_template.py)
+          tag="godot-templates-ios-$version-$key"
+          digest=$(cut -d' ' -f1 SHA256SUMS)
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            mkdir -p published
+            if gh release download "$tag" --repo "$GITHUB_REPOSITORY" --pattern ios.zip --dir published >/dev/null 2>&1; then
+              got=$(sha256sum published/ios.zip | cut -d' ' -f1)
+              if [ "$got" != "$digest" ]; then
+                echo "::error::$tag already has ios.zip sha256 $got, this build is $digest. A published key is not replaced."
+                exit 1
+              fi
+              echo "$tag already has this ios.zip"
+              exit 0
+            fi
+            gh release upload "$tag" ios.zip SHA256SUMS --repo "$GITHUB_REPOSITORY"
+          else
+            gh release create "$tag" ios.zip SHA256SUMS \
+              --repo "$GITHUB_REPOSITORY" --prerelease --latest=false --target "$GITHUB_SHA" \
+              --title "Godot iOS engine ($tag)" \
+              --notes "racer's stripped Godot iOS export template, built on macOS by the godot-templates workflow at ${GITHUB_SHA::7}. Not a game release. \`just testflight\` uses it once this asset exists; \`python3 tools/godot_template.py lock --ios\` writes the hash into the lock."
+          fi
+          {
+            echo "### Published $tag"
+            echo
+            echo "Pin it: \`python3 tools/godot_template.py lock --ios\`, then open a pull request with the lock file."
             echo
             echo '```'
             cat SHA256SUMS
