@@ -11,7 +11,7 @@ use crate::track::{fixtures, ObjectKind, Surface};
 
 #[test]
 fn a_layouts_ghost_is_kept_under_its_road_and_survives_the_file() {
-    use crate::ghost::{Ghost, GhostStore};
+    use crate::ghost::{Ghost, GhostStore, Mode};
     let l = hand_made();
     let key = l.ghost_key();
     assert_eq!(key, (l.hash(), GHOST_INDEX, 0));
@@ -26,9 +26,12 @@ fn a_layouts_ghost_is_kept_under_its_road_and_survives_the_file() {
         ticks: 100,
         log: Vec::new(),
     };
-    assert!(store.offer(key, g.clone()));
+    for mode in [Mode::Timed, Mode::Free] {
+        assert!(store.offer(key, mode, g.clone()));
+    }
     let back = GhostStore::decode(&store.encode(crate::SIM_EPOCH), crate::SIM_EPOCH);
-    assert_eq!(back.get(key), Some(&g));
+    assert_eq!(back.get(key, Mode::Timed), Some(&g));
+    assert_eq!(back.get(key, Mode::Free), Some(&g));
 }
 
 /// A hand-made layout: the sweep-and-hairpin fixture with a name.

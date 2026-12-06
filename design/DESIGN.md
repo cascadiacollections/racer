@@ -46,7 +46,8 @@ can build them while the player drives the track before (M2).
 
 RETRY SEED on the results screen runs the same seed again: the same tracks
 on the same branches. The best finish on each track key is kept and raced
-as a ghost car (display only; it never touches the player's sim).
+as a ghost car (display only; it never touches the player's sim). A timed
+race and a free drive keep separate ghosts (§9.6).
 
 ### 1.4 The daily run
 
@@ -705,7 +706,11 @@ holds (`Stale`).
 (`RunState::single`; nothing about generated runs, their state hash or
 their replays changes). Timed if proven; otherwise free drive, with FREE
 where the time was and the race's cap. The best finish is kept as a
-ghost under `(layout digest, u32::MAX, 0)` in the existing ghost file.
+ghost under `(layout digest, u32::MAX, 0)` in the existing ghost file,
+one per mode: a timed race shows and updates only the timed ghost, a free
+drive only its own, so a faster free drive never takes the place of the
+timed best (which then could not be shown under the timer). Ghost files
+from before the split (`racer-ghosts 1`) read as all timed.
 RETRY COURSE races it again. The TRACKS list, the editor's TEST DRIVE and
 the dev flag start them (§9.11).
 

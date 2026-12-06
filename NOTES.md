@@ -1163,3 +1163,23 @@ not felt.
   first guesses.
 - **Open.** Hitting the barrier without drifting makes no sound, so it is
   not felt either; it may deserve both.
+
+## Timed and free-drive ghosts (2026-12-05)
+
+A timed race and a free drive of the same course shared one ghost, so a
+faster free drive replaced the timed best, and then failed to finish
+under the timer (`GhostRun::new` refuses it) and showed in no timed race.
+The owner decided on 2026-12-05 to keep a ghost per mode.
+
+- `racer_sim::ghost::Mode` (`Timed`, `Free`); the store is keyed by
+  `(TrackKey, Mode)`. A race's mode is `Mode::of_track`: timed on a track
+  with a timer (every generated track, a proven layout), free otherwise.
+  A race shows and offers only its own mode's ghost.
+- Ghost file version 2 (`GHOST_FILE`): `racer-ghosts 2`, and each line
+  carries the mode after the branch:
+  `g <epoch> <seed 0x…> <index> <branch> <timed|free> <stacks> <ticks> v1 <log…>`.
+  A version 1 file (no mode) is still read, every ghost as timed, and is
+  written back as version 2 at the next save. A version 1 line in a
+  version 2 file, or the reverse, does not parse and is dropped like any
+  bad line (`classify` reports it `Recovered` or `Damaged`). In practice
+  epoch 3 drops every epoch 2 ghost anyway; the migration is for the rule.

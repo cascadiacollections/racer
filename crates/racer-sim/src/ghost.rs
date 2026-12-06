@@ -6,8 +6,13 @@
 //! race's own input log, the loadout it was driven with and the finishing
 //! tick are a complete record of that drive, because the sim is
 //! deterministic (`replay.rs`). [`GhostStore`] keeps the fastest such record
-//! per key; [`GhostRun`] replays one tick at a time, in lockstep with the
-//! player's race, so the game can draw it.
+//! per key and [`Mode`]; [`GhostRun`] replays one tick at a time, in
+//! lockstep with the player's race, so the game can draw it.
+//!
+//! A timed race and a free drive of the same road keep separate ghosts: a
+//! free drive's best may not finish under the timer, and a faster free
+//! drive must not take the place of the timed best. Generated tracks are
+//! always timed; a custom layout is timed only if proven (DESIGN §9.6).
 //!
 //! A ghost is display only. It is its own [`Race`] on the shared track: it
 //! never touches the player's race, so the player's run, its log, its
@@ -18,10 +23,13 @@
 //! `ghosts.txt`, plain text, one ghost per line after a header:
 //!
 //! ```text
-//! racer-ghosts 1
-//! g <epoch> <run seed, 0x + 16 hex> <index> <branch> <stacks> <ticks> <log>
+//! racer-ghosts 2
+//! g <epoch> <run seed, 0x + 16 hex> <index> <branch> <mode> <stacks> <ticks> <log>
 //! ```
 //!
+//! `<mode>` is `timed` or `free` ([`Mode`]). Version 1 files, from before
+//! the modes were split, have no `<mode>` and are read as all timed: what
+//! nearly every ghost then was. They are written back as version 2.
 //! `<stacks>` is the loadout as one digit per upgrade in
 //! [`Upgrade::ALL`] order (`01020`: one turbo, two brakes); `<ticks>` the
 //! finishing tick; `<log>` the race's input changes in
@@ -42,11 +50,52 @@ use crate::replay::{decode_log, encode_log, replay_race, Event};
 use crate::track::Track;
 use crate::upgrade::{Loadout, Upgrade, UPGRADES};
 
-/// Version of the ghost file, the header's second token.
-pub const GHOST_FILE: u32 = 1;
+/// Version of the ghost file, the header's second token. Version 1 (no
+/// mode on a line, every ghost timed) is still read.
+pub const GHOST_FILE: u32 = 2;
 
 /// A track's identity: `(run_seed, index, branch)`.
 pub type TrackKey = (u64, u32, u8);
+
+/// Whether a ghost was driven against the timer or as a free drive. Each
+/// key keeps one ghost per mode, and a race shows and updates only its
+/// own mode's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Mode {
+    /// Raced against the track's timer: every generated track, and a
+    /// proven layout.
+    Timed,
+    /// Driven with no timer: an unproven layout.
+    Free,
+}
+
+impl Mode {
+    /// The mode of a race on a track with these allotments: timed if it
+    /// has any.
+    pub fn of_track(track: &Track) -> Mode {
+        if track.allot_ticks().is_empty() {
+            Mode::Free
+        } else {
+            Mode::Timed
+        }
+    }
+
+    /// Its word in the file.
+    pub fn word(self) -> &'static str {
+        match self {
+            Mode::Timed => "timed",
+            Mode::Free => "free",
+        }
+    }
+
+    fn parse(word: &str) -> Option<Mode> {
+        match word {
+            "timed" => Some(Mode::Timed),
+            "free" => Some(Mode::Free),
+            _ => None,
+        }
+    }
+}
 
 /// One finished race, enough to drive it again.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -70,10 +119,10 @@ impl Ghost {
     }
 }
 
-/// The fastest finish per track, for one sim epoch.
+/// The fastest finish per track and mode, for one sim epoch.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct GhostStore {
-    best: BTreeMap<TrackKey, Ghost>,
+    best: BTreeMap<(TrackKey, Mode), Ghost>,
 }
 
 impl GhostStore {
@@ -82,28 +131,29 @@ impl GhostStore {
         Self::default()
     }
 
-    /// The best on track `key`.
-    pub fn get(&self, key: TrackKey) -> Option<&Ghost> {
-        self.best.get(&key)
+    /// The best on track `key` in `mode`.
+    pub fn get(&self, key: TrackKey, mode: Mode) -> Option<&Ghost> {
+        self.best.get(&(key, mode))
     }
 
-    /// How many tracks have a ghost.
+    /// How many ghosts are kept (a track can have one per mode).
     pub fn len(&self) -> usize {
         self.best.len()
     }
 
-    /// Whether no track has a ghost.
+    /// Whether no ghost is kept.
     pub fn is_empty(&self) -> bool {
         self.best.is_empty()
     }
 
-    /// Keep `g` for `key` if it is the first finish there or faster than the
-    /// one kept. Returns whether it was kept. A tie keeps the older one.
-    pub fn offer(&mut self, key: TrackKey, g: Ghost) -> bool {
-        match self.best.get(&key) {
+    /// Keep `g` for `key` in `mode` if it is the first finish there in that
+    /// mode or faster than the one kept. Returns whether it was kept. A tie
+    /// keeps the older one. The other mode's ghost is never touched.
+    pub fn offer(&mut self, key: TrackKey, mode: Mode, g: Ghost) -> bool {
+        match self.best.get(&(key, mode)) {
             Some(old) if old.ticks <= g.ticks => false,
             _ => {
-                self.best.insert(key, g);
+                self.best.insert((key, mode), g);
                 true
             }
         }
@@ -113,13 +163,14 @@ impl GhostStore {
     /// key, so the same store always writes the same bytes.
     pub fn encode(&self, epoch: u32) -> String {
         let mut out = format!("racer-ghosts {GHOST_FILE}\n");
-        for (&(seed, index, branch), g) in &self.best {
+        for (&((seed, index, branch), mode), g) in &self.best {
             let stacks: String = Upgrade::ALL
                 .iter()
                 .map(|&u| char::from(b'0' + g.loadout.stacks(u).min(9)))
                 .collect();
             out.push_str(&format!(
-                "g {epoch} {seed:#018x} {index} {branch} {stacks} {} {}\n",
+                "g {epoch} {seed:#018x} {index} {branch} {} {stacks} {} {}\n",
+                mode.word(),
                 g.ticks,
                 encode_log(&g.log)
             ));
@@ -127,19 +178,20 @@ impl GhostStore {
         out
     }
 
-    /// Read [`GhostStore::encode`]'s text, keeping only ghosts recorded
-    /// under `epoch`. Lenient: a wrong header gives an empty store, a bad
-    /// line is skipped, and of two lines for one key the faster is kept.
+    /// Read [`GhostStore::encode`]'s text, or a version 1 file's (every
+    /// ghost timed), keeping only ghosts recorded under `epoch`. Lenient: a
+    /// wrong header gives an empty store, a bad line is skipped, and of two
+    /// lines for one key and mode the faster is kept.
     pub fn decode(text: &str, epoch: u32) -> GhostStore {
         let mut store = GhostStore::new();
         let mut lines = text.lines();
-        if lines.next().map(str::trim_end) != Some(&*format!("racer-ghosts {GHOST_FILE}")) {
+        let Some(version) = lines.next().and_then(version) else {
             return store;
-        }
+        };
         for line in lines {
-            if let Some((e, key, g)) = decode_line(line) {
+            if let Some((e, key, mode, g)) = decode_line(line, version) {
                 if e == epoch {
-                    store.offer(key, g);
+                    store.offer(key, mode, g);
                 }
             }
         }
@@ -158,20 +210,19 @@ impl GhostStore {
         if text.trim().is_empty() {
             return GhostText::Clean(GhostStore::new());
         }
-        let expected = format!("racer-ghosts {GHOST_FILE}");
         let mut lines = text.lines();
-        if lines.next().map(str::trim_end) != Some(expected.as_str()) {
+        let Some(version) = lines.next().and_then(version) else {
             return GhostText::Damaged;
-        }
+        };
         let mut store = GhostStore::new();
         let mut bad = 0u32;
         for line in lines {
             if line.trim().is_empty() {
                 continue;
             }
-            match decode_line(line) {
-                Some((e, key, g)) if e == epoch => {
-                    store.offer(key, g);
+            match decode_line(line, version) {
+                Some((e, key, mode, g)) if e == epoch => {
+                    store.offer(key, mode, g);
                 }
                 Some(_) => {}
                 None => bad += 1,
@@ -198,8 +249,19 @@ pub enum GhostText {
     Damaged,
 }
 
-/// One `g` line: its epoch, key and ghost.
-fn decode_line(line: &str) -> Option<(u32, TrackKey, Ghost)> {
+/// The file version a header line names, if it is one this build reads:
+/// 1 (no modes) or [`GHOST_FILE`].
+fn version(header: &str) -> Option<u32> {
+    match header.trim_end() {
+        "racer-ghosts 1" => Some(1),
+        h if h == format!("racer-ghosts {GHOST_FILE}") => Some(GHOST_FILE),
+        _ => None,
+    }
+}
+
+/// One `g` line of a file of `version`: its epoch, key, mode and ghost. A
+/// version 1 line has no mode and is timed.
+fn decode_line(line: &str, version: u32) -> Option<(u32, TrackKey, Mode, Ghost)> {
     let mut t = line.split_whitespace();
     if t.next()? != "g" {
         return None;
@@ -208,6 +270,11 @@ fn decode_line(line: &str) -> Option<(u32, TrackKey, Ghost)> {
     let seed = u64::from_str_radix(t.next()?.strip_prefix("0x")?, 16).ok()?;
     let index = t.next()?.parse().ok()?;
     let branch: u8 = t.next()?.parse().ok()?;
+    let mode = if version == 1 {
+        Mode::Timed
+    } else {
+        Mode::parse(t.next()?)?
+    };
     let stacks = t.next()?;
     if branch > 1 || stacks.len() != UPGRADES {
         return None;
@@ -230,6 +297,7 @@ fn decode_line(line: &str) -> Option<(u32, TrackKey, Ghost)> {
     Some((
         epoch,
         (seed, index, branch),
+        mode,
         Ghost {
             loadout,
             ticks,
@@ -373,9 +441,10 @@ mod tests {
     fn the_store_round_trips_through_its_text() {
         let (key, g, _) = sample();
         let mut s = GhostStore::new();
-        assert!(s.offer(key, g.clone()));
+        assert!(s.offer(key, Mode::Timed, g.clone()));
         assert!(s.offer(
             (7, 0, 0),
+            Mode::Free,
             Ghost {
                 loadout: Loadout::BASE,
                 ticks: 900,
@@ -383,8 +452,11 @@ mod tests {
             }
         ));
         let text = s.encode(3);
-        assert!(text.starts_with("racer-ghosts 1\ng 3 0x0000000000000007 0 0 00000 900 v1\n"));
-        assert!(text.contains("g 3 0x00000000deadbeef 2 1 01010 "), "{text}");
+        assert!(text.starts_with("racer-ghosts 2\ng 3 0x0000000000000007 0 0 free 00000 900 v1\n"));
+        assert!(
+            text.contains("g 3 0x00000000deadbeef 2 1 timed 01010 "),
+            "{text}"
+        );
         assert_eq!(GhostStore::decode(&text, 3), s);
         assert_eq!(GhostStore::decode(&text, 3).encode(3), text);
     }
@@ -393,25 +465,27 @@ mod tests {
     fn other_epochs_bad_lines_and_bad_headers_are_ignored() {
         let (key, g, _) = sample();
         let mut s = GhostStore::new();
-        s.offer(key, g);
+        s.offer(key, Mode::Timed, g);
         let good = s.encode(1);
         assert!(GhostStore::decode(&good, 2).is_empty(), "another epoch");
         assert!(
-            GhostStore::decode(&good.replacen("racer-ghosts 1", "racer-ghosts 9", 1), 1).is_empty()
+            GhostStore::decode(&good.replacen("racer-ghosts 2", "racer-ghosts 9", 1), 1).is_empty()
         );
         assert!(GhostStore::decode("", 1).is_empty());
         let junk = [
             "",
             "g",
             "garbage line",
-            "g 1 0x1 0 0 00000 10",           // no log
-            "g 1 12 0 0 00000 10 v1",         // seed not hex
-            "g 1 0x1 0 2 00000 10 v1",        // no third road
-            "g 1 0x1 0 0 0000 10 v1",         // short loadout
-            "g 1 0x1 0 0 0a000 10 v1",        // not a digit
-            "g 1 0x1 0 0 00000 10 v1 3:C >1", // a fork in a race log
-            "g 1 0x1 0 0 00000 10 v1 05:C",   // non-canonical log
-            "g 1 0x1 0 0 00000 -4 v1",        // negative ticks
+            "g 1 0x1 0 0 timed 00000 10",           // no log
+            "g 1 12 0 0 timed 00000 10 v1",         // seed not hex
+            "g 1 0x1 0 2 timed 00000 10 v1",        // no third road
+            "g 1 0x1 0 0 timed 0000 10 v1",         // short loadout
+            "g 1 0x1 0 0 timed 0a000 10 v1",        // not a digit
+            "g 1 0x1 0 0 timed 00000 10 v1 3:C >1", // a fork in a race log
+            "g 1 0x1 0 0 timed 00000 10 v1 05:C",   // non-canonical log
+            "g 1 0x1 0 0 timed 00000 -4 v1",        // negative ticks
+            "g 1 0x1 0 0 00000 10 v1",              // no mode (version 1's line)
+            "g 1 0x1 0 0 fast 00000 10 v1",         // no such mode
         ];
         let mut text = good.clone();
         for j in junk {
@@ -440,22 +514,116 @@ mod tests {
     }
 
     #[test]
-    fn only_a_faster_finish_replaces_the_best() {
+    fn a_timed_race_and_a_free_drive_keep_their_own_ghosts() {
         let (key, g, _) = sample();
         let mut s = GhostStore::new();
-        assert!(s.offer(key, g.clone()));
+        assert!(s.offer(key, Mode::Timed, g.clone()));
+        // A faster free drive of the same road is the free drive's best,
+        // and the timed best stays.
+        let faster = Ghost {
+            ticks: g.ticks - 100,
+            ..g.clone()
+        };
+        assert!(s.offer(key, Mode::Free, faster.clone()));
+        assert_eq!(s.get(key, Mode::Timed), Some(&g));
+        assert_eq!(s.get(key, Mode::Free), Some(&faster));
+        assert_eq!(s.len(), 2);
+        // A slower timed finish is still not kept, whatever the free best.
         let slower = Ghost {
             ticks: g.ticks + 1,
             ..g.clone()
         };
-        assert!(!s.offer(key, slower));
-        assert!(!s.offer(key, g.clone()), "a tie keeps the old one");
+        assert!(!s.offer(key, Mode::Timed, slower.clone()));
+        // A free drive slower than the timed best is still its own first.
+        let mut t = GhostStore::new();
+        t.offer(key, Mode::Timed, g.clone());
+        assert!(t.offer(key, Mode::Free, slower.clone()));
+        assert_eq!(t.get(key, Mode::Free), Some(&slower));
+        // Both round-trip through the file, each under its own mode.
+        let text = s.encode(crate::SIM_EPOCH);
+        assert_eq!(text.lines().filter(|l| l.contains(" timed ")).count(), 1);
+        assert_eq!(text.lines().filter(|l| l.contains(" free ")).count(), 1);
+        assert_eq!(GhostStore::decode(&text, crate::SIM_EPOCH), s);
+        assert!(matches!(
+            GhostStore::classify(&text, crate::SIM_EPOCH),
+            GhostText::Clean(c) if c == s
+        ));
+    }
+
+    #[test]
+    fn a_version_1_file_reads_as_timed_ghosts_and_is_written_back_as_version_2() {
+        let (key, g, _) = sample();
+        let mut timed = GhostStore::new();
+        timed.offer(key, Mode::Timed, g.clone());
+        timed.offer(
+            (7, 0, 0),
+            Mode::Timed,
+            Ghost {
+                ticks: 900,
+                log: vec![],
+                ..g.clone()
+            },
+        );
+        // The same ghosts as a version 1 file wrote them: no mode.
+        let v1 = timed
+            .encode(4)
+            .replacen("racer-ghosts 2", "racer-ghosts 1", 1)
+            .replace(" timed ", " ");
+        assert!(
+            v1.starts_with("racer-ghosts 1\ng 4 0x0000000000000007 0 0 01010 900 v1\n"),
+            "{v1}"
+        );
+        let read = GhostStore::decode(&v1, 4);
+        assert_eq!(read, timed, "every version 1 ghost is timed");
+        assert_eq!(read.get(key, Mode::Free), None);
+        assert!(matches!(GhostStore::classify(&v1, 4), GhostText::Clean(c) if c == timed));
+        // Written back, it records the mode.
+        let v2 = read.encode(4);
+        assert!(v2.starts_with("racer-ghosts 2\n"));
+        assert_eq!(GhostStore::decode(&v2, 4), timed);
+        // A file that records the mode keeps it: a free ghost stays free.
+        let mut free = GhostStore::new();
+        free.offer(key, Mode::Free, g.clone());
+        assert_eq!(
+            GhostStore::decode(&free.encode(4), 4).get(key, Mode::Free),
+            Some(&g)
+        );
+        assert_eq!(
+            GhostStore::decode(&free.encode(4), 4).get(key, Mode::Timed),
+            None
+        );
+        // A version 1 line with a mode word, or a version 2 line without
+        // one, is damaged, not guessed at.
+        let mixed = format!("{v1}{}", free.encode(4).lines().nth(1).unwrap());
+        assert!(matches!(GhostStore::classify(&mixed, 4), GhostText::Recovered(c) if c == timed));
+        let bare = format!(
+            "{}\n",
+            v1.replacen("racer-ghosts 1", "racer-ghosts 2", 1)
+                .trim_end()
+        );
+        assert!(matches!(GhostStore::classify(&bare, 4), GhostText::Damaged));
+    }
+
+    #[test]
+    fn only_a_faster_finish_replaces_the_best() {
+        let (key, g, _) = sample();
+        let mut s = GhostStore::new();
+        assert!(s.offer(key, Mode::Timed, g.clone()));
+        let slower = Ghost {
+            ticks: g.ticks + 1,
+            ..g.clone()
+        };
+        assert!(!s.offer(key, Mode::Timed, slower));
+        assert!(
+            !s.offer(key, Mode::Timed, g.clone()),
+            "a tie keeps the old one"
+        );
         let faster = Ghost {
             ticks: g.ticks - 1,
             ..g.clone()
         };
-        assert!(s.offer(key, faster));
-        assert_eq!(s.get(key).unwrap().ticks, g.ticks - 1);
+        assert!(s.offer(key, Mode::Timed, faster));
+        assert_eq!(s.get(key, Mode::Timed).unwrap().ticks, g.ticks - 1);
         assert_eq!(s.len(), 1);
     }
 
@@ -497,9 +665,9 @@ mod tests {
         }
         let g = Ghost::of(&race, loadout).expect("the human bot finishes track 1");
         let mut store = GhostStore::new();
-        store.offer((11, 0, 0), g);
+        store.offer((11, 0, 0), Mode::Timed, g);
         let back = GhostStore::decode(&store.encode(crate::SIM_EPOCH), crate::SIM_EPOCH);
-        let g = back.get((11, 0, 0)).unwrap();
+        let g = back.get((11, 0, 0), Mode::Timed).unwrap();
         let mut ghost = GhostRun::new(track, g).expect("it replays");
         while ghost.racing() {
             ghost.step();
@@ -550,11 +718,11 @@ mod tests {
         // refused without counting four thousand million ticks out first.
         let (key, g, track) = sample();
         let mut store = GhostStore::new();
-        store.offer(key, g);
+        store.offer(key, Mode::Timed, g);
         let text = store.encode(crate::SIM_EPOCH);
         let text = format!("{} {}:C\n", text.trim_end(), u32::MAX);
         let read = GhostStore::decode(&text, crate::SIM_EPOCH);
-        let damaged = read.get(key).expect("it parses");
+        let damaged = read.get(key, Mode::Timed).expect("it parses");
         assert_eq!(damaged.log.last().map(|e| delta(&[*e], 0)), Some(u32::MAX));
         assert!(GhostRun::new(track, damaged).is_none());
     }
