@@ -276,6 +276,10 @@ pub enum Problem {
     TrafficSpeed(u32),
     /// This traffic car's lane is off the road where it starts.
     TrafficLane(u32),
+    /// A drift-required corner (a run of [`flags::DRIFT_REQ`] segments)
+    /// starts on this segment, at or past the finish line: nobody drives
+    /// it, so it could never pass the two-bot test (DESIGN §2.5).
+    DriftPastFinish(u32),
 }
 
 impl Problem {
@@ -515,6 +519,16 @@ impl Layout {
             let seg = ((z / SEG_LEN) as usize).min(n - 1);
             if c.x().abs() > self.segments[seg].half_width() {
                 out.push(Problem::TrafficLane(i));
+            }
+        }
+        // A corner that starts before the finish is driven up to it, and
+        // its flag past the line is part of it; one that starts at or past
+        // the line is never driven.
+        let finish_seg = *self.checkpoints.last().unwrap() as usize;
+        let drift = |i: usize| self.segments[i].has(flags::DRIFT_REQ);
+        for i in finish_seg..n {
+            if drift(i) && !drift(i - 1) {
+                out.push(Problem::DriftPastFinish(i as u32));
             }
         }
         out

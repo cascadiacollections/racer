@@ -245,6 +245,7 @@ pub fn problem_words(p: Problem, layout: &Layout) -> String {
         Problem::TrafficStart(i) => format!("CAR AT {} M: TOO EARLY OR PAST FINISH", car(i)),
         Problem::TrafficSpeed(i) => format!("CAR AT {} M TOO SLOW OR FAST", car(i)),
         Problem::TrafficLane(i) => format!("CAR AT {} M IS OFF THE ROAD", car(i)),
+        Problem::DriftPastFinish(i) => format!("DRIFT CORNER PAST THE FINISH AT {}", at(i)),
         other => format!("NOT A LAYOUT ({other:?})").to_uppercase(),
     }
 }
@@ -468,5 +469,31 @@ mod tests {
         );
         assert_eq!(notes(&bad).len(), 3);
         assert!(notes(&l).is_empty());
+    }
+
+    #[test]
+    fn a_drift_corner_past_the_finish_is_named_before_proving() {
+        let mut l = course().unproven();
+        let finish = *l.checkpoints.last().unwrap() as usize;
+        for s in &mut l.segments[finish + 4..finish + 12] {
+            s.flags |= racer_sim::track::flags::DRIFT_REQ;
+        }
+        let line = format!("DRIFT CORNER PAST THE FINISH AT {} M", (finish + 4) * 4);
+        // In the draft's notes while editing, and as why PROVE refused it.
+        assert_eq!(notes(&l), vec![line.clone()]);
+        assert_eq!(
+            words(&ProveError::Problems(l.check()), &l),
+            vec![line.clone()]
+        );
+        assert!(crate::font::small_width(&line) <= 172, "{line}");
+        let widest = problem_words(Problem::DriftPastFinish(u16::MAX as u32), &l);
+        assert!(crate::font::small_width(&widest) <= 172, "{widest}");
+        // PROVE says so too, without simulating anything.
+        let mut w = worker();
+        let mut p = Prover::default();
+        p.prove(&l, &mut w);
+        let (job, result) = w.proofs().remove(0);
+        assert_eq!(p.finished(job, result, &l), Some(Outcome::Failed));
+        assert_eq!(p.state, ProofState::Failed(vec![line]));
     }
 }

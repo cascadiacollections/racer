@@ -28,14 +28,24 @@
 //! regenerated exactly. A corpus of hashes catches any change but cannot say
 //! what changed; the example and property tests are where a failure gets
 //! explained.
+//!
+//! The human bot never leaves the road far enough to meet some of the car's
+//! rules, so `scripted_hashes` adds races it would not drive: fixed inputs
+//! on hand-built roads, computed afresh each time (nothing to record) and
+//! folded into the digest. Since epoch 3 that is the car pinned to the
+//! barrier where the road narrows under it (DESIGN §3.2).
 
 mod common;
 
+use std::sync::Arc;
+
+use racer_sim::car::{CarParams, NARROW_PUSH};
 use racer_sim::hash::Hasher;
 use racer_sim::input::Input;
+use racer_sim::race::{Phase, Race};
 use racer_sim::replay::{decode_log, encode_log, Event, Replay};
 use racer_sim::run::{autoplay, state_hash, RunPhase, RunState, Tracks};
-use racer_sim::track::track_hash;
+use racer_sim::track::{track_hash, Builder, Track, SEG_LEN, VERGE};
 use racer_sim::{EPOCHS, EPOCH_DIGEST, SIM_EPOCH};
 
 const CORPUS: &str = include_str!("golden_runs.txt");
@@ -150,8 +160,95 @@ fn the_corpus_covers_what_it_should() {
     }
 }
 
+/// Half widths, cm, of the scripted roads: a straight that narrows from the
+/// first to the second at segment 100 and widens again at 200. A generated
+/// narrows, and the widest step a layout can make.
+const NARROWS: [(u16, u16); 2] = [(600, 450), (800, 300)];
+
+/// `NARROWS[k]`'s road: 300 m of straight, untimed.
+fn narrows(wide: u16, narrow: u16) -> Arc<Track> {
+    let mut b = Builder::new();
+    b.straight(300).checkpoint().straight(1);
+    for (i, s) in b.segments_mut().iter_mut().enumerate() {
+        s.half_width_cm = if (100..200).contains(&i) {
+            narrow
+        } else {
+            wide
+        };
+    }
+    Arc::new(b.build())
+}
+
+/// The scripted races: on each road of [`NARROWS`], full lock to one side
+/// until the car is pinned to the barrier, then coasting beside it into the
+/// step; on the left the car steers into the barrier again while it is
+/// swept in (held against a barrier for long, a car stops). `watch` sees
+/// the race after every tick, and where the car was before it. Each race,
+/// finished.
+fn scripted_with(mut watch: impl FnMut(usize, &Race, f64)) -> Vec<Race> {
+    let mut out = Vec::new();
+    for (wide, narrow) in NARROWS {
+        let track = narrows(wide, narrow);
+        let (outer, inner) = (wide as f64 / 100.0 + VERGE, narrow as f64 / 100.0 + VERGE);
+        for steer in [3i8, -3] {
+            let k = out.len();
+            let mut race = Race::new(track.clone(), CarParams::BASE);
+            let mut pinned = false;
+            while race.phase() == Phase::Racing {
+                let x = race.car().x;
+                pinned |= x.abs() >= outer;
+                let sweeping = x.abs() > inner && race.car().z >= 99.0 * SEG_LEN;
+                let s = if !pinned || (steer < 0 && sweeping) {
+                    steer
+                } else {
+                    0
+                };
+                race.step(Input::new(s, false, false));
+                watch(k, &race, x);
+            }
+            out.push(race);
+        }
+    }
+    out
+}
+
+/// The scripted races' final hashes, folded into the epoch digest.
+fn scripted_hashes() -> Vec<u64> {
+    scripted_with(|_, _, _| {})
+        .iter()
+        .map(|r| {
+            let mut h = Hasher::new();
+            r.hash_into(&mut h);
+            h.finish()
+        })
+        .collect()
+}
+
+/// The scripted races must reach what they are there for: each finishes,
+/// and each meets the step with the car past the narrowed barrier and is
+/// swept back in, no faster than `NARROW_PUSH`.
+#[test]
+fn the_scripted_races_meet_the_narrowing_barrier() {
+    let mut swept = [0u32; 2 * NARROWS.len()];
+    let races = scripted_with(|k, race, x0| {
+        let (_, narrow) = NARROWS[k / 2];
+        let limit = narrow as f64 / 100.0 + VERGE;
+        let car = race.car();
+        let on_narrows = (100.0 * SEG_LEN..200.0 * SEG_LEN).contains(&car.z);
+        if on_narrows && x0.abs() > limit {
+            assert!((car.x - x0).abs() <= NARROW_PUSH * racer_sim::DT + 1e-12);
+            swept[k] += 1;
+        }
+    });
+    for (k, race) in races.iter().enumerate() {
+        assert_eq!(race.phase(), Phase::Finished, "scripted race {k}");
+    }
+    assert!(swept.iter().all(|&n| n >= 10), "swept for {swept:?} ticks");
+}
+
 /// Everything a replay's outcome depends on, in one number: the pinned
-/// track digests and the golden runs' final state hashes.
+/// track digests, the golden runs' final state hashes and the scripted
+/// races' ([`scripted_hashes`]).
 fn epoch_digest(run_hashes: impl IntoIterator<Item = u64>) -> u64 {
     let mut h = Hasher::new();
     let mut tracks = common::tracks().lock().unwrap();
@@ -161,6 +258,9 @@ fn epoch_digest(run_hashes: impl IntoIterator<Item = u64>) -> u64 {
         ));
     }
     for hash in run_hashes {
+        h.write_u64(hash);
+    }
+    for hash in scripted_hashes() {
         h.write_u64(hash);
     }
     h.finish()

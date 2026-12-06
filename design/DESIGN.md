@@ -46,7 +46,8 @@ can build them while the player drives the track before (M2).
 
 RETRY SEED on the results screen runs the same seed again: the same tracks
 on the same branches. The best finish on each track key is kept and raced
-as a ghost car (display only; it never touches the player's sim).
+as a ghost car (display only; it never touches the player's sim). A timed
+race and a free drive keep separate ghosts (§9.6).
 
 ### 1.4 The daily run
 
@@ -236,7 +237,10 @@ brakes 20 m/s². Full lock holds the line exactly while `κ·v² ≤ μ`, i.e. b
 `sqrt(μ/κ)`; above it the car slides outward predictably. That bound is what
 the bots plan with. Off the road the car loses a quarter of its grip, 40% of
 its top speed and 4 m/s²; 5 m past the edge is the barrier, which stops the
-slide and scrubs speed.
+slide and scrubs speed. Where the road narrows under a car already past the
+new barrier, the barrier sweeps it inward at no more than 12 m/s
+(`NARROW_PUSH`), in contact the whole way, rather than moving it there in
+one tick.
 
 ### 3.3 Drift
 
@@ -631,7 +635,12 @@ their timers unchanged.
 
 No repairs: a layout is what its author made. A drift corner that is not
 demanding enough fails (`DriftCorner`) rather than being tightened; the
-author removes its `DRIFT_REQ` flag or sharpens it.
+author removes its `DRIFT_REQ` flag or sharpens it. A drift-required
+corner that starts at or past the finish line is never driven, so it is a
+problem `check()` names (`DriftPastFinish`, "DRIFT CORNER PAST THE FINISH
+AT … M" in the editor's notes and PROVE) before anything is simulated; a
+flagged corner that starts before the line and runs past it is driven up
+to the line and is not one.
 
 **The stamp** is a 32-bit FNV digest over the layout's digest, the timers,
 `SIM_EPOCH` and `PROOF_RULES`. `Layout::standing` reads it without
@@ -697,7 +706,11 @@ holds (`Stale`).
 (`RunState::single`; nothing about generated runs, their state hash or
 their replays changes). Timed if proven; otherwise free drive, with FREE
 where the time was and the race's cap. The best finish is kept as a
-ghost under `(layout digest, u32::MAX, 0)` in the existing ghost file.
+ghost under `(layout digest, u32::MAX, 0)` in the existing ghost file,
+one per mode: a timed race shows and updates only the timed ghost, a free
+drive only its own, so a faster free drive never takes the place of the
+timed best (which then could not be shown under the timer). Ghost files
+from before the split (`racer-ghosts 1`) read as all timed.
 RETRY COURSE races it again. The TRACKS list, the editor's TEST DRIVE and
 the dev flag start them (§9.11).
 

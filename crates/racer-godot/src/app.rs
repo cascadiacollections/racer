@@ -48,8 +48,10 @@
 //!
 //! A custom race (DESIGN §9.6, `custom.rs`) is a run of one layout's track,
 //! started by [`Game::start_custom`]: no forks, no builder, timed only when
-//! the layout is proven, its ghost kept under the layout's digest. RETRY on
-//! its results races the same layout again.
+//! the layout is proven, its ghost kept under the layout's digest. A timed
+//! race and a free drive of one layout keep separate ghosts
+//! ([`racer_sim::ghost::Mode`]): each shows and updates only its own. RETRY
+//! on its results races the same layout again.
 //!
 //! The editor and the TRACKS list (DESIGN §9.11, `editor/`) are one more
 //! mode, [`Mode::Editor`]: the title's TRACKS opens it, FORK THIS TRACK on
@@ -69,7 +71,7 @@ use std::sync::Arc;
 use racer_sim::biome::Biome;
 use racer_sim::bot::human::{HumanBot, HumanPlan};
 use racer_sim::bot::Driver;
-use racer_sim::ghost::{Ghost, GhostRun, GhostStore, TrackKey};
+use racer_sim::ghost::{Ghost, GhostRun, GhostStore, Mode as GhostMode, TrackKey};
 use racer_sim::input::Input;
 use racer_sim::layout::{Provenance, CUSTOM_LOADOUT};
 use racer_sim::replay::{encode_run, Ending, Replay, RunFile};
@@ -1074,13 +1076,16 @@ impl Game {
         self.begin_race();
     }
 
-    /// The ghost store's key for the track being raced.
-    fn track_key(&self) -> Option<TrackKey> {
+    /// The ghost store's key for the track being raced, and the race's
+    /// mode: timed on a track with a timer (every generated track, a proven
+    /// layout), free drive otherwise.
+    fn track_key(&self) -> Option<(TrackKey, GhostMode)> {
         let run = self.run.as_ref()?;
-        Some(match &self.custom {
+        let key = match &self.custom {
             Some(c) => c.ghost_key(),
             None => (self.seed, run.index(), run.branch()),
-        })
+        };
+        Some((key, GhostMode::of_track(run.race().track())))
     }
 
     fn begin_race(&mut self) {
@@ -1105,7 +1110,9 @@ impl Game {
                 text: self.daily_record.encode(),
             });
         }
-        let Some(key) = self.track_key() else { return };
+        let Some((key, ghost_mode)) = self.track_key() else {
+            return;
+        };
         let Some(run) = &self.run else { return };
         let track = run.race().track().clone();
         self.watch = Some(Watch::new(run.race()));
@@ -1114,7 +1121,7 @@ impl Game {
             None => Biome::of_track(index),
         };
         self.decor = Decor::new(&track, self.biome);
-        self.ghost = match (&self.demo, self.ghosts.get(key)) {
+        self.ghost = match (&self.demo, self.ghosts.get(key, ghost_mode)) {
             (None, Some(g)) => GhostRun::new(track.clone(), g),
             _ => None,
         };
@@ -1157,14 +1164,16 @@ impl Game {
     /// The player finished the track: keep the race as its ghost if it is
     /// the best there, and have the store written if so. Never for DEMO.
     fn record_best(&mut self) {
-        let Some(key) = self.track_key() else { return };
+        let Some((key, mode)) = self.track_key() else {
+            return;
+        };
         let (Some(run), None) = (&self.run, &self.demo) else {
             return;
         };
         let Some(g) = Ghost::of(run.race(), run.loadout()) else {
             return;
         };
-        if self.ghosts.offer(key, g) {
+        if self.ghosts.offer(key, mode, g) {
             self.fx.push(Effect::SaveGhosts {
                 text: self.ghosts.encode(racer_sim::SIM_EPOCH),
             });
@@ -2156,11 +2165,15 @@ mod tests {
         let fx = finish_then_lose(&mut g, weave);
         let text = ghosts_saved(&fx).expect("the finish was kept");
         assert!(
-            text.starts_with(&format!("racer-ghosts 1\ng {} ", racer_sim::SIM_EPOCH)),
+            text.starts_with(&format!("racer-ghosts 2\ng {} ", racer_sim::SIM_EPOCH)),
             "{text}"
         );
         let key = (g.seed, 0, 0);
-        let first = g.ghosts().get(key).unwrap().ticks;
+        assert!(
+            text.contains(" timed "),
+            "a generated track is timed: {text}"
+        );
+        let first = g.ghosts().get(key, GhostMode::Timed).unwrap().ticks;
         assert_eq!(first, g.run.as_ref().unwrap().results()[0].ticks);
         assert_eq!(g.ghosts().len(), 1, "a lost track keeps nothing");
         // The same weave again: a tie, nothing written.
@@ -2182,7 +2195,7 @@ mod tests {
         assert_eq!(g.mode, Mode::Racing);
         let fx = finish_then_lose(&mut g, |_| vec![]);
         assert!(ghosts_saved(&fx).is_some());
-        assert!(g.ghosts().get(key).unwrap().ticks < first);
+        assert!(g.ghosts().get(key, GhostMode::Timed).unwrap().ticks < first);
         assert_eq!(
             run_names(&fx),
             vec![format!("run-{:016x}-2.txt", g.seed)],
@@ -2221,7 +2234,11 @@ mod tests {
         let mut g = one_finish();
         start(&mut g);
         finish_then_lose(&mut g, |_| vec![]);
-        let best = g.ghosts().get((g.seed, 0, 0)).unwrap().clone();
+        let best = g
+            .ghosts()
+            .get((g.seed, 0, 0), GhostMode::Timed)
+            .unwrap()
+            .clone();
         retry(&mut g);
         assert!(g.ghost().is_some(), "a stored best: a ghost");
         // Slower this time: the ghost pulls ahead.
@@ -2376,6 +2393,54 @@ mod tests {
     }
 
     #[test]
+    fn a_timed_race_and_a_free_drive_of_one_layout_keep_separate_ghosts() {
+        use racer_sim::layout::Layout;
+        let mut g = game(30.0);
+        frame(&mut g, vec![], vec![]);
+        let layout = Layout::from_track(&fixtures::drag_strip());
+        let free = crate::custom::Custom::of(layout, None, false).unwrap();
+        assert!(!free.timed);
+        let mut track = fixtures::drag_strip();
+        track.set_allotments(vec![racer_sim::ticks(30.0)]);
+        let timed = crate::custom::Custom {
+            track: Arc::new(track),
+            timed: true,
+            ..free.clone()
+        };
+        let key = free.ghost_key();
+        assert_eq!(timed.ghost_key(), key, "one road");
+        let drive = |g: &mut Game, c: &crate::custom::Custom, keys: fn(usize) -> Vec<K>| {
+            g.start_custom(c.clone());
+            let shown = g.ghost().map(|gh| gh.best_ticks());
+            let mut n = 0;
+            while g.mode == Mode::Racing {
+                frame(g, vec![], keys(n));
+                n += 1;
+            }
+            assert_eq!(g.run.as_ref().unwrap().phase(), RunPhase::Won);
+            shown
+        };
+        let ticks = |g: &Game, m: GhostMode| g.ghosts().get(key, m).map(|gh| gh.ticks);
+        // A slow timed race: the timed ghost.
+        assert_eq!(drive(&mut g, &timed, weave), None);
+        let timed_best = ticks(&g, GhostMode::Timed).expect("kept");
+        assert_eq!(ticks(&g, GhostMode::Free), None);
+        // A faster free drive shows no ghost (the timed one is not its
+        // mode), keeps its own, and leaves the timed best alone.
+        assert_eq!(drive(&mut g, &free, |_| vec![]), None);
+        let free_best = ticks(&g, GhostMode::Free).expect("kept");
+        assert!(free_best < timed_best);
+        assert_eq!(ticks(&g, GhostMode::Timed), Some(timed_best));
+        // Each mode races its own ghost.
+        assert_eq!(drive(&mut g, &timed, weave), Some(timed_best));
+        assert_eq!(drive(&mut g, &free, weave), Some(free_best));
+        // And neither slower drive replaced anything.
+        assert_eq!(ticks(&g, GhostMode::Timed), Some(timed_best));
+        assert_eq!(ticks(&g, GhostMode::Free), Some(free_best));
+        assert_eq!(g.ghosts().len(), 2);
+    }
+
+    #[test]
     fn a_custom_race_is_one_track_free_unless_proven_with_its_own_ghost() {
         use racer_sim::layout::Layout;
         let mut g = game(30.0);
@@ -2424,7 +2489,11 @@ mod tests {
             racer_sim::run::state_hash(g.run.as_ref().unwrap())
         );
         assert_eq!(g.run.as_ref().unwrap().phase(), RunPhase::Won);
-        assert!(g.ghosts().get(key).is_some(), "kept under the layout's key");
+        assert!(
+            g.ghosts().get(key, GhostMode::Free).is_some(),
+            "kept under the layout's key, as a free drive"
+        );
+        assert!(g.ghosts().get(key, GhostMode::Timed).is_none());
         // RETRY COURSE races it again, with its ghost.
         g.results_sel = 1;
         frame(&mut g, vec![Event::Key(K::Enter)], vec![]);

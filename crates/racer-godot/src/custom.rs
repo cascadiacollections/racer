@@ -5,7 +5,8 @@
 //! layout carries its timers, an unproven one is free drive, with no timer
 //! but the race's own cap. Its best finish is kept as a ghost under the
 //! layout's digest (`Layout::ghost_key`), so the same road meets the same
-//! ghost whatever it is called.
+//! ghost whatever it is called: one ghost for timed races and another for
+//! free drives (`racer_sim::ghost::Mode`).
 //!
 //! The TRACKS list (bundled courses and saved slots), the editor's TEST
 //! DRIVE and the `--racer-layout` developer flag (`cli.rs`) start them.
