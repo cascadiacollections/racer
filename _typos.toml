@@ -4,8 +4,9 @@
 extend-exclude = ["*.snap", "golden_runs.txt", "proptest-regressions/", "*.proptest-regressions"]
 
 [default]
-# Layout codes (DESIGN §9.5) are base32, not words.
-extend-ignore-re = ['"[0-9A-Z]{30,}"']
+# Layout codes (DESIGN §9.5) are base32, not words. Template keys and
+# digests (tools/godot_templates.lock.json) are hex.
+extend-ignore-re = ['"[0-9A-Z]{30,}"', '\b[0-9a-f]{16,}\b']
 
 [default.extend-words]
 # A right-hander or left-hander is a bend, not a misspelt handler.
