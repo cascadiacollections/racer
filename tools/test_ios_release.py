@@ -61,7 +61,7 @@ class TemplateTests(unittest.TestCase):
         # additional_plist_content must parse as plist keys of the root dict.
         presets = (ROOT / "export_presets.cfg").read_text(encoding="utf-8")
         found = re.search(r'^application/additional_plist_content="(.*?)"$', presets, re.M | re.S)
-        self.assertIsNotNone(found)
+        assert found is not None, "no additional_plist_content in the iOS preset"
         doc = f'<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict>{found.group(1)}</dict></plist>'
         models = plistlib.loads(doc.encode("utf-8"))["godot_cmdline_models"]
         compat = ["--rendering-method", "gl_compatibility"]
