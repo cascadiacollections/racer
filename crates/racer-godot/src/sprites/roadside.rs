@@ -866,6 +866,225 @@ pub fn withered_cactus() -> Steps {
         ink_edge,
     )
 }
+
+/// LAS VEGAS's marquee: a board of neon shapes on a post. No letters.
+pub fn marquee() -> Steps {
+    draw(
+        2.4,
+        6.8,
+        |p| {
+            if (p.x - 1.9).abs() < 0.12 && p.y > 1.6 {
+                return if p.x > 1.95 { ASPHALT_DK } else { ASPHALT_LT };
+            }
+            if !(0.15..1.7).contains(&p.y) || !(0.15..2.15).contains(&p.x) {
+                return C;
+            }
+            let border = p.y < 0.32 || p.y > 1.5 || p.x < 0.28 || p.x > 2.0;
+            if border {
+                return INK;
+            }
+            // Three diamonds, stacked. Colour only.
+            let row = ((p.y - 0.3) / 0.42) as i32;
+            let cy = 0.5 + row as f64 * 0.42;
+            let dx = (p.x - 1.15).abs();
+            let dy = (p.y - cy).abs();
+            if (0..3).contains(&row) && dx + dy * 1.6 < 0.28 {
+                return [YELLOW, RED, SKY_LO][row as usize];
+            }
+            ASPHALT_DK
+        },
+        6,
+        ink_edge,
+    )
+}
+
+/// GHOST STRIP's marquee: the board cracked, the diamonds gone green.
+pub fn dead_marquee() -> Steps {
+    draw(
+        2.4,
+        6.6,
+        |p| {
+            if (p.x - 1.85).abs() < 0.12 && p.y > 1.8 {
+                return INK;
+            }
+            if p.y > 1.5 || p.x < 0.2 || p.x > 2.1 || p.y < 0.2 {
+                return C;
+            }
+            if p.y < 0.4 || p.x < 0.35 || (p.x - 1.1).abs() < 0.06 {
+                return INK;
+            }
+            if (p.y - 0.9).abs() + (p.x - 1.15).abs() < 0.35 {
+                return SKY_LO;
+            }
+            ASPHALT_DK
+        },
+        6,
+        ink_edge,
+    )
+}
+
+/// KYOTO's stone lantern: a roof, a glowing house, a post.
+pub fn stone_lantern() -> Steps {
+    draw(
+        1.6,
+        5.6,
+        |p| {
+            let dx = (p.x - 0.8).abs();
+            if p.y < 0.7 {
+                let roof = 0.55 - p.y * 0.4;
+                return if dx < roof { BROWN } else { C };
+            }
+            if p.y < 1.7 {
+                if dx < 0.42 {
+                    if p.y > 0.95 && p.y < 1.4 && dx < 0.18 {
+                        return YELLOW;
+                    }
+                    return if dx > 0.28 { ASPHALT_DK } else { ASPHALT_LT };
+                }
+                return C;
+            }
+            if dx < 0.14 {
+                ASPHALT_LT
+            } else if p.y > 4.8 && dx < 0.4 {
+                ASPHALT_DK
+            } else {
+                C
+            }
+        },
+        6,
+        ink_edge,
+    )
+}
+
+/// SHADOW SHRINE's lantern: dark stone, a green glow.
+pub fn dark_lantern() -> Steps {
+    draw(
+        1.6,
+        5.4,
+        |p| {
+            let dx = (p.x - 0.8).abs();
+            // Wide enough that the smallest step (about two pixels) still
+            // lands inside the stone.
+            if p.y < 0.9 {
+                return if dx < 0.7 { INK } else { C };
+            }
+            if p.y < 2.2 && dx < 0.55 {
+                return if p.y > 1.15 && p.y < 1.7 && dx < 0.22 {
+                    SKY_LO
+                } else {
+                    ASPHALT_DK
+                };
+            }
+            if dx < 0.45 && p.y < 5.1 {
+                INK
+            } else {
+                C
+            }
+        },
+        6,
+        ink_edge,
+    )
+}
+
+/// SANTORINI's windmill: a white tower and four dark blades.
+pub fn windmill() -> Steps {
+    draw(
+        2.8,
+        6.4,
+        |p| {
+            let (cx, cy) = (1.4, 1.5);
+            let (dx, dy) = (p.x - cx, p.y - cy);
+            let blade = dx.abs() < 0.1 && dy.abs() < 1.15 || dy.abs() < 0.1 && dx.abs() < 1.15;
+            if p.y < 2.7 && blade && p.s >= 3.0 {
+                return INK;
+            }
+            if (p.x - cx).abs() < 0.38 && p.y > 0.9 && p.y < 5.6 {
+                if p.y < 1.35 {
+                    return HILLS;
+                }
+                return if p.x > cx { ASPHALT_LT } else { WHITE };
+            }
+            if p.y > 5.2 && (p.x - cx).abs() < 0.55 {
+                return ASPHALT_DK;
+            }
+            C
+        },
+        6,
+        ink_edge,
+    )
+}
+
+/// NIGHT BAY's windmill: pale stone, black blades.
+pub fn night_mill() -> Steps {
+    draw(
+        2.6,
+        6.2,
+        |p| {
+            let (cx, cy) = (1.3, 1.4);
+            let (dx, dy) = (p.x - cx, p.y - cy);
+            if p.y < 2.5 && (dx.abs() < 0.09 && dy.abs() < 1.0 || dy.abs() < 0.09 && dx.abs() < 1.0)
+            {
+                return INK;
+            }
+            if dx.abs() < 0.34 && p.y > 0.8 && p.y < 5.4 {
+                return if p.y < 1.2 { SKY_LO } else { ICE };
+            }
+            C
+        },
+        6,
+        ink_edge,
+    )
+}
+
+/// PARIS's column: a stone shaft and a small cap, not a portrait.
+pub fn column() -> Steps {
+    draw(
+        1.4,
+        6.6,
+        |p| {
+            let dx = (p.x - 0.7).abs();
+            if p.y < 0.45 {
+                return if dx < 0.22 { BROWN } else { C };
+            }
+            if p.y < 0.85 && dx < 0.4 {
+                return ASPHALT_LT;
+            }
+            if dx < 0.16 && p.y < 6.0 {
+                return if p.x > 0.75 { ASPHALT_DK } else { ASPHALT_LT };
+            }
+            if p.y > 5.8 && dx < 0.38 {
+                return ASPHALT_DK;
+            }
+            C
+        },
+        6,
+        ink_edge,
+    )
+}
+
+/// GASLIGHT's column: black stone and a green flame.
+pub fn gas_column() -> Steps {
+    draw(
+        1.4,
+        6.4,
+        |p| {
+            let dx = (p.x - 0.7).abs();
+            if p.y < 0.55 && dx < 0.16 + (0.55 - p.y) * 0.2 {
+                return SKY_LO;
+            }
+            if dx < 0.15 && p.y > 0.5 && p.y < 5.8 {
+                return INK;
+            }
+            if p.y > 5.6 && dx < 0.36 {
+                return ASPHALT_DK;
+            }
+            C
+        },
+        6,
+        ink_edge,
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -891,6 +1110,14 @@ mod tests {
             ("dead tree", dead_tree()),
             ("dead pine", dead_pine()),
             ("withered cactus", withered_cactus()),
+            ("marquee", marquee()),
+            ("dead marquee", dead_marquee()),
+            ("stone lantern", stone_lantern()),
+            ("dark lantern", dark_lantern()),
+            ("windmill", windmill()),
+            ("night mill", night_mill()),
+            ("column", column()),
+            ("gas column", gas_column()),
         ] {
             for s in &k.sprites {
                 assert!(s.px.iter().any(|&c| c != C), "{name} {}x{}", s.w, s.h);

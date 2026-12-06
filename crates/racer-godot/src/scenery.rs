@@ -121,6 +121,201 @@ fn skyline_ink(x: i32, d: i32, top: i32) -> u8 {
     }
 }
 
+/// LAS VEGAS: desert mountains behind the strip, low.
+pub fn vegas_ridge_height(x: i32) -> i32 {
+    3 + (tri(x, 181) * 9 + tri(x + 40, 67) * 5) / 64
+}
+
+/// LAS VEGAS: one block of the Strip. A slab, a plain pyramid mass, a
+/// needle and a wide tower, then a gap. No letters: neon is colour.
+pub fn strip_height(x: i32) -> i32 {
+    let cell = x.div_euclid(52);
+    let w = x.rem_euclid(52);
+    let hash = (cell as u32).wrapping_mul(0x9E37_79B1) >> 16;
+    let slab = 12 + (hash % 7) as i32;
+    match w {
+        0..=9 => slab,
+        11..=21 => {
+            let d = (w - 16).abs();
+            (20 - d * 2).max(3)
+        }
+        23..=26 => 26 + (hash % 5) as i32,
+        28..=44 => 14 + ((hash >> 4) % 6) as i32,
+        _ => 3,
+    }
+}
+
+/// A Strip pixel: a neon band along the roof, a lit pod on the needle,
+/// scattered windows. `neon` is three sign colours, no wordmark.
+fn strip_ink(x: i32, d: i32, top: i32, neon: [u8; 3]) -> u8 {
+    let w = x.rem_euclid(52);
+    if (23..=26).contains(&w) && (top - 5..=top - 2).contains(&d) {
+        return if d == top - 3 { neon[0] } else { ASPHALT_LT };
+    }
+    if (top - 3..top).contains(&d) && !(23..=26).contains(&w) && top > 8 {
+        return neon[(x.rem_euclid(6) / 2) as usize];
+    }
+    if w % 2 == 0 && d % 4 == 2 && d + 4 < top {
+        return if (x + d) % 5 == 0 { neon[1] } else { neon[0] };
+    }
+    HILLS
+}
+
+/// KYOTO: wooded hills behind the gates.
+pub fn shrine_hill_height(x: i32) -> i32 {
+    4 + (tri(x, 163) * 11 + tri(x + 24, 59) * 4) / 64
+}
+
+/// KYOTO: a torii every 18 columns, and a pagoda once a hundred.
+pub fn kyoto_gate_height(x: i32) -> i32 {
+    let block = x.rem_euclid(100);
+    if (70..=86).contains(&block) {
+        let w = block - 70;
+        if (6..=10).contains(&w) {
+            18 - (w - 8).abs()
+        } else if w % 5 == 0 {
+            11
+        } else {
+            8
+        }
+    } else {
+        let w = x.rem_euclid(18);
+        if (2..=13).contains(&w) {
+            11
+        } else {
+            2
+        }
+    }
+}
+
+/// A Kyoto pixel: the pagoda's eaves, or a torii (posts and lintels, the
+/// opening left empty). `gate` is the torii's colour.
+fn kyoto_ink(x: i32, d: i32, top: i32, gate: u8) -> Option<u8> {
+    let block = x.rem_euclid(100);
+    if (70..=86).contains(&block) {
+        let w = block - 70;
+        let half = if d % 4 == 0 { 8 } else { 4 };
+        if (w - 8).abs() > half && d < top - 1 {
+            return if d <= 2 { Some(GRASS_DK) } else { None };
+        }
+        return Some(if d + 1 >= top || d % 4 == 0 {
+            BROWN
+        } else {
+            HILLS
+        });
+    }
+    let w = x.rem_euclid(18);
+    if !(2..=13).contains(&w) {
+        return if d <= 2 { Some(GRASS_DK) } else { None };
+    }
+    let post = matches!(w, 3 | 4 | 11 | 12);
+    let lintel = d >= 8;
+    if post || lintel {
+        Some(if d >= 10 {
+            gate
+        } else if lintel {
+            RED_DK
+        } else {
+            gate
+        })
+    } else if d <= 2 {
+        Some(GRASS_DK)
+    } else {
+        None
+    }
+}
+
+/// SANTORINI: separate white blocks, gaps between them, one dome on the
+/// tallest. A gap is height 0, so the sky shows through.
+pub fn town_height(x: i32) -> i32 {
+    let w = x.rem_euclid(44);
+    match w {
+        0..=6 => 8,
+        8..=15 => 12,
+        17..=28 => {
+            let base = 15;
+            if (19..=24).contains(&w) {
+                base + 6 - (w - 21).abs()
+            } else {
+                base
+            }
+        }
+        30..=37 => 9,
+        _ => 0,
+    }
+}
+
+/// A Santorini pixel: `wall` for the cubes, `dome` on the cap.
+fn town_ink(x: i32, d: i32, h: i32, wall: u8, dome: u8) -> u8 {
+    let w = x.rem_euclid(44);
+    if (19..=24).contains(&w) && d + 6 >= h {
+        dome
+    } else {
+        wall
+    }
+}
+
+/// The caldera water in front of the town.
+pub const CALDERA_SEA: i32 = 5;
+
+/// PARIS: mansard blocks, and one broad lattice a long way apart so it
+/// reads as a landmark rather than a row of pylons. The ironwork is a
+/// few legs and braces, not a traced elevation.
+pub fn paris_height(x: i32) -> i32 {
+    let w = x.rem_euclid(220);
+    if (94..=126).contains(&w) {
+        (34 - (w - 110).abs() * 2).max(8)
+    } else {
+        let local = w.rem_euclid(16);
+        if local < 12 {
+            let cell = x.div_euclid(16);
+            let hash = (cell as u32).wrapping_mul(0x9E37_79B1) >> 16;
+            8 + (hash % 6) as i32
+        } else {
+            3
+        }
+    }
+}
+
+/// A Paris pixel: ironwork on the landmark, a roof and a window on the
+/// blocks. `window` is the lit colour (warm at dusk, green in fog).
+fn paris_ink(x: i32, d: i32, h: i32, window: u8) -> Option<u8> {
+    let w = x.rem_euclid(220);
+    if (94..=126).contains(&w) {
+        let local = w - 94;
+        let leg = local <= 1 || local >= 31 || local == 16;
+        if leg || d % 5 == 0 || d == h {
+            Some(ASPHALT_DK)
+        } else {
+            None
+        }
+    } else {
+        let local = w.rem_euclid(16);
+        if local < 12 {
+            Some(if d + 3 >= h {
+                BROWN
+            } else if d % 3 == 1 && local % 3 == 0 {
+                window
+            } else {
+                HILLS
+            })
+        } else if d <= 3 {
+            Some(GRASS_DK)
+        } else {
+            None
+        }
+    }
+}
+
+/// PARIS: chimney pots in front of the roofs.
+pub fn chimney_height(x: i32) -> i32 {
+    if x.rem_euclid(7) <= 1 {
+        6
+    } else {
+        2
+    }
+}
+
 /// One silhouette layer.
 struct Layer {
     /// Height above the horizon at a background column.
@@ -308,6 +503,138 @@ fn layers(b: Look) -> &'static [Layer] {
                 ink: |_, _, _, _| Some(GRASS_DK),
             },
         ],
+        Look::Vegas => &[
+            Layer {
+                height: vegas_ridge_height,
+                shift: 1,
+                ink: |_, d, h, face| {
+                    Some(if d == h && h > 6 {
+                        GRASS_LT
+                    } else if face {
+                        BROWN
+                    } else {
+                        HILLS
+                    })
+                },
+            },
+            Layer {
+                height: strip_height,
+                shift: 2,
+                ink: |x, d, top, _| Some(strip_ink(x, d, top, [YELLOW, RED, SKY_LO])),
+            },
+        ],
+        Look::GhostStrip => &[
+            Layer {
+                height: vegas_ridge_height,
+                shift: 1,
+                ink: |_, _, _, face| Some(if face { INK } else { HILLS }),
+            },
+            Layer {
+                height: strip_height,
+                shift: 2,
+                ink: |x, d, top, _| Some(strip_ink(x, d, top, [SKY_LO, ICE, YELLOW])),
+            },
+        ],
+        Look::Kyoto => &[
+            Layer {
+                height: shrine_hill_height,
+                shift: 1,
+                ink: |_, _, _, _| Some(HILLS),
+            },
+            Layer {
+                height: kyoto_gate_height,
+                shift: 2,
+                ink: |x, d, top, _| kyoto_ink(x, d, top, RED),
+            },
+        ],
+        Look::ShadowShrine => &[
+            Layer {
+                height: shrine_hill_height,
+                shift: 1,
+                ink: |_, _, _, _| Some(HILLS),
+            },
+            Layer {
+                height: kyoto_gate_height,
+                shift: 2,
+                ink: |x, d, top, _| kyoto_ink(x, d, top, INK),
+            },
+        ],
+        Look::Santorini => &[
+            Layer {
+                height: town_height,
+                shift: 1,
+                ink: |x, d, h, _| Some(town_ink(x, d, h, WHITE, HILLS)),
+            },
+            Layer {
+                height: |_| CALDERA_SEA,
+                shift: 1,
+                ink: |x, d, _, _| {
+                    Some(if (x * 7 + d * 5).rem_euclid(17) == 0 {
+                        ICE
+                    } else {
+                        WATER
+                    })
+                },
+            },
+            Layer {
+                height: |_| 2,
+                shift: 2,
+                ink: |_, _, _, _| Some(GRASS_DK),
+            },
+        ],
+        Look::NightBay => &[
+            Layer {
+                height: town_height,
+                shift: 1,
+                ink: |x, d, h, _| Some(town_ink(x, d, h, ICE, SKY_LO)),
+            },
+            Layer {
+                height: |_| CALDERA_SEA,
+                shift: 1,
+                ink: |x, d, _, _| {
+                    Some(if (x * 5 + d * 3).rem_euclid(23) == 0 {
+                        WHITE
+                    } else {
+                        WATER
+                    })
+                },
+            },
+            Layer {
+                height: |_| 2,
+                shift: 2,
+                ink: |_, _, _, _| Some(GRASS_DK),
+            },
+        ],
+        Look::Paris => &[
+            Layer {
+                height: paris_height,
+                shift: 1,
+                ink: |x, d, h, _| paris_ink(x, d, h, YELLOW),
+            },
+            Layer {
+                height: chimney_height,
+                shift: 2,
+                ink: |x, d, h, _| {
+                    Some(if d == h && x.rem_euclid(7) <= 1 {
+                        BROWN
+                    } else {
+                        HILLS
+                    })
+                },
+            },
+        ],
+        Look::Gaslight => &[
+            Layer {
+                height: paris_height,
+                shift: 1,
+                ink: |x, d, h, _| paris_ink(x, d, h, SKY_LO),
+            },
+            Layer {
+                height: chimney_height,
+                shift: 2,
+                ink: |_, _, _, _| Some(INK),
+            },
+        ],
     }
 }
 
@@ -370,7 +697,10 @@ fn monster_ink(x: i32, d: i32, top: i32) -> u8 {
 /// Whether a look's sky has clouds (drawn with the sky rows): the three
 /// daylight biomes', never a twin's.
 pub fn has_clouds(b: impl Into<Look>) -> bool {
-    matches!(b.into(), Look::Meadow | Look::Coast | Look::Alpine)
+    matches!(
+        b.into(),
+        Look::Meadow | Look::Coast | Look::Alpine | Look::Kyoto | Look::Santorini | Look::Paris
+    )
 }
 
 /// Background columns before the sky's stars, moon and sun repeat.
@@ -411,7 +741,7 @@ pub fn backdrop_still(c: &mut Canvas, v: &RoadView, bg_shift: i32, b: Look) {
     let sky = |y: i32| y >= 0 && y < horizon.min(v.h) && v.rows[y as usize].is_none();
     let sky_x = |bx: i32| (bx - bg_shift.div_euclid(3)).rem_euclid(SKY_PERIOD);
     match b {
-        Look::Night | Look::MonsterCity => {
+        Look::Night | Look::MonsterCity | Look::Vegas | Look::GhostStrip => {
             for (sx, y64, ink) in stars() {
                 let y = y64 * horizon / 64;
                 let x = sky_x(sx);
@@ -428,7 +758,7 @@ pub fn backdrop_still(c: &mut Canvas, v: &RoadView, bg_shift: i32, b: Look) {
                         WHITE
                     }
                 });
-            } else {
+            } else if b == Look::MonsterCity {
                 // A moon going green in the glow, its right limb shaded.
                 disc(c, v, sky_x(120), horizon * 14 / 64, 8, |dx, dy| {
                     if dx > 4 {
@@ -436,6 +766,14 @@ pub fn backdrop_still(c: &mut Canvas, v: &RoadView, bg_shift: i32, b: Look) {
                     } else {
                         moon_ink(dx, dy, WHITE, ICE)
                     }
+                });
+            } else if b == Look::Vegas {
+                // Searchlights over the Strip. No sign, no name.
+                searchlights(c, v, bg_shift, WHITE, YELLOW);
+            } else {
+                searchlights(c, v, bg_shift, SKY_LO, ICE);
+                disc(c, v, sky_x(210), horizon * 14 / 64, 6, |dx, dy| {
+                    moon_ink(dx, dy, ICE, HILLS)
                 });
             }
         }
@@ -448,6 +786,26 @@ pub fn backdrop_still(c: &mut Canvas, v: &RoadView, bg_shift: i32, b: Look) {
                 } else {
                     YELLOW
                 }
+            });
+        }
+        Look::Paris => {
+            // A low sun behind the roofs.
+            disc(c, v, sky_x(70), horizon - 4, 8, |_, dy| {
+                if dy > 1 {
+                    SKY_LO
+                } else {
+                    YELLOW
+                }
+            });
+        }
+        Look::ShadowShrine => {
+            disc(c, v, sky_x(160), horizon * 16 / 64, 8, |dx, dy| {
+                moon_ink(dx, dy, ICE, WHITE)
+            });
+        }
+        Look::NightBay => {
+            disc(c, v, sky_x(130), horizon * 18 / 64, 9, |dx, dy| {
+                moon_ink(dx, dy, WHITE, ICE)
             });
         }
         Look::Pumpkin => {
@@ -497,10 +855,34 @@ pub fn backdrop_still(c: &mut Canvas, v: &RoadView, bg_shift: i32, b: Look) {
     match b {
         Look::MonsterCity => crooked_tower(c, v, bg_shift),
         // Fog bands drifting over the sea and the headland; mist in the
-        // dead pines.
+        // dead pines, the night bay and the gaslit city.
         Look::GhostCove => mist(c, v, bg_shift / 2, &[(2, 4), (7, 3), (12, 2)]),
         Look::HauntedPines => mist(c, v, bg_shift / 2, &[(1, 5), (3, 4), (6, 2)]),
+        Look::NightBay => mist(c, v, bg_shift / 2, &[(2, 4), (6, 3)]),
+        Look::Gaslight => {
+            disc(c, v, sky_x(180), horizon * 20 / 64, 7, |dx, dy| {
+                moon_ink(dx, dy, ICE, WHITE)
+            });
+            mist(c, v, bg_shift / 2, &[(3, 5), (8, 3), (12, 2)]);
+        }
         _ => {}
+    }
+}
+
+/// A few searchlight beams, dithered, scrolling with the sky. `beam` is
+/// the shaft and `hot` the brighter spine. No lettering.
+fn searchlights(c: &mut Canvas, v: &RoadView, shift: i32, beam: u8, hot: u8) {
+    const FANS: [(i32, i32); 3] = [(28, -3), (120, 2), (210, -1)];
+    let sky = |y: i32| y >= 0 && y < v.horizon.min(v.h) && v.rows[y as usize].is_none();
+    for (bx, lean) in FANS {
+        let x0 = (bx - shift.div_euclid(2)).rem_euclid(SKY_PERIOD);
+        for t in 0..24 {
+            let x = x0 + lean * t / 5;
+            let y = v.horizon - 8 - t;
+            if sky(y) && (0..v.w).contains(&x) && (x + y) & 1 == 0 {
+                c.put(x, y, if t % 6 == 0 { hot } else { beam });
+            }
+        }
     }
 }
 
@@ -669,6 +1051,29 @@ mod tests {
         let tops = (0..2000).filter(|&x| mesa_height(x) == 16).count();
         assert!(tops > 100, "flat mesa tops: {tops}");
         assert!(max(headland_height) > 0 && (0..2000).any(|x| headland_height(x) == 0));
+        // The places read apart from the five a run shows, and from each
+        // other: a neon needle, an open torii, a dome, a lattice.
+        assert!(max(strip_height) >= 26 && (0..200).any(|x| strip_height(x) == 3));
+        assert!(max(vegas_ridge_height) + 8 < max(strip_height));
+        let gate = (0..18)
+            .filter(|&x| kyoto_ink(x, 5, 11, RED).is_none())
+            .count();
+        assert!(gate >= 4, "a torii has an opening: {gate}");
+        assert!((0..44).map(town_height).max().unwrap() > 18);
+        assert!(
+            (0..44).any(|x| town_height(x) == 0),
+            "the houses stand apart"
+        );
+        let iron = (94..127)
+            .filter(|&x| paris_ink(x, 12, 34, YELLOW).is_none())
+            .count();
+        assert!(iron >= 8, "the lattice is not a solid tower: {iron}");
+        assert!(max(paris_height) >= 30);
+        // One landmark, not a row of them.
+        assert_eq!((0..220).filter(|&x| paris_height(x) >= 30).count(), 5);
+        assert!(!has_clouds(Look::Vegas) && !has_clouds(Look::GhostStrip));
+        assert!(has_clouds(Look::Kyoto) && has_clouds(Look::Santorini) && has_clouds(Look::Paris));
+        assert!(!has_clouds(Look::ShadowShrine) && !has_clouds(Look::Gaslight));
     }
 
     #[test]

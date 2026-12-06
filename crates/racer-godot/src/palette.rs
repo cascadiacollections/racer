@@ -202,6 +202,89 @@ pub const MONSTER_CITY: Palette = biome_palette([
     [96, 56, 40, 255],
 ]);
 
+/// LAS VEGAS at night: dark sand, a black sky, a magenta neon wash at the
+/// horizon, desert mountains and signboard brown.
+pub const VEGAS: Palette = biome_palette([
+    [58, 44, 36, 255],
+    [112, 76, 54, 255],
+    [12, 10, 32, 255],
+    [156, 52, 96, 255],
+    [82, 54, 46, 255],
+    [132, 80, 50, 255],
+]);
+
+/// GHOST STRIP (LAS VEGAS's): purple sand, a green neon wash.
+pub const GHOST_STRIP: Palette = biome_palette([
+    [36, 24, 44, 255],
+    [120, 70, 130, 255],
+    [14, 8, 28, 255],
+    [46, 132, 78, 255],
+    [26, 16, 34, 255],
+    [120, 64, 96, 255],
+]);
+
+/// KYOTO by day: moss, a clear sky, pale mist, cedar hills, wood.
+pub const KYOTO: Palette = biome_palette([
+    [32, 92, 52, 255],
+    [72, 138, 74, 255],
+    [64, 118, 176, 255],
+    [190, 206, 176, 255],
+    [36, 72, 46, 255],
+    [112, 72, 44, 255],
+]);
+
+/// SHADOW SHRINE (KYOTO's): night moss and a dull red sky.
+pub const SHADOW_SHRINE: Palette = biome_palette([
+    [26, 40, 34, 255],
+    [40, 110, 70, 255],
+    [18, 14, 40, 255],
+    [96, 54, 78, 255],
+    [18, 28, 24, 255],
+    [74, 48, 40, 255],
+]);
+
+/// SANTORINI: sunbaked cliff, an aegean sky, a pale horizon, dome blue
+/// and warm stone. The houses themselves are the fixed white.
+pub const SANTORINI: Palette = biome_palette([
+    [160, 112, 72, 255],
+    [208, 168, 122, 255],
+    [32, 108, 198, 255],
+    [148, 188, 214, 255],
+    [64, 104, 168, 255],
+    [146, 96, 64, 255],
+]);
+
+/// NIGHT BAY (SANTORINI's): dark cliff and a moonlit sky.
+pub const NIGHT_BAY: Palette = biome_palette([
+    [36, 44, 72, 255],
+    [130, 140, 176, 255],
+    [14, 18, 46, 255],
+    [64, 74, 118, 255],
+    [28, 38, 68, 255],
+    [124, 86, 70, 255],
+]);
+
+/// PARIS at dusk: park green, a purple sky over a warm horizon, slate
+/// roofs and stone.
+pub const PARIS: Palette = biome_palette([
+    [48, 86, 44, 255],
+    [118, 128, 86, 255],
+    [72, 48, 108, 255],
+    [214, 148, 96, 255],
+    [56, 60, 78, 255],
+    [142, 102, 68, 255],
+]);
+
+/// GASLIGHT (PARIS's): black park, a green-grey fog.
+pub const GASLIGHT: Palette = biome_palette([
+    [32, 38, 34, 255],
+    [40, 112, 72, 255],
+    [16, 20, 38, 255],
+    [78, 96, 64, 255],
+    [26, 30, 40, 255],
+    [86, 62, 48, 255],
+]);
+
 /// The colours of a look: a biome (`palette(Biome::Coast)`) or a seasonal
 /// twin (`palette(Look::GhostCove)`).
 pub fn palette(l: impl Into<Look>) -> &'static Palette {
@@ -211,11 +294,19 @@ pub fn palette(l: impl Into<Look>) -> &'static Palette {
         Look::Alpine => &ALPINE,
         Look::Desert => &DESERT,
         Look::Night => &NIGHT,
+        Look::Vegas => &VEGAS,
+        Look::Kyoto => &KYOTO,
+        Look::Santorini => &SANTORINI,
+        Look::Paris => &PARIS,
         Look::Pumpkin => &PUMPKIN,
         Look::GhostCove => &GHOST_COVE,
         Look::HauntedPines => &HAUNTED_PINES,
         Look::BloodMoon => &BLOOD_MOON,
         Look::MonsterCity => &MONSTER_CITY,
+        Look::GhostStrip => &GHOST_STRIP,
+        Look::ShadowShrine => &SHADOW_SHRINE,
+        Look::NightBay => &NIGHT_BAY,
+        Look::Gaslight => &GASLIGHT,
     }
 }
 

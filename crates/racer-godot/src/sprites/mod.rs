@@ -140,6 +140,22 @@ pub struct Art {
     pub withered_cactus: Steps,
     /// MONSTER CITY's street lights.
     pub green_lamp: Steps,
+    /// LAS VEGAS's neon marquee.
+    pub marquee: Steps,
+    /// KYOTO's stone lantern.
+    pub stone_lantern: Steps,
+    /// SANTORINI's windmill.
+    pub windmill: Steps,
+    /// PARIS's column.
+    pub column: Steps,
+    /// GHOST STRIP's broken marquee.
+    pub dead_marquee: Steps,
+    /// SHADOW SHRINE's lantern.
+    pub dark_lantern: Steps,
+    /// NIGHT BAY's windmill.
+    pub night_mill: Steps,
+    /// GASLIGHT's column.
+    pub gas_column: Steps,
     /// Bend-warning boards; pointing right, mirrored for left.
     pub chevron: Steps,
     /// Traffic: every vehicle variant ([`traffic::VARIANTS`]).
@@ -174,6 +190,14 @@ impl Art {
             dead_pine: roadside::dead_pine(),
             withered_cactus: roadside::withered_cactus(),
             green_lamp: roadside::green_lamp(),
+            marquee: roadside::marquee(),
+            stone_lantern: roadside::stone_lantern(),
+            windmill: roadside::windmill(),
+            column: roadside::column(),
+            dead_marquee: roadside::dead_marquee(),
+            dark_lantern: roadside::dark_lantern(),
+            night_mill: roadside::night_mill(),
+            gas_column: roadside::gas_column(),
             chevron: roadside::chevron(),
             traffic: traffic::all(),
             ghost: Steps {
@@ -196,11 +220,19 @@ impl Art {
             Look::Alpine => &self.pine,
             Look::Desert => &self.cactus,
             Look::Night => &self.lamp,
+            Look::Vegas => &self.marquee,
+            Look::Kyoto => &self.stone_lantern,
+            Look::Santorini => &self.windmill,
+            Look::Paris => &self.column,
             Look::Pumpkin => &self.scarecrow,
             Look::GhostCove => &self.dead_tree,
             Look::HauntedPines => &self.dead_pine,
             Look::BloodMoon => &self.withered_cactus,
             Look::MonsterCity => &self.green_lamp,
+            Look::GhostStrip => &self.dead_marquee,
+            Look::ShadowShrine => &self.dark_lantern,
+            Look::NightBay => &self.night_mill,
+            Look::Gaslight => &self.gas_column,
         }
     }
 
@@ -220,7 +252,7 @@ impl Art {
     pub fn post_for(&self, b: impl Into<Look>) -> &Steps {
         match b.into() {
             Look::Alpine => &self.snow_post,
-            Look::Night => &self.city_post,
+            Look::Night | Look::Vegas | Look::Paris => &self.city_post,
             l if l.spooky() => &self.lantern_post,
             _ => &self.post,
         }
@@ -344,6 +376,14 @@ impl Art {
             &self.dead_pine,
             &self.withered_cactus,
             &self.green_lamp,
+            &self.marquee,
+            &self.stone_lantern,
+            &self.windmill,
+            &self.column,
+            &self.dead_marquee,
+            &self.dark_lantern,
+            &self.night_mill,
+            &self.gas_column,
             &self.chevron,
             &self.ghost,
         ];
@@ -427,6 +467,14 @@ mod tests {
             &art.dead_pine,
             &art.withered_cactus,
             &art.green_lamp,
+            &art.marquee,
+            &art.stone_lantern,
+            &art.windmill,
+            &art.column,
+            &art.dead_marquee,
+            &art.dark_lantern,
+            &art.night_mill,
+            &art.gas_column,
             &art.chevron,
             &art.ghost,
         ];

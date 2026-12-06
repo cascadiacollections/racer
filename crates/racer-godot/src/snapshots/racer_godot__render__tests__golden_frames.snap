@@ -18,8 +18,16 @@ biome_coast: 0xa76e08902f37e006
 biome_alpine: 0x11db8622c3309c8a
 biome_desert: 0xfe279ed49e208022
 biome_night: 0x4d482410a972f226
+biome_vegas: 0x046cac9cd1062faa
+biome_kyoto: 0xdeb5d71d2c5fba84
+biome_santorini: 0x03c953100a715b14
+biome_paris: 0x422307f966d5d970
 twin_pumpkin_patch: 0xa560a742a5b54e60
 twin_ghost_cove: 0xf370eed7181d6b5e
 twin_haunted_pines: 0xe155dea353fb623a
 twin_blood_moon_mesa: 0xe9a3380d6a6c5306
 twin_monster_city: 0x8c2ec258c9544234
+twin_ghost_strip: 0x02f7accd70b50fd0
+twin_shadow_shrine: 0x9b5aa10ebfa49b76
+twin_night_bay: 0xd1edf5b6cd079f64
+twin_gaslight: 0xea5763ae5488beb8

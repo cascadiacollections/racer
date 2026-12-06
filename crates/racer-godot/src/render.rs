@@ -212,11 +212,16 @@ impl Decor {
             Biome::Desert => 8,
             Biome::Alpine => 3,
             Biome::Night => 0,
+            // A row of marquees, same idea as the night's lamps.
+            Biome::Vegas => 0,
+            Biome::Kyoto => 5,
+            Biome::Santorini => 8,
+            Biome::Paris => 6,
         };
         for (s, seg) in segs.iter().enumerate() {
             if every == 0 {
-                // Street lights: a regular row, staggered either side, just
-                // past the verge.
+                // A regular row, staggered either side, just past the verge:
+                // street lights at night, marquees on the Strip.
                 let side = match s % 12 {
                     0 => -1.0,
                     6 => 1.0,
@@ -1233,13 +1238,50 @@ pub(crate) mod tests {
                 s.look()
             );
         }
+        // The random frames above do not promise every look; one still
+        // frame of each does, including the ones a generated run never
+        // shows.
+        for biome in Biome::ALL {
+            for season in [Season::None, Season::Halloween] {
+                s.biome = biome;
+                s.season = season;
+                s.bg_shift = 17;
+                s.anim = 11;
+                looks.insert(format!("{:?}", s.look()));
+                let l = Layout::new(360);
+                let v = RoadView::build(
+                    s.track,
+                    s.car.z,
+                    s.car.x,
+                    l.road.w,
+                    l.road.h,
+                    Camera::DEFAULT,
+                );
+                let (mut kept, mut afresh) = (Canvas::new(l.w, l.h), Canvas::new(l.w, l.h));
+                road_rows(
+                    &mut kept,
+                    &v,
+                    s.track,
+                    s.bg_shift,
+                    s.track.checkpoints(),
+                    s.look(),
+                    s.anim,
+                );
+                road_rows_afresh(&mut afresh, &v, &s);
+                assert!(
+                    kept.indices() == afresh.indices(),
+                    "{:?} kept sky differs",
+                    s.look()
+                );
+            }
+        }
         assert!(hidden > 0, "no frame had road above the horizon");
         assert!(still > 100 && moved > 100, "{still} still, {moved} moved");
         assert!(
             cloudy > 100 && cloudy_back > 20,
             "{cloudy} cloudy frames, {cloudy_back} scrolled back"
         );
-        assert_eq!(looks.len(), 10, "every look: {looks:?}");
+        assert_eq!(looks.len(), Look::ALL.len(), "every look: {looks:?}");
     }
 
     /// A drift corner with a gravel run-in, a crest and traffic: one of
@@ -1733,6 +1775,10 @@ pub(crate) mod tests {
             Biome::Alpine => "twin_haunted_pines",
             Biome::Desert => "twin_blood_moon_mesa",
             Biome::Night => "twin_monster_city",
+            Biome::Vegas => "twin_ghost_strip",
+            Biome::Kyoto => "twin_shadow_shrine",
+            Biome::Santorini => "twin_night_bay",
+            Biome::Paris => "twin_gaslight",
         }
     }
 
@@ -1752,6 +1798,10 @@ pub(crate) mod tests {
             Biome::Alpine => "biome_alpine",
             Biome::Desert => "biome_desert",
             Biome::Night => "biome_night",
+            Biome::Vegas => "biome_vegas",
+            Biome::Kyoto => "biome_kyoto",
+            Biome::Santorini => "biome_santorini",
+            Biome::Paris => "biome_paris",
         }
     }
 
