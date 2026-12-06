@@ -37,22 +37,34 @@ fn held_inputs() -> impl Strategy<Value = Vec<(Input, u16)>> {
     prop::collection::vec((input(), 1u16..90), 1..60)
 }
 
-/// A short random track: bends of any sharpness, hills and surfaces.
+/// A short random track: bends of any sharpness, hills, surfaces and
+/// widths (a layout's whole range, 3 to 8 m, so steps of up to 5 m).
 fn track() -> impl Strategy<Value = Track> {
-    prop::collection::vec((-150i16..=150, 5usize..40, -12.0f64..12.0, 0usize..4), 1..8).prop_map(
-        |parts| {
-            let mut b = Builder::new();
-            b.straight(10);
-            for (curve, segs, height, surface) in parts {
-                let start = b.len();
-                b.bend(segs, curve, segs / 4);
-                b.hill(start, segs, height);
-                b.surface(start, segs, Surface::ALL[surface]);
-            }
-            b.checkpoint().straight(10);
-            b.build()
-        },
+    prop::collection::vec(
+        (
+            -150i16..=150,
+            5usize..40,
+            -12.0f64..12.0,
+            0usize..4,
+            300u16..=800,
+        ),
+        1..8,
     )
+    .prop_map(|parts| {
+        let mut b = Builder::new();
+        b.straight(10);
+        for (curve, segs, height, surface, half_width_cm) in parts {
+            let start = b.len();
+            b.bend(segs, curve, segs / 4);
+            b.hill(start, segs, height);
+            b.surface(start, segs, Surface::ALL[surface]);
+            for s in &mut b.segments_mut()[start..] {
+                s.half_width_cm = half_width_cm;
+            }
+        }
+        b.checkpoint().straight(10);
+        b.build()
+    })
 }
 
 proptest! {
@@ -70,13 +82,19 @@ proptest! {
         let mut car = Car::new();
         for (input, n) in inputs {
             for _ in 0..n {
-                car.step(input, &t, &p);
+                let x0 = car.x;
+                // The barrier the tick meets: the segment the car starts on.
                 let limit = t.segment_at(car.z).half_width() + VERGE;
+                car.step(input, &t, &p);
                 prop_assert!(car.z.is_finite() && car.x.is_finite());
                 prop_assert!(car.v.is_finite() && car.vx.is_finite() && car.charge.is_finite());
                 prop_assert!(car.v >= 0.0 && car.v < p.vmax + BOOST_VMAX + 1.0, "v {}", car.v);
-                // The barrier can move between segments; allow one tick of slide.
-                prop_assert!(car.x.abs() <= limit + 1.0, "x {} past {limit}", car.x);
+                // Inside it, or, where the road narrowed under a car already
+                // past it, swept back in (car.rs tests the rate).
+                prop_assert!(
+                    car.x.abs() <= limit || car.x.abs() < x0.abs(),
+                    "x {} past {limit}, from {x0}", car.x
+                );
             }
         }
     }

@@ -236,7 +236,10 @@ brakes 20 m/s². Full lock holds the line exactly while `κ·v² ≤ μ`, i.e. b
 `sqrt(μ/κ)`; above it the car slides outward predictably. That bound is what
 the bots plan with. Off the road the car loses a quarter of its grip, 40% of
 its top speed and 4 m/s²; 5 m past the edge is the barrier, which stops the
-slide and scrubs speed.
+slide and scrubs speed. Where the road narrows under a car already past the
+new barrier, the barrier sweeps it inward at no more than 12 m/s
+(`NARROW_PUSH`), in contact the whole way, rather than moving it there in
+one tick.
 
 ### 3.3 Drift
 

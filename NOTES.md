@@ -241,6 +241,44 @@ append `(epoch, digest)` to `EPOCHS` (never edit an entry that has reached
 - **Epoch 2:** the drift-corner test times the corner it claims to test.
   Epoch digest: `0x47fb6d4a4a467568`. Saved runs, ghosts and the track
   cache from epoch 1 do not replay; the daily record resets with them.
+- **Epoch 3:** a road that narrows under the car sweeps it inward at
+  `NARROW_PUSH` instead of moving it to the new barrier in one tick
+  (below). Epoch digest: `0xfb3b257358e15dea`. Saved runs, ghosts and the
+  track cache from epoch 2 do not replay; the daily record resets with
+  them.
+
+## The narrowing barrier (epoch 3, 2026-12-05)
+
+The barrier stands 5 m past the road's edge, so where the road narrows it
+moves in. A car out past the new barrier was put on it in one tick: up to
+1.5 m sideways at a generated narrows (half width 6 m to 4.5 m), up to
+5 m at the widest step a layout allows (8 m to 3 m). Found in the
+2026-12-05 bug hunt (#83); the owner decided the same day to fix it.
+
+The rule (`Car::step`): on the side where the car was already past the
+barrier at the start of the tick, the barrier this tick stands where the
+car was, moved in by at most `NARROW_PUSH · DT` (12 m/s, 0.1 m a tick),
+and never further in than the road's own barrier. So the car is swept in
+over 15 ticks at a generated narrows and 50 at the widest step. While it
+is swept it is in contact, with exactly the barrier's semantics: outward
+sideways speed zeroed, `BARRIER_DRAG` scrubbed each tick, and a drifting
+car spins (the one barrier contact with a sound, `Sfx::Spin`; there is
+none for the push itself). A car steering inward faster than the push
+leaves the barrier on its own. Nowhere else does the barrier change: a
+car inside it at the start of a tick meets the same barrier as before.
+
+**What moved.** Nothing the bots drive. The golden runs, the pinned track
+digests, the determinism digest (`0x4e212342b9780fe7`, 200 runs, 431,715
+logged inputs, 0 divergences) and every `batch --seeds 200` number are
+unchanged: no human or perfect bot is ever out past a narrowed barrier.
+`survey draws|hits|losses` prints the same tables. A player on the verge
+can be, so logs from epoch 2 may replay differently, and the epoch is
+bumped. The corpus could not see the change, so the epoch digest now also
+folds in four scripted races on hand-built narrows (`golden_runs.rs`,
+`scripted_hashes`): full lock to the barrier, then coasting, or steering
+in, through 12 → 9 m and 16 → 6 m steps. A test holds them to meeting the
+push. The bundled courses re-prove to the same timers; only their stamps
+moved.
 
 ## Drift-corner timing (epoch 2)
 

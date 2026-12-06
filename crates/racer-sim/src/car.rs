@@ -95,6 +95,14 @@ pub const OFFROAD_VMAX: f64 = 0.6;
 pub const OFFROAD_DRAG: f64 = 4.0;
 /// Drag while scraping the barrier, m/s².
 pub const BARRIER_DRAG: f64 = 12.0;
+/// The fastest a narrowing road's barrier pushes the car inward, m/s.
+///
+/// Where the road narrows under a car that is out past the new barrier,
+/// the barrier sweeps it inward at this speed rather than moving it there
+/// in one tick: 0.1 m a tick, so the 1.5 m of a generated narrows takes 15
+/// ticks and the 5 m of the widest hand-made step 50. Contact all the way,
+/// as at any barrier ([`Car::step`]).
+pub const NARROW_PUSH: f64 = 12.0;
 
 /// How a surface changes the car. DESIGN §3.4.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -289,6 +297,7 @@ impl Car {
     /// Advance one tick. Semi-implicit Euler: velocities first, then
     /// positions from the new velocities.
     pub fn step(&mut self, input: Input, track: &Track, p: &CarParams) {
+        let x0 = self.x;
         let i = track.index_at(self.z);
         let shape = track.shape(i);
         let surf = SurfaceParams::of(track.segments()[i].surface);
@@ -339,9 +348,24 @@ impl Car {
         self.x += self.vx * DT;
 
         // --- barrier
+        // Each side's barrier stands at the road's edge plus the verge,
+        // except where the road narrowed under a car already past it: there
+        // it stands where the car was, moved in by at most NARROW_PUSH·DT,
+        // so the car is swept inward over a few ticks, never jumped.
         let limit = hw + VERGE;
-        if crate::dmath::abs(self.x) > limit {
-            self.x = crate::dmath::clamp(self.x, -limit, limit);
+        let step = NARROW_PUSH * DT;
+        let right = if x0 > limit {
+            limit.max(x0 - step)
+        } else {
+            limit
+        };
+        let left = if -x0 > limit {
+            limit.max(-x0 - step)
+        } else {
+            limit
+        };
+        if self.x > right || self.x < -left {
+            self.x = crate::dmath::clamp(self.x, -left, right);
             if self.x * self.vx > 0.0 {
                 self.vx = 0.0;
             }
@@ -410,7 +434,7 @@ impl Car {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::track::{fixtures, Builder};
+    use crate::track::{fixtures, Builder, SEG_LEN};
 
     const P: CarParams = CarParams::BASE;
 
@@ -613,6 +637,85 @@ mod tests {
             spun |= drifter.spinning();
         }
         assert!(spun, "drifting into the barrier spins");
+    }
+
+    /// A straight `wide_cm` of half width that steps to `narrow_cm` at
+    /// segment 100, and the step's segment.
+    fn narrowing(wide_cm: u16, narrow_cm: u16) -> (Track, usize) {
+        let mut b = Builder::new();
+        b.straight(300).checkpoint().straight(1);
+        for (i, s) in b.segments_mut().iter_mut().enumerate() {
+            s.half_width_cm = if i < 100 { wide_cm } else { narrow_cm };
+        }
+        (b.build(), 100)
+    }
+
+    #[test]
+    fn a_narrowing_road_sweeps_the_car_inward_at_a_bounded_rate() {
+        let bound = NARROW_PUSH * DT;
+        // A generated narrows (12 m to 9 m) and the widest hand-made step.
+        for (wide, narrow) in [(600, 450), (800, 300)] {
+            let (t, at) = narrowing(wide, narrow);
+            let outer = wide as f64 / 100.0 + VERGE;
+            let inner = narrow as f64 / 100.0 + VERGE;
+            // Pinned to each barrier, coasting or steering into it.
+            for (side, steer) in [(1.0, 0), (1.0, 3), (-1.0, 0), (-1.0, -3)] {
+                let mut car = at_speed(40.0);
+                car.x = side * outer;
+                car.z = (at - 20) as f64 * SEG_LEN;
+                let free = car;
+                let mut pushed = 0;
+                while car.z < (at + 120) as f64 * SEG_LEN {
+                    let x = car.x;
+                    car.step(Input::new(steer, false, false), &t, &P);
+                    let dx = (car.x - x).abs();
+                    assert!(
+                        dx <= bound + 1e-12,
+                        "{wide}->{narrow} side {side} steer {steer}: moved {dx} m in a tick"
+                    );
+                    if dx > 0.0 {
+                        pushed += 1;
+                    }
+                }
+                assert_eq!(car.x, side * inner, "ends on the new barrier");
+                let need = ((outer - inner) / bound).ceil() as i32;
+                assert!(
+                    (need..=need + 1).contains(&pushed),
+                    "{pushed} ticks, {need} needed"
+                );
+                assert!(!car.spinning());
+                // Contact all the way: the push scrubs speed as the barrier
+                // does. A coasting car beside a barrier that does not move
+                // never touches it.
+                let (same, _) = narrowing(wide, wide);
+                let mut c = free;
+                while c.z < car.z {
+                    c.step(Input::new(steer, false, false), &same, &P);
+                }
+                if steer == 0 {
+                    assert!(car.v < c.v, "scrubbed: {} vs {}", car.v, c.v);
+                } else {
+                    assert!(car.v <= c.v);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_narrowing_under_a_drifter_spins_it_as_the_barrier_does() {
+        let (t, at) = narrowing(600, 450);
+        let mut car = at_speed(45.0);
+        car.x = 11.0;
+        car.z = (at - 2) as f64 * SEG_LEN;
+        car.drift = Drift::Drifting;
+        let mut spun = false;
+        for _ in 0..30 {
+            let x = car.x;
+            car.step(Input::new(3, false, true), &t, &P);
+            assert!((car.x - x).abs() <= NARROW_PUSH * DT + 1e-12);
+            spun |= car.spinning();
+        }
+        assert!(spun);
     }
 
     #[test]
