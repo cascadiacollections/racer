@@ -198,6 +198,40 @@ fn a_layout_that_cannot_be_driven_is_not_proven() {
 }
 
 #[test]
+fn a_drift_corner_past_the_finish_is_a_problem_not_a_failed_proof() {
+    let l = course();
+    let finish = *l.checkpoints.last().unwrap() as usize;
+    let n = l.segments.len();
+    assert!(n > finish + 20, "the course has runoff");
+    let flag = |l: &mut Layout, from: usize, to: usize| {
+        for s in &mut l.segments[from..to] {
+            s.flags |= flags::DRIFT_REQ;
+        }
+    };
+    // In the runoff, and on the finish line itself: never driven.
+    let mut past = l.clone();
+    flag(&mut past, finish + 5, finish + 15);
+    flag(&mut past, finish + 17, n);
+    assert_eq!(
+        past.check(),
+        vec![
+            Problem::DriftPastFinish(finish as u32 + 5),
+            Problem::DriftPastFinish(finish as u32 + 17),
+        ]
+    );
+    assert!(!Problem::DriftPastFinish(0).structural());
+    assert!(matches!(past.prove(), Err(ProveError::Problems(p)) if p.len() == 2));
+    let mut on = l.clone();
+    flag(&mut on, finish, finish + 3);
+    assert_eq!(on.check(), vec![Problem::DriftPastFinish(finish as u32)]);
+    // A corner that starts before the line is driven up to it: the flag
+    // past the line is part of that corner, not a problem.
+    let mut across = l.clone();
+    flag(&mut across, finish - 3, finish + 3);
+    assert_eq!(across.check(), vec![]);
+}
+
+#[test]
 fn problems_name_what_is_wrong() {
     let mut l = hand_made();
     l.segments[3].curve_milli = 400;

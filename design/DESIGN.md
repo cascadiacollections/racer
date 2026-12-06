@@ -634,7 +634,12 @@ their timers unchanged.
 
 No repairs: a layout is what its author made. A drift corner that is not
 demanding enough fails (`DriftCorner`) rather than being tightened; the
-author removes its `DRIFT_REQ` flag or sharpens it.
+author removes its `DRIFT_REQ` flag or sharpens it. A drift-required
+corner that starts at or past the finish line is never driven, so it is a
+problem `check()` names (`DriftPastFinish`, "DRIFT CORNER PAST THE FINISH
+AT … M" in the editor's notes and PROVE) before anything is simulated; a
+flagged corner that starts before the line and runs past it is driven up
+to the line and is not one.
 
 **The stamp** is a 32-bit FNV digest over the layout's digest, the timers,
 `SIM_EPOCH` and `PROOF_RULES`. `Layout::standing` reads it without
