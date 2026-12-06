@@ -312,8 +312,13 @@ ios profile="debug": (ios-project profile)
     rsync -a build/ios/ "$stage/project/"
     xattr -cr "$stage"
     config={{ if profile == "release" { "Release" } else { "Debug" } }}
-    xcodebuild -project "$stage/project/Racer.xcodeproj" -configuration "$config" -sdk iphoneos \
-        -allowProvisioningUpdates DEVELOPMENT_TEAM="$team" CODE_SIGN_STYLE=Automatic \
+    if [[ "$device" =~ ^[0-9A-Fa-f-]{24,}$ ]]; then dest="id=$device"; else dest="name=$device"; fi
+    # Built for the phone itself, so automatic provisioning registers a new
+    # one with the team; the identity is Development's, as in testflight.py,
+    # since the release preset otherwise names Apple Distribution.
+    xcodebuild -project "$stage/project/Racer.xcodeproj" -scheme Racer -configuration "$config" \
+        -destination "$dest" -allowProvisioningUpdates -allowProvisioningDeviceRegistration \
+        DEVELOPMENT_TEAM="$team" CODE_SIGN_STYLE=Automatic CODE_SIGN_IDENTITY="Apple Development" \
         COMPILER_INDEX_STORE_ENABLE=NO SYMROOT="$stage/out" -quiet build
     xcrun devicectl device install app --device "$device" "$(ls -d "$stage/out/$config-iphoneos"/*.app | head -1)"
     xcrun devicectl device process launch --device "$device" {{ package }}

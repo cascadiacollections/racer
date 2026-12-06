@@ -573,10 +573,10 @@ impl Racer {
             if bench.finish_if_due() {
                 self.end_bench("done");
                 // iOS ignores `SceneTree::quit`; the file is written, so the
-                // process can go.
-                if cfg!(target_os = "ios") {
-                    std::process::exit(0);
-                }
+                // process can go (`device::exit_now`).
+                #[cfg(target_os = "ios")]
+                perf::device::exit_now();
+                #[cfg(not(target_os = "ios"))]
                 self.base().get_tree().quit();
             }
         }
