@@ -250,8 +250,10 @@ pub enum Problem {
     /// A name too long, outside [`NAME_CHARSET`], or with a space at
     /// either end or two together.
     Name,
-    /// A proof whose timer count is not the gate count, with a timer past
-    /// [`MAX_RACE_TICKS`], or an epoch of `u32::MAX`.
+    /// A proof whose timer count is not the gate count, with a timer of
+    /// zero (the race would start with no time on the clock: the solver
+    /// never sets one) or past [`MAX_RACE_TICKS`], or an epoch of
+    /// `u32::MAX`.
     ProofShape,
 
     // Gameplay: the road can be driven freely but not proven.
@@ -450,7 +452,7 @@ impl Layout {
         }
         if let Some(p) = &self.proof {
             if p.allot_ticks.len() != cps.len()
-                || p.allot_ticks.iter().any(|&a| a > MAX_RACE_TICKS)
+                || p.allot_ticks.iter().any(|&a| a == 0 || a > MAX_RACE_TICKS)
                 || p.epoch == u32::MAX
             {
                 return Err(Problem::ProofShape);

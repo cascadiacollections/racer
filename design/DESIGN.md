@@ -702,7 +702,8 @@ RETRY COURSE races it again. The TRACKS list, the editor's TEST DRIVE and
 the dev flag start them (§9.11).
 
 **Run files of custom races** (built in Phase 2): a custom race is saved
-like any run, to the same runs directory, as `run-layout-<digest>.txt`, in
+like any run, to the same runs directory, as `run-layout-<digest>.txt`
+(`-1`, `-2`… when a run of that course is already saved there), in
 run file format 2: `racer-run 2`, then the epoch, the ending, the seed
 (the layout's digest), a `layout <code>` line and the log. The code is the
 layout as raced: an `RL` code with the timers it raced under, or `RD` for

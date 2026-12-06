@@ -683,7 +683,7 @@ fn layout() -> impl Strategy<Value = Layout> {
         prop::collection::vec((0..=MAX_TRAFFIC_Z0_DM, any::<u16>(), any::<i16>()), 0..10),
         prop::collection::vec(0usize..NAME_CHARSET.len() - 1, 0..=NAME_MAX),
         prop::option::of((
-            prop::collection::vec(0..=crate::race::MAX_RACE_TICKS, MAX_GATES),
+            prop::collection::vec(1..=crate::race::MAX_RACE_TICKS, MAX_GATES),
             0u32..1000,
             any::<u32>(),
         )),
@@ -749,8 +749,10 @@ proptest! {
         let back = Layout::from_code(&code).unwrap();
         prop_assert_eq!(&back, &l);
         prop_assert_eq!(back.to_code().unwrap(), code);
-        // It always builds a track.
+        // It always builds a track, and a race on it as raced starts.
         prop_assert!(back.track().is_ok());
+        let mut race = Race::new(Arc::new(back.raced_track().unwrap()), CUSTOM_LOADOUT.params());
+        race.step(Input::NEUTRAL);
     }
 
     #[test]
@@ -783,4 +785,28 @@ proptest! {
         code[i] = ALPHABET[c];
         let _ = Layout::from_code(&String::from_utf8(code).unwrap());
     }
+}
+
+#[test]
+fn a_proof_with_a_zero_timer_is_not_a_layout() {
+    // The solver refuses a zero allotment (`solver::raceable`): the race
+    // starts with its first allotment as the timer and decrements it on
+    // tick 1. A code is anyone's text, and its stamp is a digest anyone
+    // can compute, so a zero has to be refused where a proof is read.
+    let mut l = hand_made();
+    let hash = l.hash();
+    let allot = vec![0, 1200];
+    l.proof = Some(Proof {
+        stamp: stamp(hash, &allot, crate::SIM_EPOCH),
+        allot_ticks: allot,
+        epoch: crate::SIM_EPOCH,
+    });
+    assert_eq!(l.structure(), Err(Problem::ProofShape));
+    assert_eq!(l.to_code(), Err(CodeError::Unencodable));
+    assert!(l.timed_track().is_none());
+    assert_eq!(l.raced_track(), Err(Problem::ProofShape));
+    // The same proof, written as an encoder that skipped the check would.
+    let body = super::code::encode_body(&l, None);
+    let code = crate::codec::frame(SHARE_PREFIX, [vec![LAYOUT_FORMAT_PLAIN], body].concat());
+    assert_eq!(Layout::from_code(&code), Err(CodeError::Malformed));
 }
