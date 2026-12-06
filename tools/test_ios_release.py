@@ -56,6 +56,17 @@ def png_header(path: Path) -> tuple[int, int, int, bool]:
 
 
 class TemplateTests(unittest.TestCase):
+    def test_the_ios_preset_starts_compatibility_on_the_iphone_se(self):
+        # ios/0002 reads godot_cmdline_models from Info.plist; the preset's
+        # additional_plist_content must parse as plist keys of the root dict.
+        presets = (ROOT / "export_presets.cfg").read_text(encoding="utf-8")
+        found = re.search(r'^application/additional_plist_content="(.*?)"$', presets, re.M | re.S)
+        self.assertIsNotNone(found)
+        doc = f'<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict>{found.group(1)}</dict></plist>'
+        models = plistlib.loads(doc.encode("utf-8"))["godot_cmdline_models"]
+        compat = ["--rendering-method", "gl_compatibility"]
+        self.assertEqual(models, {"iPhone12,8": compat, "iPhone14,6": compat})
+
     def setUp(self) -> None:
         self._env = os.environ.copy()
         os.environ.pop("STRIPPED_ENGINE", None)

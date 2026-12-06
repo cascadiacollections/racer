@@ -8,8 +8,8 @@
   },
   "ios": {
     "archive": "ios.zip",
-    "key": "150997d508c54eb5",
-    "release": "godot-templates-ios-4.7.2-150997d508c54eb5",
-    "sha256": "4d01333da72ccba1a82c2ef4e1ee769d39ee76fbd3d255a53a6d5010c441996b"
+    "key": "bbdc0bf7ff2050ba",
+    "release": "godot-templates-ios-4.7.2-bbdc0bf7ff2050ba",
+    "sha256": null
   }
 }

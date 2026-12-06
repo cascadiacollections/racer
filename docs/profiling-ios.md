@@ -23,17 +23,19 @@ Both builds export through `ios-project`. The iOS preset is arm64-only, iPhone a
 
 ## Renderer
 
-iOS runs the **Mobile** renderer (Metal), set by `rendering/renderer/rendering_method.ios` in `project.godot`. Android and desktop keep **Compatibility**. If Metal fails to start, `rendering_device/fallback_to_opengl3` drops to Compatibility automatically.
+iOS runs the **Mobile** renderer (Metal), set by `rendering/renderer/rendering_method.ios` in `project.godot`, except on the iPhone SE. Android and desktop keep **Compatibility**. If Metal fails to start, `rendering_device/fallback_to_opengl3` drops to Compatibility automatically.
 
-To try Compatibility without rebuilding:
+The iPhone SE (2nd generation, `iPhone12,8`; 3rd, `iPhone14,6`) starts on **Compatibility**. The iOS preset's `application/additional_plist_content` lists those models under `godot_cmdline_models` with `--rendering-method gl_compatibility`, and the stripped template's `ios/0002` patch reads it before the engine starts (`docs/godot-templates.md`). The SE has 3 or 4 GB of memory, Compatibility needs about half Mobile's video memory, and its 60 fps cap matches the SE's 60 Hz screen. Other models, Pro included, stay on Mobile at up to 120 fps. To add a model, add its `hw.machine` identifier to that list. The Android direct-to-screen path (`Racer::direct_to_screen`) stays Android-only.
+
+Only the stripped template reads the list. A debug build and a release that falls back to the official template run Mobile on every model.
+
+To try Compatibility on any model without rebuilding (arguments given at launch win over the model list):
 
 ```sh
 just ios-launch --rendering-method gl_compatibility
 ```
 
-To ship it, set the `.ios` line to `"gl_compatibility"`. Run the benchmark on both renderers before choosing; the SE has only 3 GB. The Android direct-to-screen path (`Racer::direct_to_screen`) stays Android-only.
-
-Compatibility runs on iOS when the project selects it, that is when the `.ios` line says `"gl_compatibility"`. On an iPhone 18 Pro (December 2026) Salt Line held a steady 60 fps on it (GL is capped at 60 Hz even on a 120 Hz screen) with about half Mobile's video memory. Selected any other way it crashes: Godot 4.7.2's `GDTOpenGLLayer` creates its GL context only when the `rendering/renderer/rendering_method` setting reads `gl_compatibility`. Chosen by `--rendering-method gl_compatibility` or by `rendering_device/fallback_to_opengl3`, the setting still reads `mobile`, so there is no context, framebuffer creation fails (`failed to make complete framebuffer object 0`), and the app dies on SIGSEGV. Until the engine is patched, the `ios-launch`/`ios-bench` renderer switch and the Metal fallback do not work on iOS; to compare, change the `.ios` line and rebuild.
+On an iPhone 18 Pro (December 2026) Salt Line held a steady 60 fps on Compatibility (GL is capped at 60 Hz even on a 120 Hz screen) with about half Mobile's video memory. The official Godot 4.7.2 template runs it only when the `rendering/renderer/rendering_method` setting reads `gl_compatibility`: chosen by `--rendering-method` or by `rendering_device/fallback_to_opengl3`, its `GDTOpenGLLayer` has no GL context, framebuffer creation fails (`failed to make complete framebuffer object 0`) and the app dies on SIGSEGV. The stripped template's `ios/0001` patch creates the context whenever the GL driver runs, so the switch, the model list and the fallback all need that template.
 
 ## Perf overlay (debug builds)
 
