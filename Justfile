@@ -290,6 +290,9 @@ ios-project profile="debug": build (ios-lib profile)
         echo "error: the export has no libracer_godot.framework; is target/aarch64-apple-ios built?" >&2
         exit 1
     fi
+    # Godot 4.7.2 writes MinimumOSVersion 15.0 into the framework plist. The
+    # library is built for ios_min (16.0). App Store Connect rejects the mismatch.
+    python3 -c 'import pathlib, sys; sys.path.insert(0, "tools"); import testflight; testflight.align_rust_framework(pathlib.Path("build/ios"))'
 
 # Sign, install and launch on the iPhone. `just ios release` for the optimised build.
 ios profile="debug": (ios-project profile)

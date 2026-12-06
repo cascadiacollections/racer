@@ -58,6 +58,117 @@ def prepare_ios_template(dry_run: bool) -> None:
         args.append("--dry-run")
     run(*args)
 
+
+# Mach-O 64-bit, little endian. LC_BUILD_VERSION is the iOS min OS rustc records
+# from IPHONEOS_DEPLOYMENT_TARGET.
+_MH_MAGIC_64 = 0xFEEDFACF
+_LC_BUILD_VERSION = 0x32
+_LC_VERSION_MIN_IPHONEOS = 0x25
+
+
+def parse_os_version(text: str) -> tuple[int, int, int]:
+    parts = text.split(".")
+    if not 1 <= len(parts) <= 3:
+        raise ValueError(f"not an OS version: {text!r}")
+    numbers = tuple(int(part) for part in parts)
+    if any(part < 0 for part in numbers):
+        raise ValueError(f"not an OS version: {text!r}")
+    major, minor, patch = (numbers + (0, 0))[:3]
+    return major, minor, patch
+
+
+def format_os_version(version: tuple[int, int, int]) -> str:
+    major, minor, patch = version
+    if patch:
+        return f"{major}.{minor}.{patch}"
+    return f"{major}.{minor}"
+
+
+def _decode_os_version(packed: int) -> tuple[int, int, int]:
+    return (packed >> 16) & 0xFFFF, (packed >> 8) & 0xFF, packed & 0xFF
+
+
+def macho_min_os(path: Path) -> tuple[int, int, int] | None:
+    """Minimum iOS version of a thin little-endian 64-bit Mach-O, if present.
+
+    rustc records IPHONEOS_DEPLOYMENT_TARGET in LC_BUILD_VERSION. Older
+    toolchains used LC_VERSION_MIN_IPHONEOS. The higher of the two is what
+    App Store Connect compares to the framework plist.
+    """
+    data = path.read_bytes()
+    if len(data) < 32 or int.from_bytes(data[0:4], "little") != _MH_MAGIC_64:
+        return None
+    ncmds = int.from_bytes(data[16:20], "little")
+    sizeofcmds = int.from_bytes(data[20:24], "little")
+    offset = 32
+    end = min(len(data), 32 + sizeofcmds)
+    found: tuple[int, int, int] | None = None
+    for _ in range(ncmds):
+        if offset + 8 > end:
+            return found
+        cmd = int.from_bytes(data[offset : offset + 4], "little")
+        cmdsize = int.from_bytes(data[offset + 4 : offset + 8], "little")
+        if cmdsize < 8 or offset + cmdsize > len(data):
+            return found
+        version: tuple[int, int, int] | None = None
+        if cmd == _LC_BUILD_VERSION and cmdsize >= 24:
+            version = _decode_os_version(int.from_bytes(data[offset + 12 : offset + 16], "little"))
+        elif cmd == _LC_VERSION_MIN_IPHONEOS and cmdsize >= 16:
+            version = _decode_os_version(int.from_bytes(data[offset + 8 : offset + 12], "little"))
+        if version is not None and (found is None or version > found):
+            found = version
+        offset += cmdsize
+    return found
+
+
+def framework_binary(framework: Path) -> Path | None:
+    for name in (LIB, f"{LIB}.dylib"):
+        path = framework / name
+        if path.is_file():
+            return path
+    return None
+
+
+def align_rust_framework(project: Path, minimum: str = IOS_MIN) -> str:
+    """Set the gdext framework's MinimumOSVersion to the OS the binary needs.
+
+    Godot 4.7.2 stamps its platform floor (15.0) into the framework plist
+    (`get_minimum_deployment_target`). The Rust library is built for the
+    app's deployment target. App Store Connect rejects a plist minimum
+    lower than the Mach-O min OS. Returns the version written.
+    """
+    floor = parse_os_version(minimum)
+    frameworks = sorted(project.rglob(f"{LIB}.framework"))
+    if not frameworks:
+        raise RuntimeError(f"no {LIB}.framework under {project}")
+    written = format_os_version(floor)
+    for framework in frameworks:
+        required = floor
+        binary = framework_binary(framework)
+        if binary is not None:
+            minos = macho_min_os(binary)
+            if minos is not None and minos > required:
+                required = minos
+        version = format_os_version(required)
+        written = version
+        plist_path = framework / "Info.plist"
+        if not plist_path.is_file():
+            raise RuntimeError(f"missing {plist_path}")
+        with plist_path.open("rb") as handle:
+            metadata = plistlib.load(handle)
+        previous = metadata.get("MinimumOSVersion")
+        metadata["MinimumOSVersion"] = version
+        with plist_path.open("wb") as handle:
+            plistlib.dump(metadata, handle, fmt=plistlib.FMT_XML)
+        print(f"{plist_path}: MinimumOSVersion {previous} -> {version}", flush=True)
+    if parse_os_version(written) > floor:
+        print(
+            f"warning: {LIB} was built for iOS {written}, above the app "
+            f"deployment target {format_os_version(floor)}",
+            file=sys.stderr,
+        )
+    return written
+
 def default_build_number():
     now = datetime.datetime.now(datetime.timezone.utc)
     days = (now.date() - datetime.date(2020, 1, 1)).days
@@ -110,6 +221,8 @@ def main():
     run("bash", "tools/godot_headless.sh", "--export-release", "iOS", project / f"{APP}.ipa")
     if not list(project.rglob(f"{LIB}.framework")):
         raise RuntimeError("Export is missing the iOS GDExtension framework")
+    # Godot writes MinimumOSVersion 15.0 into the framework. The binary is 16.0.
+    align_rust_framework(project)
     info = project / APP / f"{APP}-Info.plist"
     with info.open("rb") as f:
         metadata = plistlib.load(f)
