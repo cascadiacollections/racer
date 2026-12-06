@@ -253,10 +253,11 @@ testflight *args:
 ios_min := "16.0"
 
 # Stripped iOS release template (macOS, Xcode). Writes
-# build/godot-templates/ios.zip and ios-stripped.zip. Release exports use that
-# zip when it is present; otherwise `prepare-ios` copies the official Godot
-# 4.7.2 template into the same path and says so. Debug exports stay on the
-# official template. Not the Android key: docs/perf/templates.md.
+# build/godot-templates/ios.zip. Release exports prefer the published
+# godot-templates-ios release (tools/godot_template.py ios-key), then this
+# local zip. `just ios release` and `just testflight` pass --require and do
+# not copy the official engine in. Debug exports stay on the official
+# template. Not the Android key: docs/perf/templates.md.
 ios-template *args:
     python3 tools/godot_template.py build-ios {{ args }}
 
@@ -264,17 +265,16 @@ ios-template *args:
 ios-lib profile="debug":
     rustup target add aarch64-apple-ios
     IPHONEOS_DEPLOYMENT_TARGET={{ ios_min }} {{ cargo }} build -p racer-godot \
-        --target aarch64-apple-ios {{ if profile == "release" { "--release" } else { "" } }}
+        --target aarch64-apple-ios {{ if profile == "release" { "--release --config profile.release.debug=true" } else { "" } }}
 
 # Export the Xcode project to build/ios (open build/ios/Racer.xcodeproj to run from Xcode).
 ios-project profile="debug": build (ios-lib profile)
     #!/usr/bin/env bash
     set -euo pipefail
     if [ "{{ profile }}" = "release" ]; then
-        # Pinned stripped zip, a local ios-template build, or the official
-        # template with a warning. The preset's custom_template/release is
-        # this path, so the file has to exist before Godot exports.
-        python3 tools/godot_template.py prepare-ios
+        # Pinned or published stripped zip, or a local ios-template build.
+        # --require: do not copy in the official engine.
+        python3 tools/godot_template.py prepare-ios --require
     fi
     rm -rf build/ios && mkdir -p build/ios
     bash tools/godot_headless.sh --frame-delay 800 --import
@@ -293,6 +293,10 @@ ios-project profile="debug": build (ios-lib profile)
     # Godot 4.7.2 writes MinimumOSVersion 15.0 into the framework plist. The
     # library is built for ios_min (16.0). App Store Connect rejects the mismatch.
     python3 -c 'import pathlib, sys; sys.path.insert(0, "tools"); import testflight; testflight.align_rust_framework(pathlib.Path("build/ios"))'
+    if [ "{{ profile }}" = "release" ]; then
+        # dSYM from the unstripped binary, then strip the framework that ships.
+        python3 -c 'import pathlib, sys; sys.path.insert(0, "tools"); import testflight; testflight.symbolicate_export(pathlib.Path("build/ios"), pathlib.Path("build/ios-dsyms"))'
+    fi
 
 # Sign, install and launch on the iPhone. `just ios release` for the optimised build.
 ios profile="debug": (ios-project profile)

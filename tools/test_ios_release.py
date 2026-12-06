@@ -97,7 +97,34 @@ class TemplateTests(unittest.TestCase):
     def test_android_lock_key_is_unchanged(self) -> None:
         lock = json.loads((ROOT / "tools" / "godot_templates.lock.json").read_text(encoding="utf-8"))
         self.assertEqual(gt.key(), lock["key"])
+        self.assertEqual(gt.ios_key(), lock["ios"]["key"])
+        self.assertEqual(lock["ios"]["release"], gt.ios_release_tag(lock["ios"]["key"]))
         self.assertIsNone(lock["ios"]["sha256"])
+        # The iOS recipe is not part of the Android key.
+        self.assertNotEqual(gt.ios_key(), gt.key())
+
+    def test_ios_profile_keeps_metal_and_gdscript(self) -> None:
+        dest = Path(self.tmp.name) / "profile.json"
+        written = gt.ios_profile(dest)
+        opts = json.loads(written.read_text(encoding="utf-8"))["disabled_build_options"]
+        self.assertNotIn("metal", opts)
+        self.assertTrue(opts["disable_3d"])
+        self.assertIs(opts["module_webp_enabled"], False)
+        self.assertNotIn("module_gdscript_enabled", opts)
+        committed = json.loads((ROOT / "tools" / "godot_build_profile.json").read_text(encoding="utf-8"))
+        self.assertIs(committed["disabled_build_options"]["metal"], False)
+        self.assertEqual(committed["disabled_classes"], [])
+
+    def test_an_attested_download_is_used_when_nothing_is_pinned(self) -> None:
+        def fetch(lock: dict, dest: Path) -> bool:
+            self.fetched.append(dest)
+            tiny_zip(dest, b"published-stripped")
+            return True
+
+        kind = self.prepare({"ios": {"sha256": None}}, fetch=fetch)
+        self.assertEqual(kind, "published")
+        self.assertIn(b"published-stripped", (self.out / "ios.zip").read_bytes())
+        self.assertEqual((self.out / "ios.zip.kind").read_text(encoding="utf-8").strip(), "published")
 
     def test_unpinned_export_uses_the_official_template_and_says_so(self) -> None:
         with mock.patch("sys.stderr") as err:
@@ -108,7 +135,8 @@ class TemplateTests(unittest.TestCase):
         self.assertIn("not racer's stripped", text)
         self.assertEqual((self.out / "ios.zip").read_bytes(), self.stock.read_bytes())
         self.assertEqual((self.out / "ios.zip.kind").read_text(encoding="utf-8").strip(), "official")
-        self.assertEqual(self.fetched, [])
+        # Unpinned, so the published release is tried before the official copy.
+        self.assertEqual(len(self.fetched), 1)
 
     def test_dry_run_prints_the_fallback_and_writes_nothing(self) -> None:
         with contextlib.redirect_stderr(io.StringIO()):
@@ -201,8 +229,8 @@ class TemplateTests(unittest.TestCase):
             capture_output=True,
             text=True,
         )
-        self.assertEqual(proc.returncode, 0, proc.stderr)
-        self.assertIn("official", proc.stderr.lower())
+        self.assertEqual(proc.returncode, 0, proc.stderr + proc.stdout)
+        self.assertIn("official", (proc.stderr + proc.stdout).lower())
         self.assertFalse(out.exists())
 
 
@@ -266,8 +294,10 @@ class IconAndNotesTests(unittest.TestCase):
         )
         just = (ROOT / "Justfile").read_text(encoding="utf-8")
         self.assertIn('ios_min := "16.0"', just)
-        self.assertIn("godot_template.py prepare-ios", just)
+        self.assertIn("godot_template.py prepare-ios --require", just)
+        self.assertIn("profile.release.debug=true", just)
         self.assertIn("testflight.align_rust_framework", just)
+        self.assertIn("testflight.symbolicate_export", just)
         self.assertNotIn("run 'just ios-template' first", just)
 
     def test_what_to_test_is_the_text_the_upload_reads(self) -> None:
@@ -288,11 +318,14 @@ class IconAndNotesTests(unittest.TestCase):
                     tf.read_what_to_test()
 
 
-def macho_with_minos(major: int, minor: int = 0, patch: int = 0) -> bytes:
+def macho_with_minos(major: int, minor: int = 0, patch: int = 0, uuid: bytes | None = None) -> bytes:
     minos = (major << 16) | (minor << 8) | patch
-    header = struct.pack("<IIIIIIII", 0xFEEDFACF, 0x0100000C, 0, 6, 1, 24, 0, 0)
-    command = struct.pack("<IIIIII", 0x32, 24, 2, minos, minos, 0)
-    return header + command
+    commands = [struct.pack("<IIIIII", 0x32, 24, 2, minos, minos, 0)]
+    if uuid is not None:
+        commands.append(struct.pack("<II", 0x1B, 24) + uuid)
+    payload = b"".join(commands)
+    header = struct.pack("<IIIIIIII", 0xFEEDFACF, 0x0100000C, 0, 6, len(commands), len(payload), 0, 0)
+    return header + payload
 
 
 class FrameworkMinimumTests(unittest.TestCase):
@@ -346,6 +379,54 @@ class FrameworkMinimumTests(unittest.TestCase):
     def test_a_missing_framework_is_an_error(self) -> None:
         with self.assertRaises(RuntimeError):
             tf.align_rust_framework(Path(self.tmp.name) / "empty")
+
+    def test_dsym_uuid_matches_the_stripped_binary(self) -> None:
+        uuid = bytes(range(16))
+        binary = self.framework / "libracer_godot"
+        binary.write_bytes(macho_with_minos(16, uuid=uuid))
+        seen: list[str] = []
+
+        def dsymutil(src: Path, dsym: Path) -> None:
+            seen.append("dsymutil")
+            dwarf = dsym / "Contents" / "Resources" / "DWARF" / src.name
+            dwarf.parent.mkdir(parents=True)
+            dwarf.write_bytes(src.read_bytes())
+
+        def strip(src: Path) -> None:
+            seen.append("strip")
+            data = bytearray(src.read_bytes())
+            data[24] ^= 0xFF
+            src.write_bytes(data)
+
+        dsyms = tf.symbolicate_export(
+            self.project, self.project / "dSYMs", dsymutil=dsymutil, strip=strip
+        )
+        self.assertEqual(seen, ["dsymutil", "strip"])
+        self.assertEqual(len(dsyms), 1)
+        self.assertEqual(tf.macho_uuid(binary), uuid.hex())
+        dwarf = dsyms[0] / "Contents" / "Resources" / "DWARF" / "libracer_godot"
+        self.assertEqual(tf.macho_uuid(dwarf), uuid.hex())
+
+    def test_a_dsym_with_a_different_uuid_is_refused(self) -> None:
+        uuid = bytes(range(16))
+        binary = self.framework / "libracer_godot"
+        binary.write_bytes(macho_with_minos(16, uuid=uuid))
+
+        def dsymutil(src: Path, dsym: Path) -> None:
+            dwarf = dsym / "Contents" / "Resources" / "DWARF" / src.name
+            dwarf.parent.mkdir(parents=True)
+            other = bytes((b + 1) % 256 for b in uuid)
+            dwarf.write_bytes(macho_with_minos(16, uuid=other))
+
+        with self.assertRaises(RuntimeError) as raised:
+            tf.symbolicate_export(self.project, self.project / "dSYMs", dsymutil=dsymutil, strip=lambda _src: None)
+        self.assertIn("UUID", str(raised.exception))
+
+    def test_release_cargo_keeps_debug_info_for_the_dsym(self) -> None:
+        source = (ROOT / "tools" / "testflight.py").read_text(encoding="utf-8")
+        self.assertIn('"profile.release.debug=true"', source)
+        self.assertIn("uploadSymbols=True", source)
+        self.assertIn("install_dsyms", source)
 
 
 if __name__ == "__main__":

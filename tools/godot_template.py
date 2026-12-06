@@ -443,16 +443,46 @@ def check() -> None:
     else:
         print(f"lock pins {lock['release']} for the current key {lock['key']}")
     ios = lock.get("ios") or {}
-    ios_sha = ios.get("sha256")
-    if not ios_sha:
-        # Not a warning: an unpinned iOS zip is the steady state until a
-        # macOS build is published and locked. A warning here would annotate
-        # every CI run. The Android pin above is the build-id check.
-        print("ios.zip is not pinned (no sha256); iOS release exports use a "
-              "local `just ios-template` zip when one is present, otherwise "
-              "the official Godot template (prepare-ios)")
+    current = ios_key()
+    if ios.get("key") and ios.get("key") != current:
+        warn(
+            f"ios lock key is {ios.get('key')}, the iOS build inputs are {current}. "
+            "The old ios.sha256 is not used. Publish the new key "
+            f"({ios_release_tag(current)}) and pin it with `lock --ios`."
+        )
+    elif not ios.get("sha256"):
+        # Not a GitHub warning: until the macOS job has published, every CI
+        # run would wear the annotation. testflight passes --require and
+        # refuses the official template on its own.
+        print(
+            f"ios.zip is not pinned (no sha256) for {ios_release_tag(current)}. "
+            "just testflight downloads that release when it exists, or uses a "
+            "local `just ios-template` zip, and does not fall back to the official template."
+        )
     else:
-        print(f"lock pins ios.zip sha256 {ios_sha}")
+        print(f"lock pins ios.zip sha256 {ios['sha256']} ({ios.get('release')})")
+
+
+def lock_ios() -> None:
+    """Pin the attested iOS zip for the current ios key. Leaves the Android pin."""
+    k = ios_key()
+    tag = ios_release_tag(k)
+    with tempfile.TemporaryDirectory() as tmp:
+        cmd = ["gh", "release", "download", tag, "--repo", REPO, "--dir", tmp, "--pattern", IOS_ZIP]
+        print("+ " + " ".join(cmd), flush=True)
+        if subprocess.run(cmd, check=False).returncode != 0:
+            fail(f"no release {tag}; the godot-templates workflow publishes it from main")
+        got = Path(tmp) / IOS_ZIP
+        if not _attest_main_build(got):
+            fail(f"{IOS_ZIP} in {tag} has no attestation from {SIGNER_WORKFLOW} on {SIGNER_REF}")
+        digest = sha256(got)
+    lock = read_lock()
+    out = {name: lock[name] for name in ("godot", "commit", "key", "release", "files") if name in lock}
+    if lock.get("source"):
+        out["source"] = lock["source"]
+    out["ios"] = {"archive": IOS_ZIP, "key": k, "release": tag, "sha256": digest}
+    LOCK.write_text(json.dumps(out, indent=2) + "\n", encoding="utf-8")
+    print(f"wrote {LOCK.relative_to(ROOT)} ios.sha256 {digest} ({tag})")
 
 
 def lock_from_release() -> None:
@@ -640,8 +670,63 @@ def build_ios(src: Path, out: Path, jobs: int, optimize: str, official_zip: Opti
     (out / IOS_KIND).write_text("local\n", encoding="utf-8")
     print(f"{dest}  {dest.stat().st_size} bytes  sha256 {sha256(dest)}")
     print(f"static library {library.name}  {library.stat().st_size} bytes")
-    print("local stripped template, not pinned. prepare-ios uses it until "
-          "ios.sha256 is set. With no local zip, release exports use the official template.")
+    print(f"ios key {ios_key()}  release {ios_release_tag(ios_key())}")
+    print("prepare-ios uses this local zip. `just testflight` does not fall back "
+          "to the official template; it downloads the published release when this "
+          "tree has no local build.")
+
+
+def ios_release_tag(ios_k: str) -> str:
+    """Separate from the Android release: build-ios is not part of that key."""
+    return f"godot-templates-ios-{GODOT_VERSION}-{ios_k}"
+
+
+def ios_key() -> str:
+    """Hash of what the stripped iOS zip contains. Not part of the Android key.
+
+    The committed profile sets metal=false. The iOS build removes that one
+    key (the Mobile renderer is Metal) and repacks the official ios.zip, so
+    the official template hash is part of this key too.
+    """
+    h = hashlib.sha256()
+    h.update(f"{GODOT_TAG}\n{GODOT_COMMIT}\nscons {SCONS_VERSION}\n".encode())
+    for fn in (ios_profile, release_flags, scons_release, one_product, repack_ios,
+               build_ios, official_ios_zip, fetch_source, check_profile, patch_source):
+        h.update(inspect.getsource(fn).encode())
+    h.update(" ".join([*release_flags("ios", "arm64", "size_extra"), "simulator=no"]).encode())
+    for patch in patches():
+        h.update(patch.name.encode())
+        h.update(patch.read_bytes())
+    profile = json.loads(PROFILE.read_text(encoding="utf-8"))
+    profile.setdefault("disabled_build_options", {}).pop("metal", None)
+    h.update(json.dumps(profile, sort_keys=True, separators=(",", ":")).encode())
+    h.update(TEMPLATES_SHA512.encode())
+    return h.hexdigest()[:16]
+
+
+def ios_pin(lock: dict) -> tuple[Optional[str], str]:
+    """(sha256 if this ios key is pinned, else None; release tag to fetch).
+
+    A sha256 whose ``ios.key`` names a different build is ignored. A sha256
+    with no key (the older lock shape) still counts.
+    """
+    ios = lock.get("ios") or {}
+    current = ios_key()
+    tag = ios_release_tag(current)
+    sha = ios.get("sha256")
+    if sha is None or sha == "":
+        sha = None
+    elif not isinstance(sha, str) or re.fullmatch(r"[0-9a-f]{64}", sha) is None:
+        fail(
+            "tools/godot_templates.lock.json ios.sha256 must be a sha256 hex "
+            f"string or null, not {sha!r}"
+        )
+    pinned_key = ios.get("key")
+    if sha and pinned_key and pinned_key != current:
+        sha = None
+    if sha and ios.get("release") and (not pinned_key or pinned_key == current):
+        tag = str(ios["release"])
+    return sha, tag
 
 
 def build_linux(src: Path, out: Path, jobs: int, optimize: str) -> None:
@@ -717,22 +802,37 @@ def stock_ios_zip(dry_run: bool) -> tuple[Optional[Path], bool]:
     return cached, False
 
 
-def fetch_pinned_ios(lock: dict, dest: Path) -> bool:
-    """Download the lock's ios.zip into dest. False when the release has none."""
-    release = lock.get("release")
-    want = ios_pinned_sha(lock)
-    if not release or not want:
+def _attest_main_build(path: Path) -> bool:
+    """True when gh can show this file was built by godot-templates.yml on main."""
+    if shutil.which("gh") is None:
+        print("gh is not installed; not trusting an unpinned ios.zip", file=sys.stderr)
         return False
+    cmd = [
+        "gh", "attestation", "verify", str(path), "--repo", REPO,
+        "--signer-workflow", SIGNER_WORKFLOW, "--source-ref", SIGNER_REF,
+    ]
+    print("+ " + " ".join(cmd), flush=True)
+    return subprocess.run(cmd, check=False).returncode == 0
+
+
+def fetch_pinned_ios(lock: dict, dest: Path) -> bool:
+    """Download the stripped ios.zip for the current iOS key.
+
+    A pinned sha256 must match. An unpinned download is kept only when its
+    attestation names this workflow on main, so a release that exists is
+    usable before `lock --ios` writes the hash down.
+    """
+    want, release = ios_pin(lock)
     if lock.get("source") == "local":
-        print("ios lock was written from a local build; not downloading", file=sys.stderr)
+        print("the lock was written from a local Android build; not downloading ios.zip", file=sys.stderr)
         return False
     if shutil.which("gh") is None:
-        print("gh is not installed; not downloading pinned ios.zip", file=sys.stderr)
+        print("gh is not installed; not downloading ios.zip", file=sys.stderr)
         return False
     dest.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory() as tmp:
         cmd = [
-            "gh", "release", "download", str(release), "--repo", REPO,
+            "gh", "release", "download", release, "--repo", REPO,
             "--dir", tmp, "--pattern", IOS_ZIP,
         ]
         print("+ " + " ".join(cmd), flush=True)
@@ -742,12 +842,16 @@ def fetch_pinned_ios(lock: dict, dest: Path) -> bool:
         if not got.is_file():
             return False
         digest = sha256(got)
-        if digest != want:
+        if want and digest != want:
             print(f"downloaded ios.zip sha256 {digest}, the lock says {want}", file=sys.stderr)
+            return False
+        if not want and not _attest_main_build(got):
+            print(f"{release} ios.zip has no main-branch attestation; not using it", file=sys.stderr)
             return False
         if dest.exists():
             dest.unlink()
         shutil.move(str(got), dest)
+    print(f"{show(dest)}  sha256 {digest}  ({'pinned' if want else 'attested, not pinned'})")
     return True
 
 
@@ -779,7 +883,7 @@ def prepare_ios(
         fetch = fetch_pinned_ios
     if stock is None:
         stock = stock_ios_zip
-    want = ios_pinned_sha(lock)
+    want, ios_tag = ios_pin(lock)
     off = os.environ.get("STRIPPED_ENGINE") == "off"
     dest = out / IOS_ZIP
     stripped = out / IOS_STRIPPED
@@ -800,18 +904,25 @@ def prepare_ios(
                 chosen = candidate
                 chosen_kind = "pinned"
                 break
-        if chosen is None and not dry_run and fetch(lock, stripped) and _matches_pin(stripped, want):
-            chosen = stripped
-            chosen_kind = "pinned"
     if chosen is None and unpinned_local(stripped):
         chosen = stripped
         chosen_kind = "local"
     elif chosen is None and unpinned_local(dest):
         chosen = dest
         chosen_kind = "local"
+    if chosen is None and not off and not dry_run and fetch(lock, stripped) and stripped.is_file():
+        digest = sha256(stripped)
+        if want is None or digest == want:
+            chosen = stripped
+            chosen_kind = "pinned" if want else "published"
 
     if chosen is not None:
-        label = "pinned stripped" if chosen_kind == "pinned" else "local stripped (not pinned)"
+        labels = {
+            "pinned": "pinned stripped",
+            "published": "published stripped (attested, not pinned)",
+            "local": "local stripped (not pinned)",
+        }
+        label = labels.get(chosen_kind, chosen_kind)
         print(
             f"{show(dest)}: {label} iOS template, sha256 {sha256(chosen)}"
             + (" (dry run)" if dry_run else "")
@@ -823,20 +934,24 @@ def prepare_ios(
             write_ios_kind(out, chosen_kind)
         return chosen_kind
 
-    # A dry run has not asked the release yet, so it must not claim the pin
-    # is missing from it. Say what the real run will try, then name the
-    # fallback that keeps the export from pointing at a file that is not there.
-    if want and not off and dry_run:
-        if require:
-            fail(
-                f"no local ios.zip matches pinned sha256 {want}. "
-                "--require does not fall back to the official template, and a "
-                "dry run does not download the release"
+    # A dry run has not asked the release yet. --require (just testflight,
+    # just ios release) will not use the official template.
+    if not off and dry_run:
+        if want:
+            print(
+                f"dry run: no local ios.zip matches pinned sha256 {want}. "
+                f"Export downloads {ios_tag} (pattern {IOS_ZIP})."
             )
+        else:
+            print(
+                f"dry run: no local stripped ios.zip. "
+                f"Export downloads {ios_tag} (pattern {IOS_ZIP})."
+            )
+        if require:
+            print("dry run: --require does not fall back to the official template.")
+            return "published"
         print(
-            f"dry run: no local ios.zip matches pinned sha256 {want}. "
-            f"Export will download release {lock.get('release')} (pattern {IOS_ZIP}) "
-            "and, if that file is missing or does not match, use the official "
+            "dry run: without --require, a failed download uses the official "
             f"Godot {GODOT_VERSION} iOS template."
         )
         stock_path, will_download = stock(True)
@@ -858,13 +973,13 @@ def prepare_ios(
         reason = "STRIPPED_ENGINE=off"
     elif want:
         reason = (
-            f"pinned ios.zip sha256 {want} is not local and release "
-            f"{lock.get('release')} has no matching file"
+            f"pinned ios.zip sha256 {want} is not local and {ios_tag} "
+            "has no matching file"
         )
     else:
         reason = (
-            "ios.zip is not pinned (tools/godot_templates.lock.json "
-            "ios.sha256 is null) and there is no local zip from `just ios-template`"
+            f"no stripped ios.zip for {ios_tag} (not published or not attested, "
+            "and no local `just ios-template` build)"
         )
     if require:
         fail(f"{reason}. Refusing to fall back to the official iOS template")
@@ -910,6 +1025,7 @@ def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("key")
+    sub.add_parser("ios-key")
     sub.add_parser("check")
     b = sub.add_parser("build")
     b.add_argument("--arch", default=ARCH)
@@ -935,10 +1051,13 @@ def main() -> None:
     lk_src = lk.add_mutually_exclusive_group()
     lk_src.add_argument("--dir", type=Path, nargs="?", const=DEFAULT_OUT, default=DEFAULT_OUT)
     lk_src.add_argument("--release", action="store_true")
+    lk_src.add_argument("--ios", action="store_true")
     args = ap.parse_args()
 
     if args.cmd == "key":
         print(key())
+    elif args.cmd == "ios-key":
+        print(ios_key())
     elif args.cmd == "check":
         check()
     elif args.cmd == "build":
@@ -955,7 +1074,9 @@ def main() -> None:
     elif args.cmd == "engine":
         select_engine(args.require)
     elif args.cmd == "lock":
-        if args.release:
+        if args.ios:
+            lock_ios()
+        elif args.release:
             lock_from_release()
         else:
             write_lock(args.dir.resolve() / ENGINE, local=True)
