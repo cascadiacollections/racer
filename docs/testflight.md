@@ -28,6 +28,8 @@ The iOS preset's `custom_template/release` is `./build/godot-templates/ios.zip`.
 
 The Rust library is still built for `aarch64-apple-ios` and `racer.gdextension` maps `ios.release` at `target/aarch64-apple-ios/release/libracer_godot.dylib`. The export refuses to continue if that framework is missing.
 
+Godot 4.7.2 writes its platform floor, `15.0`, into that framework's `Info.plist` `MinimumOSVersion`. The library is built with `IPHONEOS_DEPLOYMENT_TARGET` 16.0, the same as the app. After export, the framework plist is set to 16.0 (or higher if the binary's Mach-O min OS is higher). App Store Connect rejects a plist minimum below the binary.
+
 ## What to Test
 
 `ios/WhatToTest.en-US.txt` is the note testers should see. The command reads it and refuses to archive when it is missing or too short. `xcodebuild -exportArchive` does not send the field to App Store Connect, so after Apple finishes processing, paste that text into the build's TestFlight **What to Test** box before submitting it for Beta App Review. The same text is printed at the end of the archive and copied to `build/testflight/<build number>/WhatToTest.en-US.txt`.

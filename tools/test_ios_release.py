@@ -8,6 +8,7 @@ import contextlib
 import io
 import json
 import os
+import plistlib
 import struct
 import subprocess
 import sys
@@ -266,6 +267,7 @@ class IconAndNotesTests(unittest.TestCase):
         just = (ROOT / "Justfile").read_text(encoding="utf-8")
         self.assertIn('ios_min := "16.0"', just)
         self.assertIn("godot_template.py prepare-ios", just)
+        self.assertIn("testflight.align_rust_framework", just)
         self.assertNotIn("run 'just ios-template' first", just)
 
     def test_what_to_test_is_the_text_the_upload_reads(self) -> None:
@@ -284,6 +286,66 @@ class IconAndNotesTests(unittest.TestCase):
             with mock.patch.object(tf, "WHAT_TO_TEST", path):
                 with self.assertRaises(SystemExit):
                     tf.read_what_to_test()
+
+
+def macho_with_minos(major: int, minor: int = 0, patch: int = 0) -> bytes:
+    minos = (major << 16) | (minor << 8) | patch
+    header = struct.pack("<IIIIIIII", 0xFEEDFACF, 0x0100000C, 0, 6, 1, 24, 0, 0)
+    command = struct.pack("<IIIIII", 0x32, 24, 2, minos, minos, 0)
+    return header + command
+
+
+class FrameworkMinimumTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.project = Path(self.tmp.name)
+        self.framework = self.project / "Racer" / "libracer_godot.framework"
+        self.framework.mkdir(parents=True)
+        self.plist = self.framework / "Info.plist"
+        with self.plist.open("wb") as handle:
+            plistlib.dump({"MinimumOSVersion": "15.0", "CFBundlePackageType": "FMWK"}, handle)
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def test_godot_floor_is_raised_to_the_app_target_when_the_binary_is_absent(self) -> None:
+        version = tf.align_rust_framework(self.project)
+        self.assertEqual(version, "16.0")
+        with self.plist.open("rb") as handle:
+            self.assertEqual(plistlib.load(handle)["MinimumOSVersion"], "16.0")
+
+    def test_plist_follows_a_binary_built_for_16(self) -> None:
+        (self.framework / "libracer_godot").write_bytes(macho_with_minos(16))
+        version = tf.align_rust_framework(self.project, minimum="15.0")
+        self.assertEqual(version, "16.0")
+        self.assertEqual(tf.macho_min_os(self.framework / "libracer_godot"), (16, 0, 0))
+        with self.plist.open("rb") as handle:
+            self.assertEqual(plistlib.load(handle)["MinimumOSVersion"], "16.0")
+
+    def test_a_newer_binary_is_not_declared_older_than_it_is(self) -> None:
+        (self.framework / "libracer_godot").write_bytes(macho_with_minos(16, 1))
+        with contextlib.redirect_stderr(io.StringIO()):
+            version = tf.align_rust_framework(self.project)
+        self.assertEqual(version, "16.1")
+
+    def test_other_frameworks_and_the_app_plist_stay_put(self) -> None:
+        other = self.project / "Something.framework"
+        other.mkdir()
+        other_plist = other / "Info.plist"
+        with other_plist.open("wb") as handle:
+            plistlib.dump({"MinimumOSVersion": "12.0"}, handle)
+        app = self.project / "Racer" / "Racer-Info.plist"
+        with app.open("wb") as handle:
+            plistlib.dump({"MinimumOSVersion": "16.0", "CFBundleVersion": "1"}, handle)
+        tf.align_rust_framework(self.project)
+        with other_plist.open("rb") as handle:
+            self.assertEqual(plistlib.load(handle)["MinimumOSVersion"], "12.0")
+        with app.open("rb") as handle:
+            self.assertEqual(plistlib.load(handle)["CFBundleVersion"], "1")
+
+    def test_a_missing_framework_is_an_error(self) -> None:
+        with self.assertRaises(RuntimeError):
+            tf.align_rust_framework(Path(self.tmp.name) / "empty")
 
 
 if __name__ == "__main__":
