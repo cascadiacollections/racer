@@ -113,6 +113,30 @@ pub fn is_run_file(path: &Path) -> bool {
     }
 }
 
+/// Where to save a run meant for `path`: `path` itself unless it already
+/// holds a run, else the first `<stem>-<n>.txt` beside it (from `-1`) that
+/// does not. A run file is playtest data, and never replaced by another
+/// run that happens to get the same name: a custom race's file is named
+/// by its layout's digest, so every race of one course asks for one name.
+/// Anything there that is not a run is the caller's to keep aside.
+pub fn unused_run_path(path: &Path) -> PathBuf {
+    if !is_run_file(path) {
+        return path.to_path_buf();
+    }
+    let stem = path
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let mut n = 1u32;
+    loop {
+        let next = path.with_file_name(format!("{stem}-{n}.txt"));
+        if !is_run_file(&next) || n == u32::MAX {
+            return next;
+        }
+        n += 1;
+    }
+}
+
 /// Write `text` to a temporary sibling and rename it over `path`, so a crash
 /// mid-write leaves the previous file.
 pub fn write_atomic(path: &Path, text: &str) -> io::Result<()> {
@@ -248,6 +272,30 @@ mod tests {
         assert!(!path.with_extension("tmp").exists());
         write_atomic(&path, "second").unwrap();
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "second");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_run_is_never_saved_over_another_run() {
+        // Racing one course twice asks twice for run-layout-<digest>.txt.
+        let dir = scratch("unused");
+        let run = "racer-run 1\nepoch 1\nending won\nseed 0x0000000000000001\nlog v1\n";
+        let path = dir.join("run-layout-00000000000000ab.txt");
+        assert_eq!(unused_run_path(&path), path, "nothing there yet");
+        std::fs::write(&path, run).unwrap();
+        let second = unused_run_path(&path);
+        assert_eq!(second, dir.join("run-layout-00000000000000ab-1.txt"));
+        std::fs::write(&second, run).unwrap();
+        assert_eq!(
+            unused_run_path(&path),
+            dir.join("run-layout-00000000000000ab-2.txt")
+        );
+        // Something there that is not a run is the caller's to keep aside.
+        std::fs::write(dir.join("run-x.txt"), "cut").unwrap();
+        assert_eq!(
+            unused_run_path(&dir.join("run-x.txt")),
+            dir.join("run-x.txt")
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

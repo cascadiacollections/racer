@@ -878,7 +878,9 @@ impl Racer {
     /// write itself is atomic.
     fn save_run(&mut self, name: &str, text: &str) {
         let dir = self.runs_directory();
-        let path = dir.join(name);
+        // Never over an earlier run: racing a course again asks for the
+        // same name (its layout's digest).
+        let path = crate::persist::unused_run_path(&dir.join(name));
         if self.hold_saves {
             godot_warn!(
                 "racer: not writing {}, a damaged save is still in place",
