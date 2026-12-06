@@ -50,8 +50,8 @@ use crate::upgrade::Loadout;
 use crate::TICKS_PER_SEC;
 
 pub use code::{
-    CodeError, CODE_PREFIXES, DRAFT_PREFIX, LAYOUT_FORMAT, LAYOUT_FORMAT_PLAIN, MAX_CODE_CHARS,
-    SHARE_PREFIX,
+    CodeError, CODE_PREFIXES, DRAFT_PREFIX, LAYOUT_FORMAT, LAYOUT_FORMAT_PLAIN, LAYOUT_FORMAT_WIDE,
+    MAX_CODE_CHARS, SHARE_PREFIX,
 };
 
 /// The most segments a layout holds: 8 km, over eight minutes of road.

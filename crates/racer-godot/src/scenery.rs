@@ -121,6 +121,77 @@ fn skyline_ink(x: i32, d: i32, top: i32) -> u8 {
     }
 }
 
+/// AURORA: low ice ridges, well under the alpine peaks.
+pub fn ice_ridge_height(x: i32) -> i32 {
+    2 + (tri(x, 149) * 8 + tri(x + 33, 47) * 5) / 64
+}
+
+/// AURORA: the snow hummocks in front of the ridges.
+pub fn snow_hummock_height(x: i32) -> i32 {
+    1 + near_hill_height(x) / 3
+}
+
+/// Snow sits above this height on an aurora ridge, pixels.
+pub const AURORA_SNOW: i32 = 8;
+
+/// VOLCANO: cones, the tall ones with a flat-less point.
+pub fn cone_height(x: i32) -> i32 {
+    let cone = |x: i32, p: i32, h: i32| {
+        let d = (x.rem_euclid(p) - p / 2).abs();
+        (h - d).max(0)
+    };
+    2.max(cone(x, 120, 28)).max(cone(x + 40, 86, 18))
+}
+
+/// VOLCANO: the lava plain, a low band with cracks.
+pub fn lava_plain_height(x: i32) -> i32 {
+    2 + tri(x, 41) / 32
+}
+
+/// JUNGLE: the canopy wall, a tall saw of treetops.
+pub fn canopy_height(x: i32) -> i32 {
+    let m = x.rem_euclid(9);
+    let tooth = 10 + (4 - (m - 4).abs()) * 4;
+    tooth + tri(x, 53) * 8 / 64
+}
+
+/// JUNGLE: undergrowth, with a hanging vine every 13 columns.
+pub fn vine_height(x: i32) -> i32 {
+    let hang = if x.rem_euclid(13) <= 1 { 9 } else { 0 };
+    2 + tri(x, 37) * 4 / 64 + hang
+}
+
+/// HARBOR: a warehouse, a mast and a jib, then a gap. Height stays under
+/// the sky's 40-pixel cap (the mast tops out at 31).
+pub fn crane_height(x: i32) -> i32 {
+    let cell = x.div_euclid(36);
+    let w = x.rem_euclid(36);
+    let hash = (cell as u32).wrapping_mul(0x9E37_79B1) >> 16;
+    let h = 8 + (hash % 8) as i32;
+    match w {
+        0..=18 => h,
+        19 | 20 => h + 16,
+        21..=30 => {
+            let drop = (w - 21) * 2;
+            (h + 14 - drop).max(3)
+        }
+        _ => 3,
+    }
+}
+
+/// HARBOR: the water in front of the cranes.
+pub const QUAY_WATER: i32 = 5;
+
+/// A harbor pixel: the warehouse and the jib in `body`, a lamp on the mast.
+fn crane_ink(x: i32, d: i32, top: i32, lamp: u8, body: u8) -> u8 {
+    let w = x.rem_euclid(36);
+    if matches!(w, 19 | 20) && d == top {
+        lamp
+    } else {
+        body
+    }
+}
+
 /// One silhouette layer.
 struct Layer {
     /// Height above the horizon at a background column.
@@ -308,6 +379,176 @@ fn layers(b: Look) -> &'static [Layer] {
                 ink: |_, _, _, _| Some(GRASS_DK),
             },
         ],
+        Look::Aurora => &[
+            Layer {
+                height: ice_ridge_height,
+                shift: 1,
+                ink: |x, d, _, face| {
+                    let snow = d > AURORA_SNOW + (x * 3).rem_euclid(3);
+                    Some(match (snow, face) {
+                        (true, false) => WHITE,
+                        (true, true) => ICE,
+                        (false, false) => ASPHALT_LT,
+                        (false, true) => ASPHALT_DK,
+                    })
+                },
+            },
+            Layer {
+                height: snow_hummock_height,
+                shift: 2,
+                ink: |_, _, _, _| Some(GRASS_LT),
+            },
+        ],
+        Look::BlackAurora => &[
+            Layer {
+                height: ice_ridge_height,
+                shift: 1,
+                ink: |x, d, _, face| {
+                    let snow = d > AURORA_SNOW + (x * 3).rem_euclid(3);
+                    Some(match (snow, face) {
+                        (true, false) => ICE,
+                        (true, true) => ASPHALT_LT,
+                        (false, false) => HILLS,
+                        (false, true) => INK,
+                    })
+                },
+            },
+            Layer {
+                height: snow_hummock_height,
+                shift: 2,
+                ink: |_, _, _, _| Some(GRASS_DK),
+            },
+        ],
+        Look::Volcano => &[
+            Layer {
+                height: cone_height,
+                shift: 1,
+                ink: |_, d, h, _| {
+                    Some(if h >= 20 && d >= h - 2 {
+                        YELLOW
+                    } else if d == h {
+                        GRASS_LT
+                    } else {
+                        BROWN
+                    })
+                },
+            },
+            Layer {
+                height: lava_plain_height,
+                shift: 2,
+                ink: |x, d, _, _| {
+                    Some(if d <= 2 && (x * 3).rem_euclid(7) == 0 {
+                        YELLOW
+                    } else {
+                        GRASS_DK
+                    })
+                },
+            },
+        ],
+        Look::Caldera => &[
+            Layer {
+                height: cone_height,
+                shift: 1,
+                ink: |_, d, h, _| {
+                    Some(if h >= 20 && d >= h - 2 {
+                        RED
+                    } else if d == h {
+                        RED_DK
+                    } else {
+                        HILLS
+                    })
+                },
+            },
+            Layer {
+                height: lava_plain_height,
+                shift: 2,
+                ink: |x, d, _, _| {
+                    Some(if d <= 2 && (x * 3).rem_euclid(7) == 0 {
+                        RED
+                    } else {
+                        GRASS_DK
+                    })
+                },
+            },
+        ],
+        Look::Jungle => &[
+            Layer {
+                height: canopy_height,
+                shift: 1,
+                ink: |_, d, h, _| Some(if d >= h - 1 { GRASS_LT } else { HILLS }),
+            },
+            Layer {
+                height: vine_height,
+                shift: 2,
+                ink: |x, d, h, _| {
+                    Some(if x.rem_euclid(13) <= 1 && d > 3 {
+                        BROWN
+                    } else if d == h {
+                        GRASS_LT
+                    } else {
+                        GRASS_DK
+                    })
+                },
+            },
+        ],
+        Look::WitchWood => &[
+            Layer {
+                height: canopy_height,
+                shift: 1,
+                ink: |_, d, h, _| Some(if d >= h - 1 { GRASS_DK } else { HILLS }),
+            },
+            Layer {
+                height: vine_height,
+                shift: 2,
+                ink: |_, _, _, _| Some(INK),
+            },
+        ],
+        Look::Harbor => &[
+            Layer {
+                height: crane_height,
+                shift: 1,
+                ink: |x, d, top, _| Some(crane_ink(x, d, top, YELLOW, HILLS)),
+            },
+            Layer {
+                height: |_| QUAY_WATER,
+                shift: 1,
+                ink: |x, d, _, _| {
+                    Some(if (x * 7 + d * 5).rem_euclid(17) == 0 {
+                        ICE
+                    } else {
+                        WATER
+                    })
+                },
+            },
+            Layer {
+                height: |_| 2,
+                shift: 2,
+                ink: |_, _, _, _| Some(GRASS_DK),
+            },
+        ],
+        Look::GhostDocks => &[
+            Layer {
+                height: crane_height,
+                shift: 1,
+                ink: |x, d, top, _| Some(crane_ink(x, d, top, SKY_LO, HILLS)),
+            },
+            Layer {
+                height: |_| QUAY_WATER,
+                shift: 1,
+                ink: |x, d, _, _| {
+                    Some(if (x * 7 + d * 5).rem_euclid(23) == 0 {
+                        ICE
+                    } else {
+                        WATER
+                    })
+                },
+            },
+            Layer {
+                height: |_| 2,
+                shift: 2,
+                ink: |_, _, _, _| Some(GRASS_DK),
+            },
+        ],
     }
 }
 
@@ -370,7 +611,10 @@ fn monster_ink(x: i32, d: i32, top: i32) -> u8 {
 /// Whether a look's sky has clouds (drawn with the sky rows): the three
 /// daylight biomes', never a twin's.
 pub fn has_clouds(b: impl Into<Look>) -> bool {
-    matches!(b.into(), Look::Meadow | Look::Coast | Look::Alpine)
+    matches!(
+        b.into(),
+        Look::Meadow | Look::Coast | Look::Alpine | Look::Jungle | Look::Harbor
+    )
 }
 
 /// Background columns before the sky's stars, moon and sun repeat.
@@ -411,7 +655,7 @@ pub fn backdrop_still(c: &mut Canvas, v: &RoadView, bg_shift: i32, b: Look) {
     let sky = |y: i32| y >= 0 && y < horizon.min(v.h) && v.rows[y as usize].is_none();
     let sky_x = |bx: i32| (bx - bg_shift.div_euclid(3)).rem_euclid(SKY_PERIOD);
     match b {
-        Look::Night | Look::MonsterCity => {
+        Look::Night | Look::MonsterCity | Look::Aurora | Look::BlackAurora => {
             for (sx, y64, ink) in stars() {
                 let y = y64 * horizon / 64;
                 let x = sky_x(sx);
@@ -428,7 +672,7 @@ pub fn backdrop_still(c: &mut Canvas, v: &RoadView, bg_shift: i32, b: Look) {
                         WHITE
                     }
                 });
-            } else {
+            } else if b == Look::MonsterCity {
                 // A moon going green in the glow, its right limb shaded.
                 disc(c, v, sky_x(120), horizon * 14 / 64, 8, |dx, dy| {
                     if dx > 4 {
@@ -436,6 +680,13 @@ pub fn backdrop_still(c: &mut Canvas, v: &RoadView, bg_shift: i32, b: Look) {
                     } else {
                         moon_ink(dx, dy, WHITE, ICE)
                     }
+                });
+            } else if b == Look::Aurora {
+                curtains(c, v, bg_shift, SKY_LO, GRASS_LT);
+            } else {
+                curtains(c, v, bg_shift, SKY_LO, ICE);
+                disc(c, v, sky_x(200), horizon * 16 / 64, 7, |dx, dy| {
+                    moon_ink(dx, dy, ICE, HILLS)
                 });
             }
         }
@@ -448,6 +699,21 @@ pub fn backdrop_still(c: &mut Canvas, v: &RoadView, bg_shift: i32, b: Look) {
                 } else {
                     YELLOW
                 }
+            });
+        }
+        Look::Volcano => {
+            // The lava glow, low behind the cones.
+            disc(c, v, sky_x(150), horizon - 4, 10, |_, dy| {
+                if dy > 2 {
+                    RED
+                } else {
+                    YELLOW
+                }
+            });
+        }
+        Look::Caldera => {
+            disc(c, v, sky_x(140), horizon - 8, 16, |dx, dy| {
+                moon_ink(dx, dy, RED, RED_DK)
             });
         }
         Look::Pumpkin => {
@@ -497,10 +763,37 @@ pub fn backdrop_still(c: &mut Canvas, v: &RoadView, bg_shift: i32, b: Look) {
     match b {
         Look::MonsterCity => crooked_tower(c, v, bg_shift),
         // Fog bands drifting over the sea and the headland; mist in the
-        // dead pines.
+        // dead pines, the witch wood and the ghost docks.
         Look::GhostCove => mist(c, v, bg_shift / 2, &[(2, 4), (7, 3), (12, 2)]),
         Look::HauntedPines => mist(c, v, bg_shift / 2, &[(1, 5), (3, 4), (6, 2)]),
+        Look::WitchWood => mist(c, v, bg_shift / 2, &[(4, 5), (9, 3), (14, 2)]),
+        Look::GhostDocks => {
+            disc(c, v, sky_x(180), horizon * 18 / 64, 6, |dx, dy| {
+                moon_ink(dx, dy, ICE, WHITE)
+            });
+            mist(c, v, bg_shift / 2, &[(3, 5), (8, 3)]);
+        }
         _ => {}
+    }
+}
+
+/// Aurora curtains: vertical bands of two inks, dithered, in the upper
+/// sky. `shift` scrolls them with the far layer.
+fn curtains(c: &mut Canvas, v: &RoadView, shift: i32, a: u8, b: u8) {
+    let sky = |y: i32| y >= 0 && y < v.horizon.min(v.h) && v.rows[y as usize].is_none();
+    let bot = v.horizon * 42 / 64;
+    for x in 0..v.w {
+        let wave = tri(x + shift / 3, 96);
+        if wave < 24 {
+            continue;
+        }
+        let top = v.horizon * (8 + (64 - wave) / 6) / 64;
+        let ink = if wave > 46 { a } else { b };
+        for y in top..bot {
+            if sky(y) && (x + y) & 1 == 0 {
+                c.put(x, y, ink);
+            }
+        }
     }
 }
 
@@ -669,6 +962,22 @@ mod tests {
         let tops = (0..2000).filter(|&x| mesa_height(x) == 16).count();
         assert!(tops > 100, "flat mesa tops: {tops}");
         assert!(max(headland_height) > 0 && (0..2000).any(|x| headland_height(x) == 0));
+        // The later biomes read apart from the five a run shows.
+        assert!(
+            max(ice_ridge_height) + 6 < max(peak_height),
+            "aurora sits lower"
+        );
+        assert!(
+            max(ice_ridge_height) > AURORA_SNOW + 2,
+            "the ridges carry snow"
+        );
+        assert!(max(cone_height) > 20 && (0..2000).any(|x| cone_height(x) <= 4));
+        assert!((0..200).map(canopy_height).max().unwrap() > 24);
+        assert!((0..200).filter(|&x| vine_height(x) >= 9).count() > 5);
+        assert!(max(crane_height) >= 24 && (0..200).any(|x| crane_height(x) == 3));
+        assert!(!has_clouds(Look::Aurora) && !has_clouds(Look::Volcano));
+        assert!(has_clouds(Look::Jungle) && has_clouds(Look::Harbor));
+        assert!(!has_clouds(Look::WitchWood) && !has_clouds(Look::GhostDocks));
     }
 
     #[test]

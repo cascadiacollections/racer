@@ -866,6 +866,223 @@ pub fn withered_cactus() -> Steps {
         ink_edge,
     )
 }
+
+/// AURORA's spruce: one snow-capped cone, narrower than the alpine pine.
+pub fn spruce() -> Steps {
+    draw(
+        2.4,
+        7.0,
+        |p| {
+            let dx = p.x - 1.2;
+            if p.y > 6.15 {
+                return if dx.abs() < 0.16 { BROWN } else { C };
+            }
+            let reach = 0.12 + (p.y / 6.15) * 1.05;
+            if dx.abs() > reach {
+                return C;
+            }
+            if p.y < 1.5 && p.s >= 3.0 {
+                return if dx > 0.0 { ICE } else { WHITE };
+            }
+            p.tone(-dx / reach, [HILLS, GRASS_DK, INK])
+        },
+        8,
+        ink_edge,
+    )
+}
+
+/// VOLCANO's stack: a widening cinder cone, a glowing mouth, a puff of ash.
+pub fn vent() -> Steps {
+    draw(
+        1.8,
+        6.2,
+        |p| {
+            let dx = (p.x - 0.9).abs();
+            if p.y < 0.85 {
+                let (sx, sy) = (p.x - 0.75, p.y - 0.4);
+                return if sx * sx + sy * sy < 0.18 {
+                    ASPHALT_LT
+                } else {
+                    C
+                };
+            }
+            let half = 0.22 + (p.y / 6.2) * 0.45;
+            if dx > half {
+                return C;
+            }
+            if p.y < 1.45 && dx < 0.16 {
+                return if p.y < 1.1 { YELLOW } else { RED };
+            }
+            if dx > half - 0.08 {
+                INK
+            } else {
+                BROWN
+            }
+        },
+        6,
+        ink_edge,
+    )
+}
+
+/// JUNGLE's broadleaf: two overlapping crowns on a short trunk.
+pub fn broadleaf() -> Steps {
+    draw(
+        4.4,
+        6.0,
+        |p| {
+            let crowns = [(1.5, 2.1, 1.45, 1.7), (3.0, 1.9, 1.35, 1.55)];
+            for (cx, cy, rx, ry) in crowns {
+                let (dx, dy) = ((p.x - cx) / rx, (p.y - cy) / ry);
+                if dx * dx + dy * dy <= 1.0 {
+                    return p.tone(-dx - dy, [GRASS_LT, GRASS_DK, INK]);
+                }
+            }
+            if p.y > 3.1 && (p.x - 2.2).abs() < 0.2 {
+                BROWN
+            } else {
+                C
+            }
+        },
+        8,
+        ink_edge,
+    )
+}
+
+/// HARBOR's davit: a post, a jib over the road and a lamp on the cabin.
+pub fn davit() -> Steps {
+    draw(
+        3.4,
+        7.2,
+        |p| {
+            if (p.x - 2.7).abs() < 0.15 && (0.45..6.9).contains(&p.y) {
+                return if p.x > 2.75 { ASPHALT_DK } else { ASPHALT_LT };
+            }
+            if (0.32..0.55).contains(&p.y) && (0.45..2.85).contains(&p.x) {
+                return ASPHALT_LT;
+            }
+            if p.s >= 4.0 && (p.x - 0.7).abs() < 0.07 && (0.5..3.3).contains(&p.y) {
+                return ASPHALT_DK;
+            }
+            if (0.5..0.95).contains(&p.y) && (p.x - 2.45).abs() < 0.22 {
+                return YELLOW;
+            }
+            C
+        },
+        8,
+        ink_edge,
+    )
+}
+
+/// BLACK AURORA's shard: a jagged crystal, pale on the left.
+pub fn shard() -> Steps {
+    draw(
+        1.6,
+        6.4,
+        |p| {
+            let dx = (p.x - 0.8).abs();
+            let reach = if p.y < 3.2 {
+                0.1 + p.y / 3.2 * 0.68
+            } else {
+                0.78 - (p.y - 3.2) / 3.2 * 0.55
+            };
+            if dx > reach {
+                return C;
+            }
+            if dx > reach - 0.1 {
+                return ICE;
+            }
+            if p.x < 0.8 {
+                WHITE
+            } else {
+                ASPHALT_LT
+            }
+        },
+        6,
+        |c| if c == WHITE { ICE } else { INK },
+    )
+}
+
+/// CALDERA's stump: a broken cinder trunk with a red crack.
+pub fn cinder() -> Steps {
+    draw(
+        2.2,
+        5.4,
+        |p| {
+            let dx = (p.x - 1.1).abs();
+            if p.y < 0.55 {
+                return C;
+            }
+            if p.y < 1.05 && dx < 0.55 {
+                return INK;
+            }
+            let half = 0.32 + if p.y > 4.5 { 0.28 } else { p.y / 5.4 * 0.28 };
+            if dx > half {
+                return C;
+            }
+            if dx < 0.08 && p.y > 1.6 && p.s >= 4.0 {
+                return RED;
+            }
+            if p.x > 1.1 {
+                BROWN
+            } else {
+                ASPHALT_DK
+            }
+        },
+        6,
+        ink_edge,
+    )
+}
+
+/// WITCH WOOD's thorn: a leaning trunk and two spikes.
+pub fn thorn() -> Steps {
+    draw(
+        2.8,
+        6.6,
+        |p| {
+            let spikes = [(0.35, 1.5, 1.15, 2.7, 0.12), (2.15, 2.2, 1.45, 3.5, 0.12)];
+            for part in spikes {
+                if let Some(l) = capsule(p, part) {
+                    return p.tone(l, [HILLS, INK, INK]);
+                }
+            }
+            let lean = (p.y - 3.3) * 0.1;
+            let dx = p.x - (1.35 + lean);
+            if p.y > 1.3 && dx.abs() < 0.18 {
+                return if dx > 0.0 { INK } else { BROWN };
+            }
+            C
+        },
+        6,
+        ink_edge,
+    )
+}
+
+/// GHOST DOCKS' hook: a black post, a beam and a curved hook.
+pub fn hook() -> Steps {
+    draw(
+        2.6,
+        7.0,
+        |p| {
+            if (p.x - 2.05).abs() < 0.13 && (0.35..6.75).contains(&p.y) {
+                return if p.x > 2.1 { INK } else { ASPHALT_DK };
+            }
+            if (0.28..0.5).contains(&p.y) && (0.45..2.15).contains(&p.x) {
+                return ASPHALT_DK;
+            }
+            let (dx, dy) = (p.x - 0.55, p.y - 1.2);
+            if dx * dx + dy * dy < 0.22 * 0.22 && p.y > 0.45 && p.x < 0.75 {
+                return INK;
+            }
+            if (0.45..0.75).contains(&p.y) && (p.x - 1.7).abs() < 0.16 {
+                return SKY_LO;
+            }
+            C
+        },
+        6,
+        ink_edge,
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -891,6 +1108,14 @@ mod tests {
             ("dead tree", dead_tree()),
             ("dead pine", dead_pine()),
             ("withered cactus", withered_cactus()),
+            ("spruce", spruce()),
+            ("vent", vent()),
+            ("broadleaf", broadleaf()),
+            ("davit", davit()),
+            ("shard", shard()),
+            ("cinder", cinder()),
+            ("thorn", thorn()),
+            ("hook", hook()),
         ] {
             for s in &k.sprites {
                 assert!(s.px.iter().any(|&c| c != C), "{name} {}x{}", s.w, s.h);

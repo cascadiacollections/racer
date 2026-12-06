@@ -335,17 +335,19 @@ Decided, not built:
 
 The five tracks of a run look distinct: **MEADOW, COAST, ALPINE, DESERT
 DUSK, NIGHT CITY** (`racer_sim::biome::Biome`), a day on the road from a
-morning meadow to a city at night.
+morning meadow to a city at night. Four more are chosen by hand: **AURORA,
+VOLCANO, JUNGLE, HARBOR**. A generated run does not show them.
 
 - **Presentation only.** No track, track digest, layout digest, proof
   stamp, state hash or replay reads a biome; generation draws no RNG for
   it. No `SIM_EPOCH` bump; golden runs, batch numbers and the
   determinism digest are unchanged.
-- **Chosen by track index** for generated tracks (`Biome::of_track`:
-  track 1 MEADOW, 2 COAST, 3 ALPINE, 4 DESERT DUSK, 5 NIGHT CITY); both
-  roads of a fork share it, so the fork cards name it once per card and
-  DEMO shows every biome in a run. A layout carries its own (§9.5); a fork
-  keeps its track's; the editor's BIOME item cycles it.
+- **Chosen by track index** for generated tracks (`Biome::of_track`, over
+  `Biome::RUN` only: track 1 MEADOW, 2 COAST, 3 ALPINE, 4 DESERT DUSK,
+  5 NIGHT CITY); both roads of a fork share it, so the fork cards name it
+  once per card and DEMO shows those five. A layout carries its own
+  (§9.5); a fork keeps its track's; the editor's BIOME item and the title
+  cycle `Biome::ALL`, including the four later looks.
 - **Palette per biome.** The canvas holds RGBA bytes and paints indices
   through a 16-entry table it holds (`Canvas::set_palette`), set by the
   road view each frame; menus and the editor use the meadow's. Each biome
@@ -361,11 +363,15 @@ morning meadow to a city at night.
   headland and dunes; peaks with a ragged snow line and shaded faces over
   a pine saw edge; mesas with a lit rim over dunes; a skyline of lit
   windows and masts over hedges), clouds in daylight only, stars and a
-  moon at night, a banded sun setting behind the mesas. One or two height
+  moon at night, a banded sun setting behind the mesas. The later four:
+  ice ridges under aurora curtains; ash cones and a lava glow; a canopy
+  wall and hanging vines; cranes over harbor water. One or two height
   calls per column per layer: the raster costs what the meadow's did.
 - **Roadside**: the decor trees become the biome's flora (palms, pines,
-  cacti; street lights in a staggered row every 48 m at night), and the
-  marker posts are painted as snow poles (ALPINE) or bollards (NIGHT).
+  cacti; street lights in a staggered row every 48 m at night; a spruce,
+  a cinder stack, a broadleaf and a davit on the later four), and the
+  marker posts are painted as snow poles (ALPINE, AURORA) or bollards
+  (NIGHT, HARBOR).
   Same sizes; collision is the sim's and unchanged. Gravel, ice and
   puddles keep their fixed colours everywhere.
 
@@ -391,8 +397,10 @@ November 1 inclusive, every year.**
   pines in mist on moonlit snow), DESERT DUSK → **BLOOD MOON MESA** (a huge
   red moon behind black mesas, a purple-red sky, withered cacti with a
   crow), NIGHT CITY → **MONSTER CITY** (orange windows, a crooked tower
-  with a green window, a green glow, green street lights). Every twin has
-  a few bats: two-frame 7×3 pixel maps drifting with half the sky's
+  with a green window, a green glow, green street lights), AURORA →
+  **BLACK AURORA**, VOLCANO → **CALDERA**, JUNGLE → **WITCH WOOD**,
+  HARBOR → **GHOST DOCKS**. Every twin has a few bats: two-frame 7×3
+  pixel maps drifting with half the sky's
   parallax, flapping by a presentation clock (30 steps a second of the
   app's clock), never by sim state. Marker posts become jack-o'-lanterns
   on stakes; rocks become pumpkins (PUMPKIN PATCH, BLOOD MOON) or a
@@ -660,8 +668,12 @@ bit-packed body and a CRC-16 (Salt Line's codec, `codec.rs`, unchanged).
 **Format 2** (biomes, §5.1) is format 1's body and three bits of biome;
 a MEADOW layout is still written as format 1, so every code made before
 biomes is byte for byte the same layout and reads as a meadow, and
-format 2 refuses a meadow (one spelling per layout). The biome is not in
-the digest or the stamp: repainting keeps the proof and the ghosts.
+format 2 refuses a meadow (one spelling per layout). Biomes whose code
+fits in those three bits (1–7, coast through jungle) stay format 2, so a
+code written before AURORA existed is unchanged. **Format 3** is the same
+body and four bits, only for a code that does not fit (HARBOR is 8); it
+refuses a biome that already has a format 1 or 2 spelling. The biome is
+not in the digest or the stamp: repainting keeps the proof and the ghosts.
 The body:
 
 - the curve and pitch channels: the first value, then first or second

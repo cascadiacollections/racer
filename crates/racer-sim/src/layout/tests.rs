@@ -293,8 +293,10 @@ fn a_code_from_before_biomes_reads_as_a_meadow_and_repainting_keeps_its_proof() 
         let bytes = painted.to_bytes().unwrap();
         let want = if b == Biome::Meadow {
             LAYOUT_FORMAT_PLAIN
-        } else {
+        } else if b.code() < 8 {
             LAYOUT_FORMAT
+        } else {
+            LAYOUT_FORMAT_WIDE
         };
         assert_eq!(bytes[0], want, "{b:?}");
         assert_eq!(painted.hash(), old.hash());
@@ -304,8 +306,15 @@ fn a_code_from_before_biomes_reads_as_a_meadow_and_repainting_keeps_its_proof() 
         let code = painted.to_code().unwrap();
         assert!(code.starts_with(SHARE_PREFIX));
         assert_eq!(Layout::from_code(&code), Ok(painted.clone()));
-        // A biome costs at most one more character.
-        assert!(code.len() <= RIDGE_RUN_BEFORE_BIOMES.len() + 1);
+        // Format 2 adds at most one character; format 3's extra bit, at
+        // most one more.
+        let extra = if b.code() < 8 { 1 } else { 2 };
+        assert!(
+            code.len() <= RIDGE_RUN_BEFORE_BIOMES.len() + extra,
+            "{b:?} {} vs {}",
+            code.len(),
+            RIDGE_RUN_BEFORE_BIOMES.len()
+        );
     }
 }
 
@@ -318,14 +327,55 @@ fn format_two_has_one_spelling_and_refuses_unknown_biomes() {
     let bytes = l.to_bytes().unwrap();
     assert_eq!(bytes[0], LAYOUT_FORMAT);
     assert_eq!(Layout::from_bytes(&bytes), Ok(l.clone()));
-    // The biome field (Coast = 1) written as a meadow (0) or a number past
-    // the last biome (5..7): refused.
+    // The biome field (Coast = 1) written as a meadow (0), or as a code
+    // format 3 owns (8, which does not fit the three bits and is not a
+    // format-2 biome): refused. 5–7 are aurora, volcano and jungle.
     assert_eq!(
         bytes,
-        [vec![LAYOUT_FORMAT], super::code::encode_body(&l, Some(1))].concat()
+        [
+            vec![LAYOUT_FORMAT],
+            super::code::encode_body(&l, Some((1, 3)))
+        ]
+        .concat()
     );
-    for bad in [0u32, 5, 6, 7] {
-        let bytes = [vec![LAYOUT_FORMAT], super::code::encode_body(&l, Some(bad))].concat();
+    let meadow = [
+        vec![LAYOUT_FORMAT],
+        super::code::encode_body(&l, Some((0, 3))),
+    ]
+    .concat();
+    assert_eq!(
+        Layout::from_bytes(&meadow),
+        Err(CodeError::Malformed),
+        "format 2 refuses a meadow"
+    );
+    for b in [Biome::Aurora, Biome::Volcano, Biome::Jungle] {
+        let painted = Layout {
+            biome: b,
+            ..l.clone()
+        };
+        assert_eq!(painted.to_bytes().unwrap()[0], LAYOUT_FORMAT, "{b:?}");
+        assert_eq!(
+            Layout::from_code(&painted.to_code().unwrap())
+                .unwrap()
+                .biome,
+            b
+        );
+    }
+    let harbor = Layout {
+        biome: Biome::Harbor,
+        ..l.clone()
+    };
+    let wide = harbor.to_bytes().unwrap();
+    assert_eq!(wide[0], LAYOUT_FORMAT_WIDE);
+    assert_eq!(Layout::from_bytes(&wide).unwrap().biome, Biome::Harbor);
+    // Format 3 spelling of a biome format 2 already owns, and of a number
+    // no biome has: refused. One spelling per layout.
+    for bad in [0u32, 1, 4, 7, 9, 15] {
+        let bytes = [
+            vec![LAYOUT_FORMAT_WIDE],
+            super::code::encode_body(&l, Some((bad, 4))),
+        ]
+        .concat();
         assert_eq!(
             Layout::from_bytes(&bytes),
             Err(CodeError::Malformed),
@@ -687,7 +737,7 @@ fn layout() -> impl Strategy<Value = Layout> {
             0u32..1000,
             any::<u32>(),
         )),
-        0u8..5,
+        0u8..Biome::ALL.len() as u8,
     )
         .prop_map(|(segments, gates, objects, traffic, name, proof, biome)| {
             let n = segments.len() as u32;

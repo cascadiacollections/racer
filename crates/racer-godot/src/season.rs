@@ -96,6 +96,10 @@ pub fn civil(day: u64) -> (i64, u32, u32) {
 /// How a track is painted: its biome's normal look, or (in a season) the
 /// biome's twin. Everything the renderer picks by scenery (the palette,
 /// the backdrop, the flora, the posts and rocks) it picks by look.
+///
+/// Variant order is the index [`Look::of`] and [`Look::biome`] use: the
+/// normal looks in [`Biome::ALL`] order, then the twins in that same
+/// order. Presentation only; nothing stores a discriminant.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Look {
     /// MEADOW.
@@ -109,6 +113,14 @@ pub enum Look {
     Desert,
     /// NIGHT CITY.
     Night,
+    /// AURORA.
+    Aurora,
+    /// VOLCANO.
+    Volcano,
+    /// JUNGLE.
+    Jungle,
+    /// HARBOR.
+    Harbor,
     /// PUMPKIN PATCH, the meadow's Halloween twin: stubble fields under a
     /// harvest moon, scarecrows and jack-o'-lanterns.
     Pumpkin,
@@ -124,39 +136,63 @@ pub enum Look {
     /// MONSTER CITY, the night city's: orange windows, a crooked tower, a
     /// green glow, green street lights.
     MonsterCity,
+    /// BLACK AURORA, the aurora's: purple curtains over dark ice.
+    BlackAurora,
+    /// CALDERA, the volcano's: a red moon behind black cones.
+    Caldera,
+    /// WITCH WOOD, the jungle's: a dead canopy in green mist.
+    WitchWood,
+    /// GHOST DOCKS, the harbor's: black cranes in fog.
+    GhostDocks,
 }
 
 impl Look {
-    /// The five normal looks, [`Biome::ALL`] order.
-    pub const NORMAL: [Look; 5] = [
+    /// The normal looks, [`Biome::ALL`] order.
+    pub const NORMAL: [Look; 9] = [
         Look::Meadow,
         Look::Coast,
         Look::Alpine,
         Look::Desert,
         Look::Night,
+        Look::Aurora,
+        Look::Volcano,
+        Look::Jungle,
+        Look::Harbor,
     ];
 
-    /// The five Halloween twins, [`Biome::ALL`] order.
-    pub const TWINS: [Look; 5] = [
+    /// The Halloween twins, [`Biome::ALL`] order.
+    pub const TWINS: [Look; 9] = [
         Look::Pumpkin,
         Look::GhostCove,
         Look::HauntedPines,
         Look::BloodMoon,
         Look::MonsterCity,
+        Look::BlackAurora,
+        Look::Caldera,
+        Look::WitchWood,
+        Look::GhostDocks,
     ];
 
     /// Every look.
-    pub const ALL: [Look; 10] = [
+    pub const ALL: [Look; 18] = [
         Look::Meadow,
         Look::Coast,
         Look::Alpine,
         Look::Desert,
         Look::Night,
+        Look::Aurora,
+        Look::Volcano,
+        Look::Jungle,
+        Look::Harbor,
         Look::Pumpkin,
         Look::GhostCove,
         Look::HauntedPines,
         Look::BloodMoon,
         Look::MonsterCity,
+        Look::BlackAurora,
+        Look::Caldera,
+        Look::WitchWood,
+        Look::GhostDocks,
     ];
 
     /// How biome `b` is painted in season `s`.
@@ -169,12 +205,12 @@ impl Look {
 
     /// The biome it paints.
     pub fn biome(self) -> Biome {
-        Biome::ALL[self as usize % 5]
+        Biome::ALL[self as usize % Biome::ALL.len()]
     }
 
     /// Whether it is a Halloween twin.
     pub fn spooky(self) -> bool {
-        self as usize >= 5
+        self as usize >= Biome::ALL.len()
     }
 
     /// Its name, as the title and the fork cards print it.
@@ -185,6 +221,10 @@ impl Look {
             Look::HauntedPines => "HAUNTED PINES",
             Look::BloodMoon => "BLOOD MOON MESA",
             Look::MonsterCity => "MONSTER CITY",
+            Look::BlackAurora => "BLACK AURORA",
+            Look::Caldera => "CALDERA",
+            Look::WitchWood => "WITCH WOOD",
+            Look::GhostDocks => "GHOST DOCKS",
             l => l.biome().name(),
         }
     }
@@ -273,7 +313,11 @@ mod tests {
                 "GHOST COVE",
                 "HAUNTED PINES",
                 "BLOOD MOON MESA",
-                "MONSTER CITY"
+                "MONSTER CITY",
+                "BLACK AURORA",
+                "CALDERA",
+                "WITCH WOOD",
+                "GHOST DOCKS",
             ]
         );
         for b in Biome::ALL {

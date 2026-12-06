@@ -140,6 +140,22 @@ pub struct Art {
     pub withered_cactus: Steps,
     /// MONSTER CITY's street lights.
     pub green_lamp: Steps,
+    /// AURORA's spruce.
+    pub spruce: Steps,
+    /// VOLCANO's cinder stack.
+    pub vent: Steps,
+    /// JUNGLE's broadleaf.
+    pub broadleaf: Steps,
+    /// HARBOR's davit.
+    pub davit: Steps,
+    /// BLACK AURORA's ice shard.
+    pub shard: Steps,
+    /// CALDERA's broken stump.
+    pub cinder: Steps,
+    /// WITCH WOOD's thorn tree.
+    pub thorn: Steps,
+    /// GHOST DOCKS' hook.
+    pub hook: Steps,
     /// Bend-warning boards; pointing right, mirrored for left.
     pub chevron: Steps,
     /// Traffic: every vehicle variant ([`traffic::VARIANTS`]).
@@ -174,6 +190,14 @@ impl Art {
             dead_pine: roadside::dead_pine(),
             withered_cactus: roadside::withered_cactus(),
             green_lamp: roadside::green_lamp(),
+            spruce: roadside::spruce(),
+            vent: roadside::vent(),
+            broadleaf: roadside::broadleaf(),
+            davit: roadside::davit(),
+            shard: roadside::shard(),
+            cinder: roadside::cinder(),
+            thorn: roadside::thorn(),
+            hook: roadside::hook(),
             chevron: roadside::chevron(),
             traffic: traffic::all(),
             ghost: Steps {
@@ -196,11 +220,19 @@ impl Art {
             Look::Alpine => &self.pine,
             Look::Desert => &self.cactus,
             Look::Night => &self.lamp,
+            Look::Aurora => &self.spruce,
+            Look::Volcano => &self.vent,
+            Look::Jungle => &self.broadleaf,
+            Look::Harbor => &self.davit,
             Look::Pumpkin => &self.scarecrow,
             Look::GhostCove => &self.dead_tree,
             Look::HauntedPines => &self.dead_pine,
             Look::BloodMoon => &self.withered_cactus,
             Look::MonsterCity => &self.green_lamp,
+            Look::BlackAurora => &self.shard,
+            Look::Caldera => &self.cinder,
+            Look::WitchWood => &self.thorn,
+            Look::GhostDocks => &self.hook,
         }
     }
 
@@ -219,8 +251,8 @@ impl Art {
     /// paint changes.
     pub fn post_for(&self, b: impl Into<Look>) -> &Steps {
         match b.into() {
-            Look::Alpine => &self.snow_post,
-            Look::Night => &self.city_post,
+            Look::Alpine | Look::Aurora => &self.snow_post,
+            Look::Night | Look::Harbor => &self.city_post,
             l if l.spooky() => &self.lantern_post,
             _ => &self.post,
         }
@@ -344,6 +376,14 @@ impl Art {
             &self.dead_pine,
             &self.withered_cactus,
             &self.green_lamp,
+            &self.spruce,
+            &self.vent,
+            &self.broadleaf,
+            &self.davit,
+            &self.shard,
+            &self.cinder,
+            &self.thorn,
+            &self.hook,
             &self.chevron,
             &self.ghost,
         ];
@@ -427,6 +467,14 @@ mod tests {
             &art.dead_pine,
             &art.withered_cactus,
             &art.green_lamp,
+            &art.spruce,
+            &art.vent,
+            &art.broadleaf,
+            &art.davit,
+            &art.shard,
+            &art.cinder,
+            &art.thorn,
+            &art.hook,
             &art.chevron,
             &art.ghost,
         ];

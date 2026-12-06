@@ -28,7 +28,8 @@
 //! | object count, then per object: segment step, zigzag x step, kind | γ, then γ + γ + 1 |
 //! | traffic count, then per car: zigzag steps of start, speed and lane | γ, then γ + γ + γ |
 //! | proven, then each timer, the epoch and the stamp | 1, then γ each, γ, 32 |
-//! | biome, format 2 only (1–4: not [`Biome::Meadow`]) | 3 |
+//! | biome, format 2 (1–7: not [`Biome::Meadow`], and not a wider code) | 3 |
+//! | biome, format 3 (codes that do not fit in three bits) | 4 |
 //!
 //! then zero bits to the end of the byte (γ is Elias gamma: one bit for 0,
 //! three for 1–2, five for 3–6). "Step" is the difference from the
@@ -52,11 +53,16 @@
 //! **Formats.** A [`Biome::Meadow`] layout is written in format 1
 //! ([`LAYOUT_FORMAT_PLAIN`]), with no biome field, so every code made
 //! before biomes existed is still the code of the same layout, byte for
-//! byte, and reads as a meadow. Any other biome is written in format 2
-//! ([`LAYOUT_FORMAT`]): format 1's body and three bits of biome. Each
-//! layout has one spelling: format 2 refuses a meadow. The biome is not in
+//! byte, and reads as a meadow. A biome whose code fits in three bits and
+//! is not meadow (1–7: coast through jungle) is written in format 2
+//! ([`LAYOUT_FORMAT`]): format 1's body and three bits of biome. A biome
+//! past that (harbor, code 8) is format 3 ([`LAYOUT_FORMAT_WIDE`]): the
+//! same body and four bits of biome. Each layout has one spelling: format
+//! 2 refuses a meadow and anything format 3 owns, and format 3 refuses a
+//! biome that already has a format 1 or 2 spelling. The biome is not in
 //! the layout's digest or its proof stamp, so repainting a proven layout
-//! keeps its proof.
+//! keeps its proof. Adding a biome does not change a code that already
+//! existed.
 //!
 //! **Totality.** [`Layout::from_code`] never panics and never allocates
 //! more than a bound: text longer than [`MAX_CODE_CHARS`] is refused before
@@ -85,18 +91,32 @@ pub const DRAFT_PREFIX: &str = "RD";
 /// Either prefix, for finding a code in text.
 pub const CODE_PREFIXES: [&str; 2] = [SHARE_PREFIX, DRAFT_PREFIX];
 
-/// The newest format the bytes are in: format 1's body and a biome. A
-/// decoder reads this and [`LAYOUT_FORMAT_PLAIN`] and refuses any other: a
-/// later format is a new number, and this decoder's job is to say it
-/// cannot read it, not to guess. Independent of `SIM_EPOCH` (DESIGN §9.4).
+/// Format 2: format 1's body and a three-bit biome. Still the spelling of
+/// every biome whose code fits in those bits (1–7). A decoder also reads
+/// [`LAYOUT_FORMAT_PLAIN`] and [`LAYOUT_FORMAT_WIDE`], and refuses any
+/// other: a later format is a new number, and this decoder's job is to say
+/// it cannot read it, not to guess. Independent of `SIM_EPOCH` (DESIGN §9.4).
 pub const LAYOUT_FORMAT: u8 = 2;
 
 /// Format 1, the first: no biome field. Still written for a
 /// [`Biome::Meadow`] layout, so a meadow's code is the code it always was.
 pub const LAYOUT_FORMAT_PLAIN: u8 = 1;
 
+/// Format 3: format 2's body with a four-bit biome, for a code that does
+/// not fit in three bits. Biomes 1–7 stay format 2, so a code written
+/// before this format is byte for byte the same.
+pub const LAYOUT_FORMAT_WIDE: u8 = 3;
+
 /// Bits of the biome field (format 2).
 const BIOME_BITS: u32 = 3;
+
+/// Bits of the biome field (format 3).
+const BIOME_BITS_WIDE: u32 = 4;
+
+/// Whether `b` is written as format 2: a code in `1..8`.
+fn format_two(b: Biome) -> bool {
+    (1..8).contains(&b.code())
+}
 
 /// The longest text [`Layout::from_code`] looks at. The longest code any
 /// structurally valid layout can have ([`MAX_SEGMENTS`] segments of noise
@@ -166,19 +186,19 @@ impl Layout {
     /// without the prefix, base32 or checksum.
     pub fn to_bytes(&self) -> Result<Vec<u8>, CodeError> {
         self.structure().map_err(|_| CodeError::Unencodable)?;
-        Ok(if self.biome == Biome::Meadow {
-            [vec![LAYOUT_FORMAT_PLAIN], encode_body(self, None)].concat()
-        } else {
-            let biome = self.biome.code() as u32;
-            [vec![LAYOUT_FORMAT], encode_body(self, Some(biome))].concat()
-        })
+        let (format, biome) = match self.biome {
+            Biome::Meadow => (LAYOUT_FORMAT_PLAIN, None),
+            b if format_two(b) => (LAYOUT_FORMAT, Some((b.code() as u32, BIOME_BITS))),
+            b => (LAYOUT_FORMAT_WIDE, Some((b.code() as u32, BIOME_BITS_WIDE))),
+        };
+        Ok([vec![format], encode_body(self, biome)].concat())
     }
 
     /// The layout [`Layout::to_bytes`] wrote. Total.
     pub fn from_bytes(bytes: &[u8]) -> Result<Layout, CodeError> {
         match bytes.split_first() {
             None => Err(CodeError::Malformed),
-            Some((&format @ (LAYOUT_FORMAT_PLAIN | LAYOUT_FORMAT), body)) => {
+            Some((&format @ (LAYOUT_FORMAT_PLAIN | LAYOUT_FORMAT | LAYOUT_FORMAT_WIDE), body)) => {
                 decode_body(body, format).ok_or(CodeError::Malformed)
             }
             Some((&format, _)) => Err(CodeError::Format(format)),
@@ -219,9 +239,9 @@ impl Layout {
 
 // ------------------------------------------------------------------ body
 
-/// The packed body; `biome` is format 2's field, written as given (the
-/// tests write numbers no biome has).
-pub(super) fn encode_body(l: &Layout, biome: Option<u32>) -> Vec<u8> {
+/// The packed body. `biome` is `(value, bits)` of the biome field, written
+/// as given (the tests write numbers no biome has, and both widths).
+pub(super) fn encode_body(l: &Layout, biome: Option<(u32, u32)>) -> Vec<u8> {
     let mut b = BitWriter::default();
     let n = l.segments.len();
     b.put(n as u32, COUNT_BITS);
@@ -278,8 +298,8 @@ pub(super) fn encode_body(l: &Layout, biome: Option<u32>) -> Vec<u8> {
             b.put(p.stamp & 0xFFFF, 16);
         }
     }
-    if let Some(v) = biome {
-        b.put(v, BIOME_BITS);
+    if let Some((v, bits)) = biome {
+        b.put(v, bits);
     }
     b.finish()
 }
@@ -391,14 +411,19 @@ fn decode_body(bytes: &[u8], format: u8) -> Option<Layout> {
             })
         }
     };
-    let biome = if format == LAYOUT_FORMAT {
-        // One spelling per layout: a meadow is format 1.
-        match Biome::from_code(r.get(BIOME_BITS)? as u8)? {
-            Biome::Meadow => return None,
-            b => b,
-        }
-    } else {
-        Biome::Meadow
+    let biome = match format {
+        LAYOUT_FORMAT_PLAIN => Biome::Meadow,
+        // One spelling per layout: a meadow is format 1, and a code that
+        // needs four bits is format 3.
+        LAYOUT_FORMAT => match Biome::from_code(r.get(BIOME_BITS)? as u8)? {
+            b if format_two(b) => b,
+            _ => return None,
+        },
+        LAYOUT_FORMAT_WIDE => match Biome::from_code(r.get(BIOME_BITS_WIDE)? as u8)? {
+            b if b.code() >= 8 => b,
+            _ => return None,
+        },
+        _ => return None,
     };
     if !r.rest_is_padding() {
         return None;
@@ -603,14 +628,12 @@ mod tests {
 
     #[test]
     fn another_format_is_named_not_guessed() {
-        let mut bytes = vec![LAYOUT_FORMAT + 1, 0, 0];
+        let unknown = LAYOUT_FORMAT_WIDE + 1;
+        let mut bytes = vec![unknown, 0, 0];
         let crc = crc16(&bytes);
         bytes.extend(crc.to_be_bytes());
         let code = format!("{DRAFT_PREFIX}{}", base32(&bytes));
-        assert_eq!(
-            Layout::from_code(&code),
-            Err(CodeError::Format(LAYOUT_FORMAT + 1))
-        );
+        assert_eq!(Layout::from_code(&code), Err(CodeError::Format(unknown)));
         assert_eq!(Layout::from_bytes(&[]), Err(CodeError::Malformed));
     }
 
