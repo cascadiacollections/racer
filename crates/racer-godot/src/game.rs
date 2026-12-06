@@ -169,6 +169,13 @@ pub struct Racer {
     /// over the save paths until the next launch.
     hold_saves: bool,
     cap: i32,
+    /// Whether the engine is in low-processor mode: on with the menu cap,
+    /// so a frame `redraw` skips is not presented either. On Android the
+    /// engine then skips the buffer swap, and with it the GPU driver's
+    /// fixed cost per frame shown, most of what a still menu spends. The
+    /// cap still paces anything that moves (the engine waits for the longer
+    /// of the two); racing leaves it off and keeps the project's pacing.
+    low_processor: bool,
     /// The root viewport renders direct to the screen, which Godot draws
     /// upside down, so the texture is drawn mirrored (`direct_to_screen`).
     flip_y: bool,
@@ -227,6 +234,7 @@ impl INode2D for Racer {
             platform_cap: 0,
             runs_dir: String::new(),
             cap: -1,
+            low_processor: false,
             flip_y: false,
             audio: Players::default(),
             #[cfg(feature = "profiling")]
@@ -298,14 +306,16 @@ impl INode2D for Racer {
         let fx = self.g.tick(delta, &self.intents);
         let sim_tick_ms = sim_at.elapsed().as_secs_f64() * 1000.0;
         self.apply(fx);
-        let cap = frame_cap(
-            self.g.on_menu(),
-            tighter_cap(self.project_cap, self.platform_cap),
-        );
+        let on_menu = self.g.on_menu();
+        let cap = frame_cap(on_menu, tighter_cap(self.project_cap, self.platform_cap));
         if cap != self.cap {
             self.cross(1);
             Engine::singleton().set_max_fps(cap);
             self.cap = cap;
+        }
+        if on_menu != self.low_processor {
+            self.low_processor = on_menu;
+            Os::singleton().set_low_processor_usage_mode(on_menu);
         }
         let rendered = self.redraw.due(self.g.busy());
         if rendered {
