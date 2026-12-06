@@ -66,6 +66,11 @@ pub mod track_store;
 
 struct RacerExtension;
 
+// SAFETY: gdext cannot check code outside Rust, so `ExtensionLibrary` makes
+// the implementor answerable for it (godot-core `init`, "Safety"). Here that
+// is this project's GDScript and addons, which only call the exported classes'
+// public methods. The safeguard level is gdext's default, not `disengaged`,
+// and no other loaded extension defines these class names.
 #[gdextension]
 unsafe impl ExtensionLibrary for RacerExtension {
     fn on_stage_init(stage: InitStage) {

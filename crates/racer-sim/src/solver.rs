@@ -572,7 +572,11 @@ pub fn check(untimed: &Track, rules: &Rules, drift_repairs: u32, cost: &mut u64)
     if best.race.phase() != Phase::Finished {
         return Checked::Failed(Failure::PerfectFailed);
     }
-    let perfect_left = *best.race.margins().last().unwrap();
+    let perfect_left = *best
+        .race
+        .margins()
+        .last()
+        .expect("a finished race has crossed every gate, so it has a margin");
     let human_ticks = cal.finishes[cal.finishes.len() / 2];
     let gap = (human_ticks as f64 - best.race.tick() as f64) / best.race.tick() as f64;
     if strict {
@@ -653,7 +657,7 @@ pub fn check(untimed: &Track, rules: &Rules, drift_repairs: u32, cost: &mut u64)
         if passes < effort.passes {
             let section = (0..short.len())
                 .max_by_key(|&k| (short[k], usize::MAX - k))
-                .unwrap();
+                .expect("`short` has one entry per section, at least one");
             return Checked::Failed(Failure::Margins { passes, section });
         }
     }

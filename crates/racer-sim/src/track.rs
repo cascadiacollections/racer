@@ -297,7 +297,9 @@ impl Track {
             "checkpoints must ascend: {checkpoints:?}"
         );
         assert!(
-            (*checkpoints.last().unwrap() as usize) < segments.len(),
+            checkpoints
+                .last()
+                .is_some_and(|&last| (last as usize) < segments.len()),
             "the finish line is past the end of the track"
         );
         objects.sort_by_key(|o| o.seg);
