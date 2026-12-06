@@ -31,10 +31,14 @@ Do not compare those notes with a desktop `--racer-bench`.
 ## iPhone
 
 The low-end phone is the iPhone SE (2nd generation). Setup is
-[profiling-ios.md](../profiling-ios.md). The release template is not in git.
+[profiling-ios.md](../profiling-ios.md). The stripped release template is
+not in git. `just ios release` still exports: `prepare-ios` uses a local
+`just ios-template` zip when one exists, and otherwise the official Godot
+4.7.2 template, and it says which.
 
-1. On a Mac with Xcode: `just ios-template`. That writes
-   `build/godot-templates/ios.zip`. The first run compiles Godot.
+1. On a Mac with Xcode, optional: `just ios-template`. That compiles Godot
+   and writes `build/godot-templates/ios.zip`. Skip it to measure the
+   official template instead.
 2. `just ios release`, then launch on the phone.
 3. Cold start. The log should show the sim epoch and must not show the
    missing-class panic. The renderer line from `--racer-bench` should say
@@ -47,7 +51,8 @@ The low-end phone is the iPhone SE (2nd generation). Setup is
    run file should still be there.
 
 `just ios` without `release` stays on the official debug template and does
-not need `ios.zip`.
+not need `ios.zip`. A release export that printed the official-template
+warning is not the stripped engine.
 
 Record which template zip you used (its sha256 if you have it), the phone,
 iOS version, the bench mean/p95/p99, and the worst thermal state. Those are

@@ -252,9 +252,11 @@ testflight *args:
 # The iOS preset's application/min_ios_version; the library is built for the same floor.
 ios_min := "16.0"
 
-# Stripped iOS release template (macOS, Xcode). Writes build/godot-templates/ios.zip
-# and points the iOS preset's custom_template/release at it. Debug exports stay
-# on the official template. Not the Android key: docs/perf/templates.md.
+# Stripped iOS release template (macOS, Xcode). Writes
+# build/godot-templates/ios.zip and ios-stripped.zip. Release exports use that
+# zip when it is present; otherwise `prepare-ios` copies the official Godot
+# 4.7.2 template into the same path and says so. Debug exports stay on the
+# official template. Not the Android key: docs/perf/templates.md.
 ios-template *args:
     python3 tools/godot_template.py build-ios {{ args }}
 
@@ -268,9 +270,11 @@ ios-lib profile="debug":
 ios-project profile="debug": build (ios-lib profile)
     #!/usr/bin/env bash
     set -euo pipefail
-    if [ "{{ profile }}" = "release" ] && [ ! -f build/godot-templates/ios.zip ]; then
-        echo "error: release iOS export uses ./build/godot-templates/ios.zip; run 'just ios-template' first" >&2
-        exit 1
+    if [ "{{ profile }}" = "release" ]; then
+        # Pinned stripped zip, a local ios-template build, or the official
+        # template with a warning. The preset's custom_template/release is
+        # this path, so the file has to exist before Godot exports.
+        python3 tools/godot_template.py prepare-ios
     fi
     rm -rf build/ios && mkdir -p build/ios
     bash tools/godot_headless.sh --frame-delay 800 --import

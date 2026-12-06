@@ -1,0 +1,290 @@
+"""The iOS release export's template, icon, and TestFlight notes.
+
+prepare-ios is what `just testflight` and `just ios release` run before
+Godot exports. These tests never download a template or talk to Apple.
+"""
+
+import contextlib
+import io
+import json
+import os
+import struct
+import subprocess
+import sys
+import tempfile
+import unittest
+import zipfile
+from collections.abc import Callable
+from pathlib import Path
+from unittest import mock
+
+import build_site
+import godot_template as gt
+import testflight as tf
+
+ROOT = Path(__file__).resolve().parent.parent
+
+
+def tiny_zip(path: Path, payload: bytes) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with zipfile.ZipFile(path, "w") as archive:
+        archive.writestr("payload.txt", payload)
+
+
+def png_header(path: Path) -> tuple[int, int, int, bool]:
+    """Width, height, colour type, and whether a tRNS chunk is present."""
+    data = path.read_bytes()
+    if data[:8] != b"\x89PNG\r\n\x1a\n":
+        raise AssertionError(f"{path} is not a PNG")
+    i = 8
+    width = height = colour = 0
+    trns = False
+    while i < len(data):
+        length = struct.unpack(">I", data[i : i + 4])[0]
+        tag = data[i + 4 : i + 8]
+        body = data[i + 8 : i + 8 + length]
+        if tag == b"IHDR":
+            width, height, _depth, colour = struct.unpack(">IIBB", body[:10])
+        elif tag == b"tRNS":
+            trns = True
+        elif tag == b"IEND":
+            break
+        i += 12 + length
+    return width, height, colour, trns
+
+
+class TemplateTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self._env = os.environ.copy()
+        os.environ.pop("STRIPPED_ENGINE", None)
+        self.tmp = tempfile.TemporaryDirectory()
+        self.out = Path(self.tmp.name) / "out"
+        self.stock = Path(self.tmp.name) / "templates" / "ios.zip"
+        tiny_zip(self.stock, b"official")
+        self.fetched: list[Path] = []
+
+    def tearDown(self) -> None:
+        os.environ.clear()
+        os.environ.update(self._env)
+        self.tmp.cleanup()
+
+    def fetch(self, _lock: dict, _dest: Path) -> bool:
+        self.fetched.append(_dest)
+        return False
+
+    def stock_fn(self, _dry_run: bool) -> tuple[Path | None, bool]:
+        return (self.stock if self.stock.is_file() else None), False
+
+    def prepare(
+        self,
+        lock: dict,
+        *,
+        dry_run: bool = False,
+        require: bool = False,
+        fetch: Callable[[dict, Path], bool] | None = None,
+        stock: Callable[[bool], tuple[Path | None, bool]] | None = None,
+    ) -> str:
+        return gt.prepare_ios(
+            self.out,
+            lock=lock,
+            dry_run=dry_run,
+            require=require,
+            fetch=self.fetch if fetch is None else fetch,
+            stock=self.stock_fn if stock is None else stock,
+        )
+
+    def test_android_lock_key_is_unchanged(self) -> None:
+        lock = json.loads((ROOT / "tools" / "godot_templates.lock.json").read_text(encoding="utf-8"))
+        self.assertEqual(gt.key(), lock["key"])
+        self.assertIsNone(lock["ios"]["sha256"])
+
+    def test_unpinned_export_uses_the_official_template_and_says_so(self) -> None:
+        with mock.patch("sys.stderr") as err:
+            kind = self.prepare({"ios": {"sha256": None}})
+        text = "".join(call.args[0] for call in err.write.call_args_list)
+        self.assertEqual(kind, "official")
+        self.assertIn("official", text.lower())
+        self.assertIn("not racer's stripped", text)
+        self.assertEqual((self.out / "ios.zip").read_bytes(), self.stock.read_bytes())
+        self.assertEqual((self.out / "ios.zip.kind").read_text(encoding="utf-8").strip(), "official")
+        self.assertEqual(self.fetched, [])
+
+    def test_dry_run_prints_the_fallback_and_writes_nothing(self) -> None:
+        with contextlib.redirect_stderr(io.StringIO()):
+            kind = self.prepare({"ios": {}}, dry_run=True)
+        self.assertEqual(kind, "official")
+        self.assertFalse(self.out.exists())
+        self.assertEqual(self.fetched, [])
+
+    def test_a_local_build_is_kept_when_nothing_is_pinned(self) -> None:
+        tiny_zip(self.out / "ios.zip", b"local-build")
+        kind = self.prepare({"ios": {"sha256": None}})
+        self.assertEqual(kind, "local")
+        self.assertIn(b"local-build", (self.out / "ios.zip").read_bytes())
+        self.assertEqual((self.out / "ios.zip.kind").read_text(encoding="utf-8").strip(), "local")
+
+    def test_ios_stripped_zip_is_copied_into_the_preset_path(self) -> None:
+        tiny_zip(self.out / "ios-stripped.zip", b"from-build-ios")
+        kind = self.prepare({"ios": {"sha256": None}})
+        self.assertEqual(kind, "local")
+        self.assertIn(b"from-build-ios", (self.out / "ios.zip").read_bytes())
+
+    def test_a_matching_pin_wins_over_the_official_template(self) -> None:
+        tiny_zip(self.out / "ios.zip", b"pinned-bytes")
+        digest = gt.sha256(self.out / "ios.zip")
+        kind = self.prepare({"ios": {"sha256": digest}, "release": "godot-templates-test"})
+        self.assertEqual(kind, "pinned")
+        self.assertIn(b"pinned-bytes", (self.out / "ios.zip").read_bytes())
+        self.assertEqual(self.fetched, [])
+
+    def test_an_unmarked_zip_is_kept_when_a_pin_cannot_be_fetched(self) -> None:
+        tiny_zip(self.out / "ios.zip", b"old-build-ios")
+        with contextlib.redirect_stderr(io.StringIO()):
+            kind = self.prepare({"ios": {"sha256": "ef" * 32}, "release": "missing"})
+        self.assertEqual(kind, "official")
+        self.assertIn(b"old-build-ios", (self.out / "ios-stripped.zip").read_bytes())
+        self.assertEqual((self.out / "ios.zip").read_bytes(), self.stock.read_bytes())
+
+    def test_a_missed_pin_falls_back_and_keeps_the_local_build(self) -> None:
+        tiny_zip(self.out / "ios.zip", b"local-build")
+        (self.out / "ios.zip.kind").write_text("local\n", encoding="utf-8")
+        with contextlib.redirect_stderr(io.StringIO()):
+            kind = self.prepare(
+                {"ios": {"sha256": "ab" * 32}, "release": "godot-templates-missing"}
+            )
+        self.assertEqual(kind, "official")
+        self.assertEqual((self.out / "ios.zip").read_bytes(), self.stock.read_bytes())
+        self.assertIn(b"local-build", (self.out / "ios-stripped.zip").read_bytes())
+        self.assertEqual(len(self.fetched), 1)
+
+    def test_stripped_engine_off_uses_the_official_template(self) -> None:
+        tiny_zip(self.out / "ios.zip", b"local-build")
+        (self.out / "ios.zip.kind").write_text("local\n", encoding="utf-8")
+        os.environ["STRIPPED_ENGINE"] = "off"
+        with contextlib.redirect_stderr(io.StringIO()):
+            kind = self.prepare({"ios": {"sha256": None}})
+        self.assertEqual(kind, "official")
+        self.assertEqual((self.out / "ios.zip").read_bytes(), self.stock.read_bytes())
+        self.assertTrue((self.out / "ios-stripped.zip").is_file())
+
+    def test_require_refuses_the_official_fallback(self) -> None:
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            self.prepare({"ios": {"sha256": None}}, require=True)
+        self.assertFalse((self.out / "ios.zip").exists())
+
+    def test_a_bad_pin_is_an_error(self) -> None:
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            self.prepare({"ios": {"sha256": "not-a-hash"}})
+
+    def test_pinned_dry_run_does_not_download_or_write(self) -> None:
+        kind = self.prepare(
+            {"ios": {"sha256": "cd" * 32}, "release": "godot-templates-test"},
+            dry_run=True,
+        )
+        self.assertEqual(kind, "official")
+        self.assertFalse((self.out / "ios.zip").exists())
+        self.assertEqual(self.fetched, [])
+
+    def test_cli_dry_run_uses_an_installed_official_template(self) -> None:
+        templates = Path(self.tmp.name) / "installed"
+        tiny_zip(templates / "ios.zip", b"installed-official")
+        out = Path(self.tmp.name) / "cli-out"
+        env = os.environ.copy()
+        env["GODOT_TEMPLATES"] = str(templates)
+        env.pop("STRIPPED_ENGINE", None)
+        proc = subprocess.run(
+            [sys.executable, str(ROOT / "tools" / "godot_template.py"), "prepare-ios", "--dry-run", "--out", str(out)],
+            cwd=ROOT,
+            env=env,
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("official", proc.stderr.lower())
+        self.assertFalse(out.exists())
+
+
+class IconAndNotesTests(unittest.TestCase):
+    def test_the_app_store_icon_is_opaque_1024_and_uses_the_game_palette(self) -> None:
+        icon = ROOT / "art" / "icon_1024.png"
+        width, height, colour, trns = png_header(icon)
+        self.assertEqual((width, height), (1024, 1024))
+        # Colour type 2 is truecolor RGB. Apple rejects an alpha channel.
+        self.assertEqual(colour, 2)
+        self.assertFalse(trns)
+        allowed = set(build_site.PAL)
+        data = icon.read_bytes()
+        # Decode only enough to know the pixels are the game's colours.
+        # The file is filter-0 RGB, written by the same layout the test checks.
+        import zlib
+        i = 8
+        idat = b""
+        while i < len(data):
+            length = struct.unpack(">I", data[i : i + 4])[0]
+            tag = data[i + 4 : i + 8]
+            body = data[i + 8 : i + 8 + length]
+            if tag == b"IDAT":
+                idat += body
+            elif tag == b"IEND":
+                break
+            i += 12 + length
+        raw = zlib.decompress(idat)
+        stride = 1 + 1024 * 3
+        self.assertEqual(len(raw), 1024 * stride)
+        saw_red = False
+        for y in range(1024):
+            row = raw[y * stride : (y + 1) * stride]
+            self.assertEqual(row[0], 0)
+            for x in range(0, 1024 * 3, 3):
+                pixel = tuple(row[1 + x : 4 + x])
+                self.assertIn(pixel, allowed)
+                if pixel == (204, 50, 54):
+                    saw_red = True
+        self.assertTrue(saw_red)
+        # Full-bleed square: the corners are scene pixels, not a transparent
+        # rounded mask. Top-left is sky.
+        self.assertEqual(tuple(raw[1:4]), (68, 116, 196))
+
+    def test_the_ios_preset_points_at_that_icon_and_keeps_the_app_record(self) -> None:
+        preset = (ROOT / "export_presets.cfg").read_text(encoding="utf-8")
+        self.assertIn('icons/app_store_1024x1024="res://art/icon_1024.png"', preset)
+        self.assertIn('icons/icon_1024x1024="res://art/icon_1024.png"', preset)
+        self.assertNotIn("favicon.png", preset)
+        self.assertIn('application/icon_interpolation=0', preset)
+        self.assertIn('custom_template/release="./build/godot-templates/ios.zip"', preset)
+        self.assertIn('application/bundle_identifier="com.cascadiacollections.racer"', preset)
+        self.assertEqual(preset.count('application/app_store_team_id="9L45FNA7XM"'), 1)
+        self.assertEqual(tf.BUNDLE, "com.cascadiacollections.racer")
+        self.assertEqual(tf.IOS_MIN, "16.0")
+        self.assertEqual(tf.IOS_TARGET, "aarch64-apple-ios")
+        gdext = (ROOT / "racer.gdextension").read_text(encoding="utf-8")
+        self.assertIn(
+            'ios.release = "res://target/aarch64-apple-ios/release/libracer_godot.dylib"',
+            gdext,
+        )
+        just = (ROOT / "Justfile").read_text(encoding="utf-8")
+        self.assertIn('ios_min := "16.0"', just)
+        self.assertIn("godot_template.py prepare-ios", just)
+        self.assertNotIn("run 'just ios-template' first", just)
+
+    def test_what_to_test_is_the_text_the_upload_reads(self) -> None:
+        notes = tf.read_what_to_test()
+        self.assertGreaterEqual(len(notes), 80)
+        self.assertLessEqual(len(notes), tf.WHAT_TO_TEST_MAX)
+        self.assertIn("START", notes)
+        self.assertIn("DAILY", notes)
+        self.assertIn("RESUME", notes)
+        self.assertEqual(tf.WHAT_TO_TEST, ROOT / "ios" / "WhatToTest.en-US.txt")
+
+    def test_short_notes_are_refused(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "WhatToTest.en-US.txt"
+            path.write_text("test\n", encoding="utf-8")
+            with mock.patch.object(tf, "WHAT_TO_TEST", path):
+                with self.assertRaises(SystemExit):
+                    tf.read_what_to_test()
+
+
+if __name__ == "__main__":
+    unittest.main()

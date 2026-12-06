@@ -45,8 +45,11 @@ release.
 
 The iOS preset's `custom_template/release` is
 `./build/godot-templates/ios.zip`. Debug exports leave the custom template
-empty and keep the official one. `just ios release` refuses to export until
-the zip exists.
+empty and keep the official one. `just ios release` and `just testflight`
+run `prepare-ios` first. That uses this zip when it is the pinned build or
+a local `just ios-template` product, and otherwise copies in the official
+4.7.2 `ios.zip` and prints a warning. The export no longer stops just
+because the stripped zip was never built.
 
 The zip is the official 4.7.2 `ios.zip` (sha512 of
 `Godot_v4.7.2-stable_export_templates.tpz` pinned in the script) with
@@ -71,8 +74,9 @@ them there would orphan the pinned Android engine.
 `tools/godot_templates.lock.json` still pins the Android library's sha256.
 `ios.sha256` is JSON `null`. `godot_template.py check` prints that and still
 exits 0. A null hash is not a stand-in for a build-id: there is no iOS
-binary in this environment to hash. Filling it in is `lock --release` after
-a published zip, which is a later commit.
+binary in this environment to hash. Until a published zip is pinned,
+release exports fall back to the official template (`prepare-ios`). Filling
+the hash in is `lock --release` after a published zip, which is a later commit.
 
 ## Linux, for a desktop boot
 

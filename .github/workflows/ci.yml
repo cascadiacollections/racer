@@ -314,6 +314,10 @@ jobs:
         run: python3 -m unittest discover -s tools -p test_android_simpleperf.py -v
       - name: test the profiling runner's preset and log reading
         run: python3 -m unittest discover -s tools -p test_android_profile.py -v
+      # iOS release exports need a template at the preset path, an opaque
+      # 1024 icon, and TestFlight notes. None of this contacts Apple.
+      - name: test the iOS release template, icon, and beta notes
+        run: python3 -m unittest discover -s tools -p test_ios_release.py -v
 
   deny:
     name: cargo-deny
