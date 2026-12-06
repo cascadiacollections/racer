@@ -408,12 +408,10 @@ impl Game {
         }
     }
 
-    /// Start a try of `day`'s daily run.
+    /// Start a try of `day`'s daily run. The try is counted when its first
+    /// race begins ([`Game::begin_race`]): a road refused before or while
+    /// it builds starts nothing, so it is no try.
     fn start_daily(&mut self, day: u64) {
-        self.attempt = self.daily_record.start(day);
-        self.fx.push(Effect::SaveDaily {
-            text: self.daily_record.encode(),
-        });
         self.start_seed(daily::daily_seed(day), false);
         // A road already refused never leaves the title, so it is not a
         // daily in progress.
@@ -588,9 +586,19 @@ impl Game {
     /// `key` could not be proved. The first track of a run being built sends
     /// the player back to the title; a fork stays up so the other road can
     /// still be taken.
+    ///
+    /// The note is for a road of the run on screen, or of the one being
+    /// built: a refused prefetch (today's daily, from the title) is kept,
+    /// and said only when that run is asked for.
     fn refuse_road(&mut self, key: Key) {
         self.unproven.insert(key);
-        self.road_note = Some("COULD NOT PROVE THIS ROAD".into());
+        let ours = match &self.run {
+            Some(run) => self.custom.is_none() && run.run_seed() == key.0,
+            None => self.mode == Mode::Building && self.seed == key.0,
+        };
+        if ours {
+            self.road_note = Some("COULD NOT PROVE THIS ROAD".into());
+        }
         self.fx.push(Effect::Redraw);
         self.editor.fork_refused(key);
         if self.mode == Mode::Building && key == (self.seed, 0, 0) {
@@ -1088,6 +1096,14 @@ impl Game {
             self.road_note = Some("COULD NOT PROVE THIS ROAD".into());
             self.fx.push(Effect::Redraw);
             return;
+        }
+        // The first race of a daily is a try of it: counted and saved now,
+        // and its number names the run file.
+        if let (0, Some(day), None) = (index, self.daily, &self.demo) {
+            self.attempt = self.daily_record.start(day);
+            self.fx.push(Effect::SaveDaily {
+                text: self.daily_record.encode(),
+            });
         }
         let Some(key) = self.track_key() else { return };
         let Some(run) = &self.run else { return };
@@ -1942,6 +1958,63 @@ mod tests {
         assert_eq!(g.mode, Mode::Title);
         assert!(g.run.is_none(), "a refused daily is not raced");
         assert_eq!(g.daily, None);
+        assert_eq!(g.road_note.as_deref(), Some("COULD NOT PROVE THIS ROAD"));
+    }
+
+    #[test]
+    fn a_refused_daily_is_not_a_try() {
+        // Refused before it was asked for (the road is known bad) or while
+        // it was building: either way no race started, so no try is
+        // counted or saved, and the next real try is the day's first.
+        let mut g = game(30.0);
+        let day = 20_744;
+        g.unproven.insert((daily::daily_seed(day), 0, 0));
+        g.start_daily(day);
+        assert!(g.run.is_none());
+        assert_eq!(g.daily_record.on(day).tries, 0);
+        assert!(!g.fx.iter().any(|e| matches!(e, Effect::SaveDaily { .. })));
+
+        let mut g = Game::new(Box::new(RefusesOnce::default()));
+        g.start_daily(day);
+        assert_eq!(g.mode, Mode::Building);
+        frame(&mut g, vec![], vec![]);
+        assert_eq!(g.mode, Mode::Title, "the builder refused the first road");
+        assert_eq!(g.daily_record.on(day).tries, 0);
+
+        // A daily that does start is one try, saved, and names its file.
+        let mut g = game(30.0);
+        g.start_daily(day);
+        let mut fx = std::mem::take(&mut g.fx);
+        while g.mode == Mode::Building {
+            fx.extend(frame(&mut g, vec![], vec![]));
+        }
+        assert_eq!(g.mode, Mode::Racing);
+        assert_eq!(g.daily_record.on(day).tries, 1);
+        assert_eq!(g.attempt, 0);
+        let saved: Vec<_> = fx
+            .iter()
+            .filter(|e| matches!(e, Effect::SaveDaily { .. }))
+            .collect();
+        assert_eq!(saved.len(), 1, "one try, saved once");
+    }
+
+    #[test]
+    fn a_refused_prefetch_says_nothing_about_a_road_nobody_asked_for() {
+        // The title prefetches today's daily; a refusal there is not a road
+        // the player picked, so the title does not announce it. The refusal
+        // is still kept, and said when the daily is started.
+        let mut g = Game::new(Box::new(RefusesOnce::default()));
+        let i = Intents {
+            window: (1080, 2400),
+            today: Some(20_744),
+            ..Intents::default()
+        };
+        g.tick(1.0 / 60.0, &i);
+        g.tick(1.0 / 60.0, &i);
+        assert_eq!(g.mode, Mode::Title);
+        assert!(g.road_refused((daily::daily_seed(20_744), 0, 0)));
+        assert_eq!(g.road_note, None);
+        g.start_daily(20_744);
         assert_eq!(g.road_note.as_deref(), Some("COULD NOT PROVE THIS ROAD"));
     }
 
