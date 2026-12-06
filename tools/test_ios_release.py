@@ -99,7 +99,7 @@ class TemplateTests(unittest.TestCase):
         self.assertEqual(gt.key(), lock["key"])
         self.assertEqual(gt.ios_key(), lock["ios"]["key"])
         self.assertEqual(lock["ios"]["release"], gt.ios_release_tag(lock["ios"]["key"]))
-        self.assertIsNone(lock["ios"]["sha256"])
+        self.assertRegex(lock["ios"]["sha256"], r"^[0-9a-f]{64}$")
         # The iOS recipe is not part of the Android key.
         self.assertNotEqual(gt.ios_key(), gt.key())
 
