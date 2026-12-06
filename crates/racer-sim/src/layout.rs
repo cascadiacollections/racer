@@ -500,12 +500,12 @@ impl Layout {
                 out.push(Problem::ObjectOffRoad(i as u32));
             }
         }
-        let finish = *self
+        let finish_seg = *self
             .checkpoints
             .last()
             .expect("structure() passed, so there is at least one gate")
-            as f64
-            * SEG_LEN;
+            as usize;
+        let finish = finish_seg as f64 * SEG_LEN;
         let (vmin, vmax) = TRAFFIC_SPEED_DMS;
         for (i, c) in self.traffic.iter().enumerate() {
             let i = i as u32;
@@ -524,7 +524,6 @@ impl Layout {
         // A corner that starts before the finish is driven up to it, and
         // its flag past the line is part of it; one that starts at or past
         // the line is never driven.
-        let finish_seg = *self.checkpoints.last().unwrap() as usize;
         let drift = |i: usize| self.segments[i].has(flags::DRIFT_REQ);
         for i in finish_seg..n {
             if drift(i) && !drift(i - 1) {
