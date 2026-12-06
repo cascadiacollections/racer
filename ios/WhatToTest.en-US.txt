@@ -1,0 +1,12 @@
+Racer Dev is a portrait retro racer for iPhone and iPad on iOS 16 or later. Hold the phone in portrait. This is a development build.
+
+From the title, START begins a run, DAILY is today's course, TRACKS picks one, and DEMO watches the bot drive. On the road the arrows steer, and the other buttons brake and drift. Presses on the black bars should not steer.
+
+Please try:
+- Drive one track to the finish, using the brake and a drift.
+- After a finish, pick a fork, then RETRY. A ghost of the earlier run should be on the road.
+- Open DAILY, leave the app, and come back. Today's tries and best should still be there.
+- Leave a race so RESUME shows, force quit, and open the app again. RESUME should restore the run.
+- The game should stay audible with the silent switch on.
+
+Please note a crash, a screen that sticks, steering from the black bars, or a race that hitches. Saves stay on this device.

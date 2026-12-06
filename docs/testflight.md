@@ -14,7 +14,23 @@ just testflight
 just testflight --upload
 ```
 
-The default command creates a signed release archive under `build/testflight/<UTC build number>/`. `--upload` additionally sends it to App Store Connect with `testFlightInternalTestingOnly=true`, so it is limited to internal testers. Build numbers use UTC days since 2020, hour, and minute, fitting Apple’s four/two/two digit limits. Allow a minute between builds or use `--build-number` to provide a higher value. After Apple processes the upload, install through TestFlight using the Apple Account in your internal group. Builds expire after 90 days.
+`--check` confirms Xcode, Godot 4.7.2, the team id, the What to Test notes, and which iOS template the export will use. It does not build and it does not contact Apple. The default command creates a signed release archive under `build/testflight/<UTC build number>/`. `--upload` additionally sends it to App Store Connect with `testFlightInternalTestingOnly=true`, so it is limited to internal testers. Build numbers use UTC days since 2020, hour, and minute, fitting Apple’s four/two/two digit limits. Allow a minute between builds or use `--build-number` to provide a higher value. After Apple processes the upload, install through TestFlight using the Apple Account in your internal group. Builds expire after 90 days.
+
+## Release template
+
+The iOS preset's `custom_template/release` is `./build/godot-templates/ios.zip`. `just testflight` and `just ios release` run `python3 tools/godot_template.py prepare-ios` before exporting, which fills that path:
+
+1. The zip whose sha256 is `ios.sha256` in `tools/godot_templates.lock.json`, from a local file or from that lock's GitHub release.
+2. Otherwise a local `just ios-template` build (`ios-stripped.zip`, or an `ios.zip` it already wrote).
+3. Otherwise the official Godot 4.7.2 `ios.zip` (the editor's installed export templates, or the sha512-pinned download), with a warning that this is not the stripped engine.
+
+`ios.sha256` is null until a stripped iOS zip is published and pinned, so a Mac that has not compiled Godot uses the official template. `STRIPPED_ENGINE=off` forces that too. `--require` makes the fallback an error. Debug exports (`just ios`) never use this zip.
+
+The Rust library is still built for `aarch64-apple-ios` and `racer.gdextension` maps `ios.release` at `target/aarch64-apple-ios/release/libracer_godot.dylib`. The export refuses to continue if that framework is missing.
+
+## What to Test
+
+`ios/WhatToTest.en-US.txt` is the note testers should see. The command reads it and refuses to archive when it is missing or too short. `xcodebuild -exportArchive` does not send the field to App Store Connect, so after Apple finishes processing, paste that text into the build's TestFlight **What to Test** box before submitting it for Beta App Review. The same text is printed at the end of the archive and copied to `build/testflight/<build number>/WhatToTest.en-US.txt`.
 
 Xcode manages signing and provisioning through its existing account. No credentials or signing keys are committed. These commands do not publish an App Store release. For quick device development, `just ios` builds, signs and installs on a connected iPhone; for frame-time profiling and the soak benchmark, see [profiling-ios.md](profiling-ios.md).
 
@@ -24,6 +40,6 @@ Initial upload verified on October 25, 2026: build `2489.23.11`. Apple accepted 
 
 ## Public beta
 
-Upload with `just testflight --upload --external` to allow external testing. The default upload remains internal-only. After Apple processing, add the build to the **Public Beta** external group and submit it for Beta App Review. External testers can install after approval.
+Upload with `just testflight --upload --external` to allow external testing. The default upload remains internal-only. After Apple processing, paste `ios/WhatToTest.en-US.txt` into **What to Test**, add the build to the **Public Beta** external group, and submit it for Beta App Review. External testers can install after approval.
 
 Public invitation: https://testflight.apple.com/join/9USbkcSq

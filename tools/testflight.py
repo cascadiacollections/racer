@@ -1,5 +1,13 @@
 #!/usr/bin/env python3
-"""Build a signed iOS archive; optionally upload for TestFlight testing."""
+"""Build a signed iOS archive; optionally upload for TestFlight testing.
+
+What to Test is read from ios/WhatToTest.en-US.txt. xcodebuild's upload
+does not send that field to App Store Connect; the text is checked, copied
+next to the archive, and printed so it can be pasted after Apple processes
+the build. The release export's custom template is resolved first
+(tools/godot_template.py prepare-ios): a pinned or locally built stripped
+ios.zip, or the official Godot 4.7.2 template with a warning.
+"""
 import argparse
 import datetime
 import os
@@ -15,9 +23,40 @@ APP = "Racer"
 CRATE = "racer-godot"
 LIB = "libracer_godot"
 BUNDLE = "com.cascadiacollections.racer"
+# export_presets.cfg application/min_ios_version, and Justfile ios_min.
+IOS_MIN = "16.0"
+IOS_TARGET = "aarch64-apple-ios"
+WHAT_TO_TEST = ROOT / "ios" / "WhatToTest.en-US.txt"
+# App Store Connect rejects a longer What to Test field.
+WHAT_TO_TEST_MAX = 4000
 
 def run(*args, **kwargs):
     subprocess.run([str(arg) for arg in args], cwd=ROOT, check=True, **kwargs)
+
+
+def read_what_to_test() -> str:
+    """The TestFlight What to Test text. Empty or overlong notes fail the build."""
+    try:
+        rel = WHAT_TO_TEST.relative_to(ROOT)
+    except ValueError:
+        rel = WHAT_TO_TEST
+    if not WHAT_TO_TEST.is_file():
+        raise SystemExit(f"error: missing TestFlight What to Test notes: {rel}")
+    text = WHAT_TO_TEST.read_text(encoding="utf-8").strip()
+    if len(text) < 80:
+        raise SystemExit(f"error: {rel} is too short to show testers what to try")
+    if len(text) > WHAT_TO_TEST_MAX:
+        raise SystemExit(
+            f"error: {rel} is {len(text)} characters; Apple allows {WHAT_TO_TEST_MAX}"
+        )
+    return text
+
+
+def prepare_ios_template(dry_run: bool) -> None:
+    args = ["python3", "tools/godot_template.py", "prepare-ios"]
+    if dry_run:
+        args.append("--dry-run")
+    run(*args)
 
 def default_build_number():
     now = datetime.datetime.now(datetime.timezone.utc)
@@ -48,16 +87,21 @@ def main():
     if not re.fullmatch(r"[1-9][0-9]{0,3}(?:\.[0-9]{1,2}){0,2}", args.build_number):
         parser.error("Build number must have a positive major of up to four digits and up to two components of two digits")
     run("xcodebuild", "-version")
+    notes = read_what_to_test()
     print(f"{APP}: {BUNDLE}; team {team}; build {args.build_number}", flush=True)
+    print(f"What to Test: {WHAT_TO_TEST.relative_to(ROOT)} ({len(notes)} characters)", flush=True)
     if args.check:
+        prepare_ios_template(dry_run=True)
         return
+    # Resolve ios.zip before the Rust build so a missing template fails first.
+    # Release exports name this path; without it Godot stops.
+    prepare_ios_template(dry_run=False)
     cargo = subprocess.check_output(["rustup", "which", "cargo"], cwd=ROOT, text=True).strip()
     rustc = subprocess.check_output(["rustup", "which", "rustc"], cwd=ROOT, text=True).strip()
-    # The iOS preset's application/min_ios_version (Justfile ios_min).
-    env = dict(os.environ, RUSTC=rustc, IPHONEOS_DEPLOYMENT_TARGET="16.0")
-    run("rustup", "target", "add", "aarch64-apple-ios")
+    env = dict(os.environ, RUSTC=rustc, IPHONEOS_DEPLOYMENT_TARGET=IOS_MIN)
+    run("rustup", "target", "add", IOS_TARGET)
     run(cargo, "build", "-p", CRATE, env=env)
-    run(cargo, "build", "--release", "-p", CRATE, "--target", "aarch64-apple-ios", env=env)
+    run(cargo, "build", "--release", "-p", CRATE, "--target", IOS_TARGET, env=env)
     stage = ROOT / "build" / "testflight" / args.build_number
     stage.mkdir(parents=True, exist_ok=False)
     project = stage / "project"
@@ -83,6 +127,16 @@ def main():
         f"PRODUCT_BUNDLE_IDENTIFIER={BUNDLE}", "CODE_SIGN_STYLE=Automatic", "CODE_SIGN_IDENTITY=Apple Development",
         "PROVISIONING_PROFILE_SPECIFIER=", "archive")
     print(f"Archive: {archive}", flush=True)
+    staged_notes = stage / "WhatToTest.en-US.txt"
+    staged_notes.write_text(notes + "\n", encoding="utf-8")
+    print(f"What to Test for build {args.build_number} ({staged_notes.relative_to(ROOT)}):", flush=True)
+    print(notes, flush=True)
+    print(
+        "xcodebuild uploads the archive only. After Apple finishes processing, "
+        "paste the text above into the build's TestFlight What to Test field "
+        "before submitting it for Beta App Review.",
+        flush=True,
+    )
     if args.upload:
         options = stage / "ExportOptions.plist"
         with options.open("wb") as f:
