@@ -758,6 +758,9 @@ impl Game {
         let pause = any(bind::PAUSE, bind::PAD_PAUSE);
 
         if self.settings {
+            // Redrawn when input arrived (above) or a setting changed, not
+            // every frame: a still settings screen presents nothing.
+            let before = (self.modern_touch, self.touch_pad, self.haptics);
             if self.touch.pressed(Action::ToggleControls) {
                 self.modern_touch = !self.modern_touch;
                 self.touch.release_all();
@@ -781,7 +784,9 @@ impl Game {
                 self.settings = false;
                 self.touch.release_all();
             }
-            self.fx.push(Effect::Redraw);
+            if !self.settings || before != (self.modern_touch, self.touch_pad, self.haptics) {
+                self.fx.push(Effect::Redraw);
+            }
             return;
         }
         if self.touch.pressed(Action::Settings) && (self.mode == Mode::Title || self.paused) {
@@ -1526,6 +1531,33 @@ mod tests {
         assert_eq!(g.run.as_ref().unwrap().phase(), RunPhase::Lost);
         frame(&mut g, vec![Event::Key(K::Space)], vec![]);
         assert_eq!(g.mode, Mode::Title);
+    }
+
+    #[test]
+    fn a_still_settings_screen_asks_for_no_redraw() {
+        let mut g = game(30.0);
+        frame(&mut g, vec![], vec![]);
+        g.settings = true;
+        frame(&mut g, vec![], vec![]);
+        for _ in 0..3 {
+            let fx = frame(&mut g, vec![], vec![]);
+            assert!(!fx.iter().any(|e| matches!(e, Effect::Redraw)), "{fx:?}");
+        }
+        // A changed setting is drawn even without an input event this frame.
+        g.set_buttons(vec![Button {
+            rect: crate::layout::Rect::new(0, 0, 180, 200),
+            action: Action::ToggleHaptics,
+        }]);
+        let fx = frame(
+            &mut g,
+            vec![Event::FingerDown {
+                index: 0,
+                x: 80.0,
+                y: 100.0,
+            }],
+            vec![],
+        );
+        assert!(fx.iter().any(|e| matches!(e, Effect::Redraw)));
     }
 
     #[test]
