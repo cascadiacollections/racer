@@ -268,8 +268,10 @@ records the decisions and measurements behind its numbers.
   and the determinism digest; **sim-android** runs the digest on an x86_64
   Android emulator, and **determinism** requires all four to agree.
 - **batch solvability**: the 1,800-track gate.
-- **fmt + clippy**, a check that `racer-sim` stays dependency-free,
-  **typos + zizmor**, and **cargo-deny** (`deny.toml`).
+- **fmt + clippy** (workspace lints in `Cargo.toml`: documented unsafe,
+  no `dbg!`/`todo!`; `racer-sim` forbids unsafe and library `unwrap`), a
+  check that `racer-sim` stays dependency-free, **typos + zizmor +
+  machete** (unused dependencies), and **cargo-deny** (`deny.toml`).
 - **android**: exports the release APK with the stripped engine and uploads
   it; on `main`, **dev release** replaces the rolling
   [`dev`](https://github.com/cascadiacollections/racer/releases/tag/dev)

@@ -91,7 +91,7 @@ jobs:
       # uv runs the SCons version the script pins.
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
-          version: "0.13.0"
+          version: "0.13.13"
           enable-cache: false
       # ANDROID_HOME comes with the runner image; Godot's build installs the
       # NDK version it pins (platform/android/detect.py) with sdkmanager.
@@ -117,7 +117,7 @@ jobs:
           persist-credentials: false
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
-          version: "0.13.0"
+          version: "0.13.13"
           enable-cache: false
       - name: build
         run: python3 tools/godot_template.py build-ios --src "$RUNNER_TEMP/godot"

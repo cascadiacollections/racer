@@ -31,3 +31,6 @@ racer-sim = { path = "../racer-sim" }
 
 [dev-dependencies]
 insta = "1"
+
+[lints]
+workspace = true

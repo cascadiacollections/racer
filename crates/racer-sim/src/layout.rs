@@ -425,7 +425,7 @@ impl Layout {
             || cps.len() > MAX_GATES
             || cps[0] == 0
             || !cps.windows(2).all(|w| w[0] < w[1])
-            || *cps.last().unwrap() as usize >= n
+            || cps.last().is_some_and(|&last| last as usize >= n)
         {
             return Err(Problem::Gates);
         }
@@ -496,7 +496,12 @@ impl Layout {
                 out.push(Problem::ObjectOffRoad(i as u32));
             }
         }
-        let finish = *self.checkpoints.last().unwrap() as f64 * SEG_LEN;
+        let finish = *self
+            .checkpoints
+            .last()
+            .expect("structure() passed, so there is at least one gate")
+            as f64
+            * SEG_LEN;
         let (vmin, vmax) = TRAFFIC_SPEED_DMS;
         for (i, c) in self.traffic.iter().enumerate() {
             let i = i as u32;

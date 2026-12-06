@@ -32,6 +32,13 @@
 //! 4 m segments whose shape is stored as small integers, so a track is the
 //! same on every platform by construction, not by luck of float rounding.
 
+// The sim has no unsafe code and must not grow any: it is pure, deterministic
+// logic.
+#![forbid(unsafe_code)]
+// Library code says why a value is present (`expect`) or handles its absence;
+// bins and tests may unwrap (clippy.toml).
+#![warn(clippy::unwrap_used)]
+
 pub mod biome; // what a track looks like (presentation only, never simulated)
 pub mod bot; // the perfect and human-like drivers that prove a track
 pub mod car; // speed, offset, the drift state machine
