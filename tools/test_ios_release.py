@@ -7,6 +7,7 @@ Godot exports. These tests never download a template or talk to Apple.
 import contextlib
 import io
 import json
+import re
 import os
 import plistlib
 import struct
@@ -99,7 +100,9 @@ class TemplateTests(unittest.TestCase):
         self.assertEqual(gt.key(), lock["key"])
         self.assertEqual(gt.ios_key(), lock["ios"]["key"])
         self.assertEqual(lock["ios"]["release"], gt.ios_release_tag(lock["ios"]["key"]))
-        self.assertRegex(lock["ios"]["sha256"], r"^[0-9a-f]{64}$")
+        # Null between a recipe change and the pin of its attested build.
+        sha = lock["ios"]["sha256"]
+        self.assertTrue(sha is None or re.fullmatch(r"[0-9a-f]{64}", sha), sha)
         # The iOS recipe is not part of the Android key.
         self.assertNotEqual(gt.ios_key(), gt.key())
 
@@ -427,6 +430,46 @@ class FrameworkMinimumTests(unittest.TestCase):
         self.assertIn('"profile.release.debug=true"', source)
         self.assertIn("uploadSymbols=True", source)
         self.assertIn("install_dsyms", source)
+
+
+class PlatformPatches(unittest.TestCase):
+    """tools/godot_patches/<platform>/: one platform's engine only."""
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.dir = Path(self.tmp.name)
+        (self.dir / "0001-shared.patch").write_text("shared")
+        (self.dir / "ios").mkdir()
+        (self.dir / "ios" / "0001-ios.patch").write_text("ios")
+
+    def test_a_platform_patch_is_outside_the_shared_set_and_the_android_key(self) -> None:
+        with mock.patch.object(gt, "PATCHES", self.dir):
+            before = gt.key()
+            self.assertEqual([p.name for p in gt.patches()], ["0001-shared.patch"])
+            self.assertEqual([p.name for p in gt.platform_patches("ios")], ["0001-ios.patch"])
+            self.assertEqual(gt.platform_patches("android"), [])
+            (self.dir / "ios" / "0001-ios.patch").write_text("changed")
+            self.assertEqual(gt.key(), before)
+
+    def test_an_ios_release_applies_shared_then_its_own_and_takes_them_off_in_reverse(self) -> None:
+        calls = []
+
+        def run(cmd, cwd=None):
+            if cmd[:2] == ["git", "apply"]:
+                calls.append(("off" if "--reverse" in cmd else "on", Path(cmd[-1]).name))
+            else:
+                calls.append(("scons",))
+
+        with mock.patch.object(gt, "PATCHES", self.dir), \
+                mock.patch.object(gt, "run", side_effect=run), \
+                mock.patch.object(gt, "fetch_source"), \
+                mock.patch.object(gt, "check_profile"):
+            gt.scons_release(self.dir, 1, [], self.dir / "profile.json", platform="ios")
+        self.assertEqual(calls, [
+            ("on", "0001-shared.patch"), ("on", "0001-ios.patch"), ("scons",),
+            ("off", "0001-ios.patch"), ("off", "0001-shared.patch"),
+        ])
 
 
 if __name__ == "__main__":
