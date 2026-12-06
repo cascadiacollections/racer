@@ -11,9 +11,10 @@
 //! ([`Biome::of_track`]): a run is a day on the road, from a morning
 //! meadow to a city at night, so the five tracks of every run look
 //! distinct and DEMO shows those five. Both branches of a fork share the
-//! index's biome. The later biomes (aurora, volcano, jungle, harbor) are
-//! chosen on the title, in the editor and on a layout; a generated run
-//! does not use them, so an existing run is painted as it always was.
+//! index's biome. Four more are places, chosen on the title, in the editor
+//! and on a layout: Las Vegas first, then Kyoto, Santorini and Paris. A
+//! generated run does not use them, so an existing run is painted as it
+//! always was.
 //! **Layouts** carry theirs ([`Biome::code`] in the share code; a fork
 //! takes its track's).
 
@@ -34,14 +35,15 @@ pub enum Biome {
     Desert = 3,
     /// A skyline of lit windows, stars and street lights.
     Night = 4,
-    /// Ice ridges and a green aurora, with stars.
-    Aurora = 5,
-    /// Ash cones and a lava glow on the horizon.
-    Volcano = 6,
-    /// A canopy wall under a humid daylight sky.
-    Jungle = 7,
-    /// Cranes and warehouses on a grey harbor.
-    Harbor = 8,
+    /// The Strip at night: neon towers, a pyramid mass, desert mountains.
+    /// Shapes only, no names and no marks.
+    Vegas = 5,
+    /// Torii, a pagoda and wooded hills.
+    Kyoto = 6,
+    /// White steps, a blue dome and the caldera sea.
+    Santorini = 7,
+    /// Mansard roofs and an iron lattice at dusk.
+    Paris = 8,
 }
 
 impl Biome {
@@ -62,10 +64,10 @@ impl Biome {
         Biome::Alpine,
         Biome::Desert,
         Biome::Night,
-        Biome::Aurora,
-        Biome::Volcano,
-        Biome::Jungle,
-        Biome::Harbor,
+        Biome::Vegas,
+        Biome::Kyoto,
+        Biome::Santorini,
+        Biome::Paris,
     ];
 
     /// The biome of generated track `index` of any run: [`Biome::RUN`] in
@@ -85,10 +87,10 @@ impl Biome {
             Biome::Alpine => "ALPINE",
             Biome::Desert => "DESERT DUSK",
             Biome::Night => "NIGHT CITY",
-            Biome::Aurora => "AURORA",
-            Biome::Volcano => "VOLCANO",
-            Biome::Jungle => "JUNGLE",
-            Biome::Harbor => "HARBOR",
+            Biome::Vegas => "LAS VEGAS",
+            Biome::Kyoto => "KYOTO",
+            Biome::Santorini => "SANTORINI",
+            Biome::Paris => "PARIS",
         }
     }
 
@@ -142,7 +144,7 @@ mod tests {
             b = b.next();
         }
         assert_eq!(b, Biome::Meadow);
-        assert_eq!(Biome::Night.next(), Biome::Aurora);
-        assert_eq!(Biome::Harbor.next(), Biome::Meadow);
+        assert_eq!(Biome::Night.next(), Biome::Vegas);
+        assert_eq!(Biome::Paris.next(), Biome::Meadow);
     }
 }

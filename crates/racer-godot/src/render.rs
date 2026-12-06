@@ -212,15 +212,16 @@ impl Decor {
             Biome::Desert => 8,
             Biome::Alpine => 3,
             Biome::Night => 0,
-            Biome::Aurora => 4,
-            Biome::Volcano => 8,
-            Biome::Jungle => 4,
-            Biome::Harbor => 7,
+            // A row of marquees, same idea as the night's lamps.
+            Biome::Vegas => 0,
+            Biome::Kyoto => 5,
+            Biome::Santorini => 8,
+            Biome::Paris => 6,
         };
         for (s, seg) in segs.iter().enumerate() {
             if every == 0 {
-                // Street lights: a regular row, staggered either side, just
-                // past the verge.
+                // A regular row, staggered either side, just past the verge:
+                // street lights at night, marquees on the Strip.
                 let side = match s % 12 {
                     0 => -1.0,
                     6 => 1.0,
@@ -1774,10 +1775,10 @@ pub(crate) mod tests {
             Biome::Alpine => "twin_haunted_pines",
             Biome::Desert => "twin_blood_moon_mesa",
             Biome::Night => "twin_monster_city",
-            Biome::Aurora => "twin_black_aurora",
-            Biome::Volcano => "twin_caldera",
-            Biome::Jungle => "twin_witch_wood",
-            Biome::Harbor => "twin_ghost_docks",
+            Biome::Vegas => "twin_ghost_strip",
+            Biome::Kyoto => "twin_shadow_shrine",
+            Biome::Santorini => "twin_night_bay",
+            Biome::Paris => "twin_gaslight",
         }
     }
 
@@ -1797,10 +1798,10 @@ pub(crate) mod tests {
             Biome::Alpine => "biome_alpine",
             Biome::Desert => "biome_desert",
             Biome::Night => "biome_night",
-            Biome::Aurora => "biome_aurora",
-            Biome::Volcano => "biome_volcano",
-            Biome::Jungle => "biome_jungle",
-            Biome::Harbor => "biome_harbor",
+            Biome::Vegas => "biome_vegas",
+            Biome::Kyoto => "biome_kyoto",
+            Biome::Santorini => "biome_santorini",
+            Biome::Paris => "biome_paris",
         }
     }
 

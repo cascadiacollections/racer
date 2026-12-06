@@ -54,9 +54,9 @@
 //! ([`LAYOUT_FORMAT_PLAIN`]), with no biome field, so every code made
 //! before biomes existed is still the code of the same layout, byte for
 //! byte, and reads as a meadow. A biome whose code fits in three bits and
-//! is not meadow (1–7: coast through jungle) is written in format 2
+//! is not meadow (1–7: coast through Santorini) is written in format 2
 //! ([`LAYOUT_FORMAT`]): format 1's body and three bits of biome. A biome
-//! past that (harbor, code 8) is format 3 ([`LAYOUT_FORMAT_WIDE`]): the
+//! past that (Paris, code 8) is format 3 ([`LAYOUT_FORMAT_WIDE`]): the
 //! same body and four bits of biome. Each layout has one spelling: format
 //! 2 refuses a meadow and anything format 3 owns, and format 3 refuses a
 //! biome that already has a format 1 or 2 spelling. The biome is not in

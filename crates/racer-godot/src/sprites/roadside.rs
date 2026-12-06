@@ -867,165 +867,118 @@ pub fn withered_cactus() -> Steps {
     )
 }
 
-/// AURORA's spruce: one snow-capped cone, narrower than the alpine pine.
-pub fn spruce() -> Steps {
+/// LAS VEGAS's marquee: a board of neon shapes on a post. No letters.
+pub fn marquee() -> Steps {
     draw(
         2.4,
-        7.0,
+        6.8,
         |p| {
-            let dx = p.x - 1.2;
-            if p.y > 6.15 {
-                return if dx.abs() < 0.16 { BROWN } else { C };
+            if (p.x - 1.9).abs() < 0.12 && p.y > 1.6 {
+                return if p.x > 1.95 { ASPHALT_DK } else { ASPHALT_LT };
             }
-            let reach = 0.12 + (p.y / 6.15) * 1.05;
-            if dx.abs() > reach {
+            if !(0.15..1.7).contains(&p.y) || !(0.15..2.15).contains(&p.x) {
                 return C;
             }
-            if p.y < 1.5 && p.s >= 3.0 {
-                return if dx > 0.0 { ICE } else { WHITE };
+            let border = p.y < 0.32 || p.y > 1.5 || p.x < 0.28 || p.x > 2.0;
+            if border {
+                return INK;
             }
-            p.tone(-dx / reach, [HILLS, GRASS_DK, INK])
-        },
-        8,
-        ink_edge,
-    )
-}
-
-/// VOLCANO's stack: a widening cinder cone, a glowing mouth, a puff of ash.
-pub fn vent() -> Steps {
-    draw(
-        1.8,
-        6.2,
-        |p| {
-            let dx = (p.x - 0.9).abs();
-            if p.y < 0.85 {
-                let (sx, sy) = (p.x - 0.75, p.y - 0.4);
-                return if sx * sx + sy * sy < 0.18 {
-                    ASPHALT_LT
-                } else {
-                    C
-                };
+            // Three diamonds, stacked. Colour only.
+            let row = ((p.y - 0.3) / 0.42) as i32;
+            let cy = 0.5 + row as f64 * 0.42;
+            let dx = (p.x - 1.15).abs();
+            let dy = (p.y - cy).abs();
+            if (0..3).contains(&row) && dx + dy * 1.6 < 0.28 {
+                return [YELLOW, RED, SKY_LO][row as usize];
             }
-            let half = 0.22 + (p.y / 6.2) * 0.45;
-            if dx > half {
-                return C;
-            }
-            if p.y < 1.45 && dx < 0.16 {
-                return if p.y < 1.1 { YELLOW } else { RED };
-            }
-            if dx > half - 0.08 {
-                INK
-            } else {
-                BROWN
-            }
+            ASPHALT_DK
         },
         6,
         ink_edge,
     )
 }
 
-/// JUNGLE's broadleaf: two overlapping crowns on a short trunk.
-pub fn broadleaf() -> Steps {
+/// GHOST STRIP's marquee: the board cracked, the diamonds gone green.
+pub fn dead_marquee() -> Steps {
     draw(
-        4.4,
-        6.0,
+        2.4,
+        6.6,
         |p| {
-            let crowns = [(1.5, 2.1, 1.45, 1.7), (3.0, 1.9, 1.35, 1.55)];
-            for (cx, cy, rx, ry) in crowns {
-                let (dx, dy) = ((p.x - cx) / rx, (p.y - cy) / ry);
-                if dx * dx + dy * dy <= 1.0 {
-                    return p.tone(-dx - dy, [GRASS_LT, GRASS_DK, INK]);
-                }
+            if (p.x - 1.85).abs() < 0.12 && p.y > 1.8 {
+                return INK;
             }
-            if p.y > 3.1 && (p.x - 2.2).abs() < 0.2 {
-                BROWN
+            if p.y > 1.5 || p.x < 0.2 || p.x > 2.1 || p.y < 0.2 {
+                return C;
+            }
+            if p.y < 0.4 || p.x < 0.35 || (p.x - 1.1).abs() < 0.06 {
+                return INK;
+            }
+            if (p.y - 0.9).abs() + (p.x - 1.15).abs() < 0.35 {
+                return SKY_LO;
+            }
+            ASPHALT_DK
+        },
+        6,
+        ink_edge,
+    )
+}
+
+/// KYOTO's stone lantern: a roof, a glowing house, a post.
+pub fn stone_lantern() -> Steps {
+    draw(
+        1.6,
+        5.6,
+        |p| {
+            let dx = (p.x - 0.8).abs();
+            if p.y < 0.7 {
+                let roof = 0.55 - p.y * 0.4;
+                return if dx < roof { BROWN } else { C };
+            }
+            if p.y < 1.7 {
+                if dx < 0.42 {
+                    if p.y > 0.95 && p.y < 1.4 && dx < 0.18 {
+                        return YELLOW;
+                    }
+                    return if dx > 0.28 { ASPHALT_DK } else { ASPHALT_LT };
+                }
+                return C;
+            }
+            if dx < 0.14 {
+                ASPHALT_LT
+            } else if p.y > 4.8 && dx < 0.4 {
+                ASPHALT_DK
             } else {
                 C
             }
         },
-        8,
+        6,
         ink_edge,
     )
 }
 
-/// HARBOR's davit: a post, a jib over the road and a lamp on the cabin.
-pub fn davit() -> Steps {
-    draw(
-        3.4,
-        7.2,
-        |p| {
-            if (p.x - 2.7).abs() < 0.15 && (0.45..6.9).contains(&p.y) {
-                return if p.x > 2.75 { ASPHALT_DK } else { ASPHALT_LT };
-            }
-            if (0.32..0.55).contains(&p.y) && (0.45..2.85).contains(&p.x) {
-                return ASPHALT_LT;
-            }
-            if p.s >= 4.0 && (p.x - 0.7).abs() < 0.07 && (0.5..3.3).contains(&p.y) {
-                return ASPHALT_DK;
-            }
-            if (0.5..0.95).contains(&p.y) && (p.x - 2.45).abs() < 0.22 {
-                return YELLOW;
-            }
-            C
-        },
-        8,
-        ink_edge,
-    )
-}
-
-/// BLACK AURORA's shard: a jagged crystal, pale on the left.
-pub fn shard() -> Steps {
+/// SHADOW SHRINE's lantern: dark stone, a green glow.
+pub fn dark_lantern() -> Steps {
     draw(
         1.6,
-        6.4,
-        |p| {
-            let dx = (p.x - 0.8).abs();
-            let reach = if p.y < 3.2 {
-                0.1 + p.y / 3.2 * 0.68
-            } else {
-                0.78 - (p.y - 3.2) / 3.2 * 0.55
-            };
-            if dx > reach {
-                return C;
-            }
-            if dx > reach - 0.1 {
-                return ICE;
-            }
-            if p.x < 0.8 {
-                WHITE
-            } else {
-                ASPHALT_LT
-            }
-        },
-        6,
-        |c| if c == WHITE { ICE } else { INK },
-    )
-}
-
-/// CALDERA's stump: a broken cinder trunk with a red crack.
-pub fn cinder() -> Steps {
-    draw(
-        2.2,
         5.4,
         |p| {
-            let dx = (p.x - 1.1).abs();
-            if p.y < 0.55 {
-                return C;
+            let dx = (p.x - 0.8).abs();
+            // Wide enough that the smallest step (about two pixels) still
+            // lands inside the stone.
+            if p.y < 0.9 {
+                return if dx < 0.7 { INK } else { C };
             }
-            if p.y < 1.05 && dx < 0.55 {
-                return INK;
+            if p.y < 2.2 && dx < 0.55 {
+                return if p.y > 1.15 && p.y < 1.7 && dx < 0.22 {
+                    SKY_LO
+                } else {
+                    ASPHALT_DK
+                };
             }
-            let half = 0.32 + if p.y > 4.5 { 0.28 } else { p.y / 5.4 * 0.28 };
-            if dx > half {
-                return C;
-            }
-            if dx < 0.08 && p.y > 1.6 && p.s >= 4.0 {
-                return RED;
-            }
-            if p.x > 1.1 {
-                BROWN
+            if dx < 0.45 && p.y < 5.1 {
+                INK
             } else {
-                ASPHALT_DK
+                C
             }
         },
         6,
@@ -1033,22 +986,26 @@ pub fn cinder() -> Steps {
     )
 }
 
-/// WITCH WOOD's thorn: a leaning trunk and two spikes.
-pub fn thorn() -> Steps {
+/// SANTORINI's windmill: a white tower and four dark blades.
+pub fn windmill() -> Steps {
     draw(
         2.8,
-        6.6,
+        6.4,
         |p| {
-            let spikes = [(0.35, 1.5, 1.15, 2.7, 0.12), (2.15, 2.2, 1.45, 3.5, 0.12)];
-            for part in spikes {
-                if let Some(l) = capsule(p, part) {
-                    return p.tone(l, [HILLS, INK, INK]);
-                }
+            let (cx, cy) = (1.4, 1.5);
+            let (dx, dy) = (p.x - cx, p.y - cy);
+            let blade = dx.abs() < 0.1 && dy.abs() < 1.15 || dy.abs() < 0.1 && dx.abs() < 1.15;
+            if p.y < 2.7 && blade && p.s >= 3.0 {
+                return INK;
             }
-            let lean = (p.y - 3.3) * 0.1;
-            let dx = p.x - (1.35 + lean);
-            if p.y > 1.3 && dx.abs() < 0.18 {
-                return if dx > 0.0 { INK } else { BROWN };
+            if (p.x - cx).abs() < 0.38 && p.y > 0.9 && p.y < 5.6 {
+                if p.y < 1.35 {
+                    return HILLS;
+                }
+                return if p.x > cx { ASPHALT_LT } else { WHITE };
+            }
+            if p.y > 5.2 && (p.x - cx).abs() < 0.55 {
+                return ASPHALT_DK;
             }
             C
         },
@@ -1057,24 +1014,69 @@ pub fn thorn() -> Steps {
     )
 }
 
-/// GHOST DOCKS' hook: a black post, a beam and a curved hook.
-pub fn hook() -> Steps {
+/// NIGHT BAY's windmill: pale stone, black blades.
+pub fn night_mill() -> Steps {
     draw(
         2.6,
-        7.0,
+        6.2,
         |p| {
-            if (p.x - 2.05).abs() < 0.13 && (0.35..6.75).contains(&p.y) {
-                return if p.x > 2.1 { INK } else { ASPHALT_DK };
-            }
-            if (0.28..0.5).contains(&p.y) && (0.45..2.15).contains(&p.x) {
-                return ASPHALT_DK;
-            }
-            let (dx, dy) = (p.x - 0.55, p.y - 1.2);
-            if dx * dx + dy * dy < 0.22 * 0.22 && p.y > 0.45 && p.x < 0.75 {
+            let (cx, cy) = (1.3, 1.4);
+            let (dx, dy) = (p.x - cx, p.y - cy);
+            if p.y < 2.5 && (dx.abs() < 0.09 && dy.abs() < 1.0 || dy.abs() < 0.09 && dx.abs() < 1.0)
+            {
                 return INK;
             }
-            if (0.45..0.75).contains(&p.y) && (p.x - 1.7).abs() < 0.16 {
+            if dx.abs() < 0.34 && p.y > 0.8 && p.y < 5.4 {
+                return if p.y < 1.2 { SKY_LO } else { ICE };
+            }
+            C
+        },
+        6,
+        ink_edge,
+    )
+}
+
+/// PARIS's column: a stone shaft and a small cap, not a portrait.
+pub fn column() -> Steps {
+    draw(
+        1.4,
+        6.6,
+        |p| {
+            let dx = (p.x - 0.7).abs();
+            if p.y < 0.45 {
+                return if dx < 0.22 { BROWN } else { C };
+            }
+            if p.y < 0.85 && dx < 0.4 {
+                return ASPHALT_LT;
+            }
+            if dx < 0.16 && p.y < 6.0 {
+                return if p.x > 0.75 { ASPHALT_DK } else { ASPHALT_LT };
+            }
+            if p.y > 5.8 && dx < 0.38 {
+                return ASPHALT_DK;
+            }
+            C
+        },
+        6,
+        ink_edge,
+    )
+}
+
+/// GASLIGHT's column: black stone and a green flame.
+pub fn gas_column() -> Steps {
+    draw(
+        1.4,
+        6.4,
+        |p| {
+            let dx = (p.x - 0.7).abs();
+            if p.y < 0.55 && dx < 0.16 + (0.55 - p.y) * 0.2 {
                 return SKY_LO;
+            }
+            if dx < 0.15 && p.y > 0.5 && p.y < 5.8 {
+                return INK;
+            }
+            if p.y > 5.6 && dx < 0.36 {
+                return ASPHALT_DK;
             }
             C
         },
@@ -1108,14 +1110,14 @@ mod tests {
             ("dead tree", dead_tree()),
             ("dead pine", dead_pine()),
             ("withered cactus", withered_cactus()),
-            ("spruce", spruce()),
-            ("vent", vent()),
-            ("broadleaf", broadleaf()),
-            ("davit", davit()),
-            ("shard", shard()),
-            ("cinder", cinder()),
-            ("thorn", thorn()),
-            ("hook", hook()),
+            ("marquee", marquee()),
+            ("dead marquee", dead_marquee()),
+            ("stone lantern", stone_lantern()),
+            ("dark lantern", dark_lantern()),
+            ("windmill", windmill()),
+            ("night mill", night_mill()),
+            ("column", column()),
+            ("gas column", gas_column()),
         ] {
             for s in &k.sprites {
                 assert!(s.px.iter().any(|&c| c != C), "{name} {}x{}", s.w, s.h);

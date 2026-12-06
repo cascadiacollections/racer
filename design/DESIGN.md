@@ -335,8 +335,11 @@ Decided, not built:
 
 The five tracks of a run look distinct: **MEADOW, COAST, ALPINE, DESERT
 DUSK, NIGHT CITY** (`racer_sim::biome::Biome`), a day on the road from a
-morning meadow to a city at night. Four more are chosen by hand: **AURORA,
-VOLCANO, JUNGLE, HARBOR**. A generated run does not show them.
+morning meadow to a city at night. Four more are places, chosen by
+hand, **LAS VEGAS** first and then **KYOTO, SANTORINI, PARIS**. A
+generated run does not show them. Each is a nod to the place's shapes
+(a pyramid mass, a torii, a dome, a lattice), with no names drawn and
+no marks copied.
 
 - **Presentation only.** No track, track digest, layout digest, proof
   stamp, state hash or replay reads a biome; generation draws no RNG for
@@ -363,15 +366,16 @@ VOLCANO, JUNGLE, HARBOR**. A generated run does not show them.
   headland and dunes; peaks with a ragged snow line and shaded faces over
   a pine saw edge; mesas with a lit rim over dunes; a skyline of lit
   windows and masts over hedges), clouds in daylight only, stars and a
-  moon at night, a banded sun setting behind the mesas. The later four:
-  ice ridges under aurora curtains; ash cones and a lava glow; a canopy
-  wall and hanging vines; cranes over harbor water. One or two height
+  moon at night, a banded sun setting behind the mesas. The places:
+  desert mountains behind a neon strip and a few searchlights; wooded
+  hills behind torii and a pagoda; white steps and a dome over the
+  caldera; mansard blocks and an iron lattice at dusk. One or two height
   calls per column per layer: the raster costs what the meadow's did.
 - **Roadside**: the decor trees become the biome's flora (palms, pines,
-  cacti; street lights in a staggered row every 48 m at night; a spruce,
-  a cinder stack, a broadleaf and a davit on the later four), and the
-  marker posts are painted as snow poles (ALPINE, AURORA) or bollards
-  (NIGHT, HARBOR).
+  cacti; street lights in a staggered row every 48 m at night; a neon
+  marquee, a stone lantern, a windmill and a column on the four places),
+  and the marker posts are painted as snow poles (ALPINE) or bollards
+  (NIGHT, LAS VEGAS, PARIS).
   Same sizes; collision is the sim's and unchanged. Gravel, ice and
   puddles keep their fixed colours everywhere.
 
@@ -397,9 +401,9 @@ November 1 inclusive, every year.**
   pines in mist on moonlit snow), DESERT DUSK → **BLOOD MOON MESA** (a huge
   red moon behind black mesas, a purple-red sky, withered cacti with a
   crow), NIGHT CITY → **MONSTER CITY** (orange windows, a crooked tower
-  with a green window, a green glow, green street lights), AURORA →
-  **BLACK AURORA**, VOLCANO → **CALDERA**, JUNGLE → **WITCH WOOD**,
-  HARBOR → **GHOST DOCKS**. Every twin has a few bats: two-frame 7×3
+  with a green window, a green glow, green street lights), LAS VEGAS →
+  **GHOST STRIP**, KYOTO → **SHADOW SHRINE**, SANTORINI → **NIGHT BAY**,
+  PARIS → **GASLIGHT**. Every twin has a few bats: two-frame 7×3
   pixel maps drifting with half the sky's
   parallax, flapping by a presentation clock (30 steps a second of the
   app's clock), never by sim state. Marker posts become jack-o'-lanterns
@@ -669,9 +673,9 @@ bit-packed body and a CRC-16 (Salt Line's codec, `codec.rs`, unchanged).
 a MEADOW layout is still written as format 1, so every code made before
 biomes is byte for byte the same layout and reads as a meadow, and
 format 2 refuses a meadow (one spelling per layout). Biomes whose code
-fits in those three bits (1–7, coast through jungle) stay format 2, so a
-code written before AURORA existed is unchanged. **Format 3** is the same
-body and four bits, only for a code that does not fit (HARBOR is 8); it
+fits in those three bits (1–7, coast through Santorini) stay format 2, so a
+code written before Las Vegas existed is unchanged. **Format 3** is the same
+body and four bits, only for a code that does not fit (PARIS is 8); it
 refuses a biome that already has a format 1 or 2 spelling. The biome is
 not in the digest or the stamp: repainting keeps the proof and the ghosts.
 The body:

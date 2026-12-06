@@ -113,14 +113,14 @@ pub enum Look {
     Desert,
     /// NIGHT CITY.
     Night,
-    /// AURORA.
-    Aurora,
-    /// VOLCANO.
-    Volcano,
-    /// JUNGLE.
-    Jungle,
-    /// HARBOR.
-    Harbor,
+    /// LAS VEGAS.
+    Vegas,
+    /// KYOTO.
+    Kyoto,
+    /// SANTORINI.
+    Santorini,
+    /// PARIS.
+    Paris,
     /// PUMPKIN PATCH, the meadow's Halloween twin: stubble fields under a
     /// harvest moon, scarecrows and jack-o'-lanterns.
     Pumpkin,
@@ -136,14 +136,14 @@ pub enum Look {
     /// MONSTER CITY, the night city's: orange windows, a crooked tower, a
     /// green glow, green street lights.
     MonsterCity,
-    /// BLACK AURORA, the aurora's: purple curtains over dark ice.
-    BlackAurora,
-    /// CALDERA, the volcano's: a red moon behind black cones.
-    Caldera,
-    /// WITCH WOOD, the jungle's: a dead canopy in green mist.
-    WitchWood,
-    /// GHOST DOCKS, the harbor's: black cranes in fog.
-    GhostDocks,
+    /// GHOST STRIP, Las Vegas's: green neon and a dim moon.
+    GhostStrip,
+    /// SHADOW SHRINE, Kyoto's: black gates under a moon.
+    ShadowShrine,
+    /// NIGHT BAY, Santorini's: the white town gone pale.
+    NightBay,
+    /// GASLIGHT, Paris's: fog, a moon, green windows.
+    Gaslight,
 }
 
 impl Look {
@@ -154,10 +154,10 @@ impl Look {
         Look::Alpine,
         Look::Desert,
         Look::Night,
-        Look::Aurora,
-        Look::Volcano,
-        Look::Jungle,
-        Look::Harbor,
+        Look::Vegas,
+        Look::Kyoto,
+        Look::Santorini,
+        Look::Paris,
     ];
 
     /// The Halloween twins, [`Biome::ALL`] order.
@@ -167,10 +167,10 @@ impl Look {
         Look::HauntedPines,
         Look::BloodMoon,
         Look::MonsterCity,
-        Look::BlackAurora,
-        Look::Caldera,
-        Look::WitchWood,
-        Look::GhostDocks,
+        Look::GhostStrip,
+        Look::ShadowShrine,
+        Look::NightBay,
+        Look::Gaslight,
     ];
 
     /// Every look.
@@ -180,19 +180,19 @@ impl Look {
         Look::Alpine,
         Look::Desert,
         Look::Night,
-        Look::Aurora,
-        Look::Volcano,
-        Look::Jungle,
-        Look::Harbor,
+        Look::Vegas,
+        Look::Kyoto,
+        Look::Santorini,
+        Look::Paris,
         Look::Pumpkin,
         Look::GhostCove,
         Look::HauntedPines,
         Look::BloodMoon,
         Look::MonsterCity,
-        Look::BlackAurora,
-        Look::Caldera,
-        Look::WitchWood,
-        Look::GhostDocks,
+        Look::GhostStrip,
+        Look::ShadowShrine,
+        Look::NightBay,
+        Look::Gaslight,
     ];
 
     /// How biome `b` is painted in season `s`.
@@ -221,10 +221,10 @@ impl Look {
             Look::HauntedPines => "HAUNTED PINES",
             Look::BloodMoon => "BLOOD MOON MESA",
             Look::MonsterCity => "MONSTER CITY",
-            Look::BlackAurora => "BLACK AURORA",
-            Look::Caldera => "CALDERA",
-            Look::WitchWood => "WITCH WOOD",
-            Look::GhostDocks => "GHOST DOCKS",
+            Look::GhostStrip => "GHOST STRIP",
+            Look::ShadowShrine => "SHADOW SHRINE",
+            Look::NightBay => "NIGHT BAY",
+            Look::Gaslight => "GASLIGHT",
             l => l.biome().name(),
         }
     }
@@ -314,10 +314,10 @@ mod tests {
                 "HAUNTED PINES",
                 "BLOOD MOON MESA",
                 "MONSTER CITY",
-                "BLACK AURORA",
-                "CALDERA",
-                "WITCH WOOD",
-                "GHOST DOCKS",
+                "GHOST STRIP",
+                "SHADOW SHRINE",
+                "NIGHT BAY",
+                "GASLIGHT",
             ]
         );
         for b in Biome::ALL {

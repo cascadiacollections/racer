@@ -34,7 +34,7 @@ segment to the first (`bot/profile.rs`) and look ahead by segment index
 in order along that finite list. The editor cuts the same list into
 runs (`editor/model.rs`); a layout code is that list, its gates, objects,
 traffic and an optional proof (`layout/code.rs`, formats 1–3). Format 1
-and 2 codes, and format 3 for HARBOR only, are the spellings that exist
+and 2 codes, and format 3 for PARIS only, are the spellings that exist
 today. A generated run is five point-to-point tracks. A custom race is
 one layout, saved as run-file format 2 with the layout code inside; a
 generated run file is still format 1.
@@ -65,7 +65,7 @@ byte (`CodeError::Format`) instead of guessing, which is what a shared
 circuit code should do on an old build.
 
 - Formats 1–3 are written exactly as now. A meadow stays format 1. A
-  coast-through-jungle biome stays format 2. HARBOR stays format 3.
+  coast-through-Santorini biome stays format 2. PARIS stays format 3.
   Tests that pin `RIDGE_RUN_BEFORE_BIOMES`, the bundled course codes and
   `hand_made()`'s draft must keep passing with no expected-string edits.
 - Format 4 is format 3's body (or format 1's, for a meadow circuit) plus

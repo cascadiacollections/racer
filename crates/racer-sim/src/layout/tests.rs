@@ -329,7 +329,7 @@ fn format_two_has_one_spelling_and_refuses_unknown_biomes() {
     assert_eq!(Layout::from_bytes(&bytes), Ok(l.clone()));
     // The biome field (Coast = 1) written as a meadow (0), or as a code
     // format 3 owns (8, which does not fit the three bits and is not a
-    // format-2 biome): refused. 5–7 are aurora, volcano and jungle.
+    // format-2 biome): refused. 5–7 are Las Vegas, Kyoto and Santorini.
     assert_eq!(
         bytes,
         [
@@ -348,7 +348,7 @@ fn format_two_has_one_spelling_and_refuses_unknown_biomes() {
         Err(CodeError::Malformed),
         "format 2 refuses a meadow"
     );
-    for b in [Biome::Aurora, Biome::Volcano, Biome::Jungle] {
+    for b in [Biome::Vegas, Biome::Kyoto, Biome::Santorini] {
         let painted = Layout {
             biome: b,
             ..l.clone()
@@ -361,13 +361,13 @@ fn format_two_has_one_spelling_and_refuses_unknown_biomes() {
             b
         );
     }
-    let harbor = Layout {
-        biome: Biome::Harbor,
+    let paris = Layout {
+        biome: Biome::Paris,
         ..l.clone()
     };
-    let wide = harbor.to_bytes().unwrap();
+    let wide = paris.to_bytes().unwrap();
     assert_eq!(wide[0], LAYOUT_FORMAT_WIDE);
-    assert_eq!(Layout::from_bytes(&wide).unwrap().biome, Biome::Harbor);
+    assert_eq!(Layout::from_bytes(&wide).unwrap().biome, Biome::Paris);
     // Format 3 spelling of a biome format 2 already owns, and of a number
     // no biome has: refused. One spelling per layout.
     for bad in [0u32, 1, 4, 7, 9, 15] {
