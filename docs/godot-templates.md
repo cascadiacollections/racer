@@ -50,7 +50,7 @@ production=yes lto=full optimize=size_extra debug_symbols=no`.
 | `ogg`, `vorbis`, `mp3`, `theora`, `interactive_music` | Playback is WAV (`art/audio`, `AudioStreamWAV`), which is core. |
 | `gltf`, `fbx`, `csg`, `gridmap`, `meshoptimizer`, `xatlas_unwrap`, `vhacd`, `lightmapper_rd`, `raycast`, `noise`, `visual_shader`, `navigation_*`, `godot_physics_*`, `jolt_physics`, `openxr`, `mobile_vr`, `webxr`, `camera` | 3D, physics, XR and editor-side tooling. |
 | `enet`, `multiplayer`, `webrtc`, `websocket`, `upnp`, `jsonrpc`, `mbedtls`, `regex`, `zip`, `minizip` | No networking, no TLS, no regex, no zip packs. Core's own hashing still builds its few mbedtls files. |
-| `objectdb_profiler`, `mono`, `accesskit`, `glslang` | Debugging, C#, screen readers, Vulkan shader compilation. |
+| `objectdb_profiler`, `mono`, `accesskit`, `glslang` | Debugging, C#, screen readers. glslang is the GLSL-to-SPIR-V compiler Mobile's boot blit uses. Without it that shader is null and the splash faults in `command_bind_push_constants`, so iOS ships Compatibility like Android. |
 
 Kept: GDScript (`godot/platform_services.gd` and the device_power addon run
 on every platform), and everything in core and the 2D scene tree.

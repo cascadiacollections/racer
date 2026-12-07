@@ -27,7 +27,9 @@ from Salt Line's tools/godot_template.py. Standard library only, Python 3.9+.
         to ios-stripped.zip and marks it local. Needs Xcode (macOS).
         The committed profile sets metal=false; this command drops that one
         key, because Godot 4.7.2 applies a profile after the command line
-        and iOS's Mobile renderer needs Metal. Not part of the Android key.
+        and the pinned iOS archive keeps Metal (detect.py defaults it on).
+        The project selects Compatibility; glslang stays stripped, so Mobile's
+        boot blit has no shader. Not part of the Android key.
 
     godot_template.py prepare-ios [--require] [--dry-run]
         Put a zip Godot can export at build/godot-templates/ios.zip, which

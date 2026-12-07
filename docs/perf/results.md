@@ -91,9 +91,11 @@ shipping Android engine is already `size_extra`.
 
 An iOS release template path was added (`just ios-template`, and a macOS job
 on pull requests that touch the template inputs). The iOS preset points its
-release custom template at `build/godot-templates/ios.zip`. Metal stays on,
-because the committed profile's `metal=false` would remove the Mobile
-renderer and Godot 4.7.2 applies the profile after the command line.
+release custom template at `build/godot-templates/ios.zip`. Metal stays
+compiled into that archive, because Godot 4.7.2 applies the profile after
+the command line and a later `metal=yes` cannot put it back. The project
+setting is Compatibility: the same archive leaves glslang out, and Mobile's
+boot blit needs it.
 `ios.sha256` in `tools/godot_templates.lock.json` stays null until
 `lock --ios`. `just testflight` does not fill that gap with the official
 template. The Android sha256 is unchanged. A desktop `build-linux` of the same flags booted

@@ -44,7 +44,7 @@ From `project.godot`:
 | --- | --- | --- |
 | Default (Linux and any platform without an override) | `gl_compatibility` | Compatibility / OpenGL |
 | Android | `gl_compatibility` | Override is `renderer/rendering_method.android`, so it matches a phone exactly once |
-| iOS | `mobile` | Mobile renderer, Metal. `docs/profiling-ios.md` is the same statement |
+| iOS | `gl_compatibility` | Compatibility, same as Android. Mobile's boot blit needs glslang, which this profile leaves out. `docs/profiling-ios.md` |
 
 `rendering_device/fallback_to_opengl3=true`, so a Metal failure on iOS falls
 back to Compatibility. 2D MSAA is 0, screen-space AA is 0, and the default
@@ -513,12 +513,12 @@ profile:
   engine file in that table (22,912,848) is 416 bytes under the current lock
   (22,913,264).
 
-iOS, Linux, and F-Droid are still official templates. A Phase 2 win on those
-platforms is a new template, not a retune of the Android one. iOS also uses
-the Mobile renderer, so a template built with `vulkan=false` / `metal=false`
-the way Android's is would not match the iOS preset without a renderer
-change. F-Droid's preset points at `android_release.apk`, explicitly not
-this lock.
+iOS, Linux, and F-Droid are still official templates in this note's snapshot.
+A Phase 2 win on those platforms is a new template, not a retune of the
+Android one. iOS now ships Compatibility, so it matches an Android-style
+`metal=false` profile. The pinned iOS archive still contains Metal, because
+that recipe was built before the renderer change and its key is unchanged.
+F-Droid's preset points at `android_release.apk`, explicitly not this lock.
 
 ### Phase 3 — overlay and a stress scene
 
@@ -536,10 +536,9 @@ Android engine). There is no `MultiMesh` and no Godot sprite batch of the
 road. A MultiMesh change would be a different renderer, not a tightening of
 the one that ships.
 
-Compatibility is already the Android and desktop renderer. The open renderer
-question is iOS, which is Mobile/Metal, with Compatibility one switch away
-(`docs/profiling-ios.md`). That doc already says to compare with
-`--racer-bench` before changing it. No such numbers were taken here.
+Compatibility is the Android, desktop, and iOS renderer. iOS moved off
+Mobile because the stripped archive has no glslang and the Metal boot
+splash then faults on a null shader (`docs/profiling-ios.md`).
 
 Release safeguards are already **balanced**, the gdext 0.5.6 default.
 `safeguards-release-disengaged` is the feature that would drop them, and

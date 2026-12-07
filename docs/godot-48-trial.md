@@ -137,8 +137,8 @@ the one already on the device, or uninstall first.
    the game frame should look the same as 4.7.2. On Android (Compatibility),
    and on iOS launched with `--rendering-method gl_compatibility`
    (`just ios-launch`), confirm a multiply-blended canvas sprite or effect is
-   not darker than the same scene on 4.7.2. iOS's default renderer is Mobile
-   (Metal); that path is not the one GH-124838 changed.
+   not darker than the same scene on 4.7.2. iOS ships Compatibility, which
+   is the renderer GH-124838 changed, so this check is the iOS path too.
 4. **Save and resume.** Start a real run (not DEMO), quit to the title or
    leave mid-race so the run is written, force-stop, and launch again. The
    run file under the app's `runs` directory must still be there

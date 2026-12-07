@@ -41,11 +41,12 @@ stripped template: the published `godot-templates-ios` release, or a local
 2. `just ios release`, then launch on the phone.
 3. Cold start. The log should show the sim epoch and must not show the
    missing-class panic. The renderer line from `--racer-bench` should say
-   the Mobile renderer unless you passed `--rendering-method gl_compatibility`.
+   the Compatibility renderer. `--rendering-method mobile` is the official
+   template only; the stripped archive crashes in the boot splash.
 4. `just ios-bench 60` for a short soak, then `just ios-bench-pull`. Keep the
    CSV. The overlay is not in a release build; the CSV is the timing record.
-5. Repeat once with `just ios-bench 60 gl_compatibility` if you are comparing
-   renderers. Compatibility is not what the iOS preset ships.
+5. Do not compare that soak with `just ios-bench 60 mobile` on the stripped
+   archive. That launch dies in `command_bind_push_constants`.
 6. Save and resume: start a real run, leave, force-quit, launch again. The
    run file should still be there.
 

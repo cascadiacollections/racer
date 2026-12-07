@@ -61,8 +61,10 @@ library this command compiles.
 The committed profile sets `"metal": false`. Godot 4.7.2 applies
 `disabled_build_options` after the command line (`SConstruct`, the
 `build_profile` block), so a later `metal=yes` does not win.
-`platform/ios/detect.py` defaults Metal on, and this project's iOS renderer
-is Mobile, which is Metal (`project.godot`, `docs/profiling-ios.md`).
+`platform/ios/detect.py` defaults Metal on, so the pinned archive still
+contains it. The project selects Compatibility (`project.godot`,
+`docs/profiling-ios.md`): glslang stays stripped, and Mobile's boot blit
+is then a null shader.
 `build-ios` writes `build/godot-templates/godot_build_profile.ios.json` with
 that one key removed and every other disable kept, including `vulkan=false`,
 `disable_3d`, and `disable_advanced_gui`. The committed profile file is not
