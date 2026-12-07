@@ -329,9 +329,10 @@ ios-launch *args:
     xcrun devicectl device process launch --console --terminate-existing \
         --device "${IOS_DEVICE:?set IOS_DEVICE to the iPhone name or UDID}" {{ package }} {{ args }}
 
-# renderer is mobile or gl_compatibility; the CSV lands in the app's Documents/bench.
+# renderer is gl_compatibility (what ships) or mobile on an official template;
+# the CSV lands in the app's Documents/bench.
 # Soak benchmark on the iPhone (docs/profiling-ios.md): `just ios release` first, then this.
-ios-bench seconds="300" renderer="mobile":
+ios-bench seconds="300" renderer="gl_compatibility":
     just ios-launch --rendering-method {{ renderer }} --racer-bench --racer-bench-seconds {{ seconds }}
 
 # Copy the benchmark CSVs off the iPhone into build/bench.

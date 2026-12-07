@@ -129,6 +129,18 @@ class TemplateTests(unittest.TestCase):
         self.assertIs(committed["disabled_build_options"]["metal"], False)
         self.assertEqual(committed["disabled_classes"], [])
 
+    def test_ios_ships_compatibility_because_the_blit_shader_needs_glslang(self) -> None:
+        # Mobile's boot splash compiles a GLSL blit through glslang. This
+        # profile turns that module off, so the shader object is null and
+        # command_bind_push_constants faults at offset 0x28. The project
+        # setting is the fix; ios_profile() stays as pinned (its source is
+        # part of ios_key).
+        project = (ROOT / "project.godot").read_text(encoding="utf-8")
+        self.assertIn('renderer/rendering_method.ios="gl_compatibility"', project)
+        self.assertNotIn('renderer/rendering_method.ios="mobile"', project)
+        committed = json.loads((ROOT / "tools" / "godot_build_profile.json").read_text(encoding="utf-8"))
+        self.assertIs(committed["disabled_build_options"]["module_glslang_enabled"], False)
+
     def test_an_attested_download_is_used_when_nothing_is_pinned(self) -> None:
         def fetch(lock: dict, dest: Path) -> bool:
             self.fetched.append(dest)
