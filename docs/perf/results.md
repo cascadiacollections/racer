@@ -96,9 +96,10 @@ compiled into that archive, because Godot 4.7.2 applies the profile after
 the command line and a later `metal=yes` cannot put it back. The project
 setting is Compatibility: the same archive leaves glslang out, and Mobile's
 boot blit needs it.
-`ios.sha256` in `tools/godot_templates.lock.json` stays null until
-`lock --ios`. `just testflight` does not fill that gap with the official
-template. The Android sha256 is unchanged. A desktop `build-linux` of the same flags booted
+`ios.sha256` in `tools/godot_templates.lock.json` pins the published zip
+for this ios key. The template workflow does not rebuild or replace it.
+`just testflight` does not fill a missing pin with the official template.
+The Android sha256 is unchanged. A desktop `build-linux` of the same flags booted
 headless and finished an 8 second bench (mean 6.90 ms). Details:
 [templates.md](templates.md).
 

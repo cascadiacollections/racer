@@ -17,6 +17,8 @@ name: godot-templates
 # It builds the stripped release template (build-ios). On main, publish-ios
 # attests ios.zip and uploads it to godot-templates-ios-<version>-<ios-key>.
 # That key is not the Android key. `lock --ios` pins the attested hash.
+# A macOS rebuild of the same key is not byte-identical, so once the lock
+# pins that key the build is skipped. A published zip is never replaced.
 on:
   workflow_dispatch:
   push:
@@ -52,6 +54,7 @@ jobs:
       key: ${{ steps.key.outputs.key }}
       tag: ${{ steps.key.outputs.tag }}
       exists: ${{ steps.exists.outputs.exists }}
+      ios_pinned: ${{ steps.ios.outputs.pinned }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -78,6 +81,36 @@ jobs:
           else
             echo "exists=false" >> "$GITHUB_OUTPUT"
           fi
+      # The iOS zip is pinned separately. While the lock names this ios key
+      # and a sha256, skip the macOS rebuild: it is not byte-reproducible,
+      # and publishing a second zip for the same key is refused.
+      - name: ios already pinned?
+        id: ios
+        run: |
+          set -eu
+          key=$(python3 tools/godot_template.py ios-key)
+          python3 - "$key" <<'PY'
+          import json
+          import os
+          import sys
+          from pathlib import Path
+          key = sys.argv[1]
+          lock = json.loads(Path("tools/godot_templates.lock.json").read_text(encoding="utf-8"))
+          ios = lock.get("ios") or {}
+          sha = ios.get("sha256")
+          pinned = (
+              isinstance(sha, str)
+              and len(sha) == 64
+              and all(c in "0123456789abcdef" for c in sha)
+              and ios.get("key") == key
+          )
+          with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as out:
+              out.write("pinned=" + ("true" if pinned else "false") + "\n")
+          if pinned:
+              print(f"::notice::ios key {key} is pinned ({sha}); keeping the published ios.zip")
+          else:
+              print(f"ios key {key} is not pinned")
+          PY
 
   build:
     name: build (android arm64)
@@ -105,11 +138,14 @@ jobs:
           if-no-files-found: error
 
   # iOS release template. Runs on pull requests that touch the template
-  # inputs, and on main. macOS because platform=ios needs Xcode. This job
-  # does not publish; publish-ios does, on main only. The Android key is
-  # unchanged. The iOS zip's own key is `godot_template.py ios-key`.
+  # inputs, and on main, unless the lock already pins this ios key. macOS
+  # because platform=ios needs Xcode. A hand run still builds, so a new zip
+  # can be inspected, but publish-ios does not upload it over a pin.
+  # This job does not publish. The Android key is unchanged.
   ios:
     name: build (ios arm64)
+    needs: key
+    if: needs.key.result == 'success' && (needs.key.outputs.ios_pinned != 'true' || github.event_name == 'workflow_dispatch')
     runs-on: macos-latest
     timeout-minutes: 90
     steps:
@@ -178,11 +214,11 @@ jobs:
 
   # iOS zip, attested, on its own release. The Android publish above does
   # not wait for this and does not upload ios.zip. A published ios key is
-  # not replaced: a different zip for the same key fails the job.
+  # never replaced: a different zip for the same key is left in place.
   publish-ios:
     name: publish ios
-    needs: ios
-    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    needs: [key, ios]
+    if: needs.ios.result == 'success' && needs.key.outputs.ios_pinned != 'true' && github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -222,8 +258,8 @@ jobs:
             if gh release download "$tag" --repo "$GITHUB_REPOSITORY" --pattern ios.zip --dir published >/dev/null 2>&1; then
               got=$(sha256sum published/ios.zip | cut -d' ' -f1)
               if [ "$got" != "$digest" ]; then
-                echo "::error::$tag already has ios.zip sha256 $got, this build is $digest. A published key is not replaced."
-                exit 1
+                echo "::notice::$tag already has ios.zip sha256 $got. This build is $digest and is not uploaded. A published key is never replaced."
+                exit 0
               fi
               echo "$tag already has this ios.zip"
               exit 0

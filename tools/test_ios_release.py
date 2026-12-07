@@ -117,6 +117,20 @@ class TemplateTests(unittest.TestCase):
         # The iOS recipe is not part of the Android key.
         self.assertNotEqual(gt.ios_key(), gt.key())
 
+    def test_a_pinned_ios_key_is_not_rebuilt_or_replaced(self) -> None:
+        # The published zip is what TestFlight downloads. A later macOS
+        # rebuild of the same key is different bytes, so the workflow must
+        # skip it and must not fail the publish job for that difference.
+        lock = json.loads((ROOT / "tools" / "godot_templates.lock.json").read_text(encoding="utf-8"))
+        sha, _tag = gt.ios_pin(lock)
+        self.assertEqual(sha, "faf730178f2776ce3c0e98149f26d1aeb335d112bbd911af35a27f5d009ca523")
+        self.assertEqual(lock["ios"]["key"], gt.ios_key())
+        workflow = (ROOT / ".github" / "workflows" / "godot-templates.yml").read_text(encoding="utf-8")
+        self.assertIn("needs.key.outputs.ios_pinned != 'true'", workflow)
+        self.assertIn("A published key is never replaced.", workflow)
+        self.assertNotIn("A published key is not replaced.", workflow)
+        self.assertNotIn("exit 1", workflow[workflow.index("publish-ios:"):])
+
     def test_ios_profile_keeps_metal_and_gdscript(self) -> None:
         dest = Path(self.tmp.name) / "profile.json"
         written = gt.ios_profile(dest)
