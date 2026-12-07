@@ -74,10 +74,11 @@ edited, so the Android key stays `180324282fc917f5`.
 them there would orphan the pinned Android engine.
 
 `tools/godot_templates.lock.json` still pins the Android library's sha256.
-`ios.sha256` stays null until `lock --ios` records the attested
-`godot-templates-ios-4.7.2-<ios-key>` zip. `just testflight` and
-`just ios release` pass `prepare-ios --require`, so they use that release
-(or a local `just ios-template` zip) and do not copy the official engine.
+`ios.sha256` is the published `godot-templates-ios-4.7.2-<ios-key>` zip.
+`just testflight` and `just ios release` pass `prepare-ios --require`, so
+they use that release (or a local `just ios-template` zip) and do not copy
+the official engine. While that key stays pinned, the template workflow
+does not rebuild or replace it.
 
 ## Linux, for a desktop boot
 
