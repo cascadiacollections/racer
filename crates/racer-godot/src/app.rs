@@ -598,14 +598,15 @@ impl Game {
             Some(run) => self.custom.is_none() && run.run_seed() == key.0,
             None => self.mode == Mode::Building && self.seed == key.0,
         };
-        if ours {
-            self.road_note = Some("COULD NOT PROVE THIS ROAD".into());
-        }
-        self.fx.push(Effect::Redraw);
         self.editor.fork_refused(key);
         if self.mode == Mode::Building && key == (self.seed, 0, 0) {
             self.go_to_title();
         }
+        // After the title is reached, which drops an older run's note.
+        if ours {
+            self.road_note = Some("COULD NOT PROVE THIS ROAD".into());
+        }
+        self.fx.push(Effect::Redraw);
     }
 
     /// A built track.
@@ -1035,6 +1036,9 @@ impl Game {
         self.ghost_note = None;
         self.custom = None;
         self.daily = None;
+        // A refused road is a road of the run being left; whoever sends
+        // the player here for a refusal sets the note afterwards.
+        self.road_note = None;
         self.results_sel = 0;
         self.touch.release_all();
         self.held = Held::default();
@@ -1118,6 +1122,8 @@ impl Game {
         let Some((key, ghost_mode)) = self.track_key() else {
             return;
         };
+        // A road refused at the fork just left is behind the player now.
+        self.road_note = None;
         let Some(run) = &self.run else { return };
         let track = run.race().track().clone();
         self.watch = Some(Watch::new(run.race()));
@@ -1951,6 +1957,40 @@ mod tests {
             .collect();
         assert_eq!(saved.len(), 1, "the abandoned run was not saved");
         assert!(saved[0].contains("ending quit"));
+    }
+
+    #[test]
+    fn a_refused_road_is_not_announced_once_the_run_moves_on() {
+        let mut g = game(30.0);
+        start(&mut g);
+        race_on(&mut g, 0);
+        assert_eq!(g.mode, Mode::Fork);
+        g.unproven.insert((g.seed, 1, 1));
+        // The hard road was refused: picking it says so, and stays.
+        frame(&mut g, vec![Event::Key(K::Right)], vec![]);
+        frame(&mut g, vec![Event::Key(K::Enter)], vec![]);
+        assert_eq!(g.mode, Mode::Fork);
+        assert_eq!(g.road_note.as_deref(), Some("COULD NOT PROVE THIS ROAD"));
+        // The easy road is raced: the note was about the last fork.
+        frame(&mut g, vec![Event::Key(K::Left)], vec![]);
+        frame(&mut g, vec![Event::Key(K::Enter)], vec![]);
+        assert_eq!(g.mode, Mode::Racing);
+        assert_eq!(g.road_note, None, "a race began with the note still up");
+        race_on(&mut g, 0);
+        assert_eq!(g.mode, Mode::Fork);
+        assert_eq!(g.road_note, None, "the next fork names the last one's road");
+
+        // Refused while the last track was raced, and the run then ends
+        // before that fork: the title does not announce it.
+        g.unproven.insert((g.seed, 2, 0));
+        g.refuse_road((g.seed, 2, 0));
+        assert!(g.road_note.is_some());
+        frame(&mut g, vec![Event::Back], vec![]);
+        assert_eq!(g.mode, Mode::Title);
+        assert_eq!(
+            g.road_note, None,
+            "the title names a road of a run that is gone"
+        );
     }
 
     #[test]
