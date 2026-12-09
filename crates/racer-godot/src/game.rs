@@ -277,8 +277,20 @@ impl INode2D for Racer {
             .take_save(&user_path(TOUCH_PAD_FILE))
             .is_some_and(|(_, text)| text.trim() == "on");
         self.handheld = Os::singleton().has_feature("mobile");
-        self.g.haptics =
-            std::fs::read_to_string(user_path(HAPTICS_FILE)).map_or(true, |s| s.trim() != "off");
+        let haptics_path = user_path(HAPTICS_FILE);
+        let (on, bad) = read_haptics(&haptics_path);
+        // A file that is not text used to look missing, so the next toggle
+        // wrote over it. Keep it aside; a temporary sibling can still be
+        // the setting the rename never finished.
+        self.g.haptics = if let Some(bad) = bad {
+            if self.keep_aside(&bad) {
+                read_haptics(&haptics_path).0
+            } else {
+                on
+            }
+        } else {
+            on
+        };
         self.setup_audio();
         self.dev_flags();
         godot_print!(
@@ -632,6 +644,30 @@ fn write_atomic(path: &std::path::Path, text: &str) -> std::io::Result<()> {
     crate::persist::write_atomic(path, text)
 }
 
+/// Whether a preference file may be replaced. A damaged save that could
+/// not be moved aside blocks every preference write, and a file that is
+/// not text is never the one a new setting replaces.
+fn may_replace_pref(hold_saves: bool, path: &std::path::Path) -> bool {
+    !hold_saves
+        && !matches!(
+            crate::persist::opened_save(path),
+            crate::persist::Opened::Unreadable { .. }
+        )
+}
+
+/// The haptics switch in `path`. `off` is the only off; a missing file is
+/// on. The temporary sibling counts when the real file is missing, which
+/// is a crash between writing it and the rename. A file that is not text
+/// is not a setting: the path comes back so the caller can keep those
+/// bytes aside, and the switch stays on.
+fn read_haptics(path: &std::path::Path) -> (bool, Option<std::path::PathBuf>) {
+    match crate::persist::opened_save(path) {
+        crate::persist::Opened::Text { text, .. } => (text.trim() != "off", None),
+        crate::persist::Opened::Missing => (true, None),
+        crate::persist::Opened::Unreadable { path } => (true, Some(path)),
+    }
+}
+
 /// `user://ghosts/ghosts.txt` as a filesystem path: the app's private data
 /// (the best per track is the player's, not playtest data, so it stays out
 /// of the runs directory).
@@ -882,6 +918,22 @@ impl Racer {
         }
     }
 
+    /// Write a preference file, or leave it alone when [`may_replace_pref`]
+    /// says not to. A failure is logged, never fatal.
+    fn write_pref(&mut self, path: &std::path::Path, text: &str, what: &str) {
+        if self.hold_saves {
+            godot_warn!("racer: not writing {what}, a damaged save is still in place");
+            return;
+        }
+        if !may_replace_pref(false, path) {
+            godot_warn!("racer: not replacing unreadable {}", path.display());
+            return;
+        }
+        if let Err(e) = write_atomic(path, text) {
+            godot_warn!("racer: could not save {what}: {e}");
+        }
+    }
+
     /// Write a run file. A failure is logged, never fatal: playtest data is
     /// a nicety, the game goes on. An existing file that is not a run,
     /// including one that is not text, is renamed aside first, and the
@@ -1094,24 +1146,25 @@ impl Racer {
         for e in fx {
             match e {
                 Effect::SaveControls(modern) => {
-                    let path = user_path("controls.txt");
-                    let text = if modern { "touch\n" } else { "buttons\n" };
-                    if let Err(e) = write_atomic(&path, text) {
-                        godot_warn!("racer: could not save controls: {e}");
-                    }
+                    self.write_pref(
+                        &user_path("controls.txt"),
+                        if modern { "touch\n" } else { "buttons\n" },
+                        "controls",
+                    );
                 }
                 Effect::SaveTouchPad(on) => {
-                    let path = user_path(TOUCH_PAD_FILE);
-                    let text = if on { "on\n" } else { "off\n" };
-                    if let Err(e) = write_atomic(&path, text) {
-                        godot_warn!("racer: could not save the touch pad setting: {e}");
-                    }
+                    self.write_pref(
+                        &user_path(TOUCH_PAD_FILE),
+                        if on { "on\n" } else { "off\n" },
+                        "the touch pad setting",
+                    );
                 }
                 Effect::SaveHaptics(on) => {
-                    let path = user_path(HAPTICS_FILE);
-                    if let Err(e) = write_atomic(&path, if on { "on\n" } else { "off\n" }) {
-                        godot_warn!("racer: could not save {}: {e}", path.display());
-                    }
+                    self.write_pref(
+                        &user_path(HAPTICS_FILE),
+                        if on { "on\n" } else { "off\n" },
+                        "haptics",
+                    );
                 }
                 Effect::Haptic(h) => self.pulse(h),
                 Effect::Redraw => self.redraw.mark(),
@@ -1368,3 +1421,63 @@ void fragment() {
 	COLOR = palette[clamp(i, 0, 15)];
 }
 "#;
+
+#[cfg(test)]
+mod tests {
+    use super::{may_replace_pref, read_haptics};
+
+    fn scratch(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("racer-haptics-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn haptics_off_survives_a_crash_before_the_rename() {
+        let dir = scratch("tmp");
+        let path = dir.join("haptics.txt");
+        assert_eq!(read_haptics(&path), (true, None), "missing is on");
+        std::fs::write(path.with_extension("tmp"), "off\n").unwrap();
+        assert_eq!(
+            read_haptics(&path),
+            (false, None),
+            "the temporary sibling is the setting that never got renamed"
+        );
+        std::fs::write(&path, "on\n").unwrap();
+        assert!(read_haptics(&path).0);
+        std::fs::write(&path, "off\n").unwrap();
+        assert!(!read_haptics(&path).0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_unreadable_haptics_file_is_kept_and_not_replaced() {
+        let dir = scratch("bin");
+        let path = dir.join("haptics.txt");
+        let bytes = [0xff, 0xfe, 0xfd];
+        std::fs::write(&path, bytes).unwrap();
+        std::fs::write(path.with_extension("tmp"), "off\n").unwrap();
+        let (on, bad) = read_haptics(&path);
+        assert!(on, "not text is not the word off");
+        assert_eq!(bad.as_deref(), Some(path.as_path()));
+        assert!(
+            !may_replace_pref(false, &path),
+            "a new setting must not eat it"
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        let aside = crate::persist::keep_aside(&path).unwrap();
+        assert_eq!(std::fs::read(&aside).unwrap(), bytes);
+        assert_eq!(
+            read_haptics(&path),
+            (false, None),
+            "once the bad file is aside, the temporary sibling is the setting"
+        );
+        assert!(may_replace_pref(false, &path));
+        assert!(
+            !may_replace_pref(true, &path),
+            "a stuck save blocks the write"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
