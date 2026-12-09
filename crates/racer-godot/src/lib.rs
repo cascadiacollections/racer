@@ -53,6 +53,7 @@ pub mod perf;
 pub mod persist;
 #[cfg(feature = "profiling")]
 pub mod profiling;
+pub mod progress;
 pub mod project;
 pub mod raster;
 pub mod render;

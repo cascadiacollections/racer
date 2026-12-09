@@ -279,6 +279,7 @@ impl INode2D for Racer {
         self.handheld = Os::singleton().has_feature("mobile");
         self.g.haptics =
             std::fs::read_to_string(user_path(HAPTICS_FILE)).map_or(true, |s| s.trim() != "off");
+        self.load_progress();
         self.setup_audio();
         self.dev_flags();
         godot_print!(
@@ -1008,6 +1009,52 @@ impl Racer {
         }
     }
 
+    /// The checkpoint from the last time the app was left mid-race. A file
+    /// that is not a checkpoint, including one from another epoch, is kept
+    /// aside and not resumed.
+    fn load_progress(&mut self) {
+        let Some((path, text)) = self.take_save(&user_path(crate::progress::FILE)) else {
+            return;
+        };
+        match crate::progress::read(&text) {
+            crate::progress::Read::Checkpoint(c) => self.g.offer_resume(c),
+            crate::progress::Read::Empty => {}
+            crate::progress::Read::Aside => {
+                self.keep_aside(&path);
+            }
+        }
+    }
+
+    fn save_progress(&mut self, text: &str) {
+        if self.hold_saves {
+            godot_warn!("racer: not writing the checkpoint, a damaged save is still in place");
+            return;
+        }
+        let path = user_path(crate::progress::FILE);
+        if matches!(
+            crate::persist::opened_save(&path),
+            crate::persist::Opened::Unreadable { .. }
+        ) {
+            godot_warn!("racer: not replacing unreadable {}", path.display());
+            return;
+        }
+        if let Err(e) = write_atomic(&path, text) {
+            godot_warn!("racer: could not save {}: {e}", path.display());
+        }
+    }
+
+    fn clear_progress(&mut self) {
+        let path = user_path(crate::progress::FILE);
+        if matches!(
+            crate::persist::opened_save(&path),
+            crate::persist::Opened::Unreadable { .. }
+        ) {
+            return;
+        }
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(path.with_extension("tmp"));
+    }
+
     fn load_saved_daily(&mut self) {
         use crate::daily::DailyText;
         let Some((path, text)) = self.take_save(&user_path(crate::daily::DAILY_FILE)) else {
@@ -1153,6 +1200,8 @@ impl Racer {
                         }
                     }
                 }
+                Effect::SaveProgress(text) => self.save_progress(&text),
+                Effect::ClearProgress => self.clear_progress(),
                 Effect::Store { file, text } => {
                     let ok = store_layouts_file(file.name(), text.as_deref());
                     self.g.stored(file, ok);

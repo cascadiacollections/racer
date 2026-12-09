@@ -248,6 +248,12 @@ fn title(g: &Game, c: &mut Canvas, art: &Art, l: &Layout) -> Vec<Button> {
         );
         banner(c, cx, 97, &best, WHITE, 1);
     }
+    if g.has_resume() {
+        // Over the road, clear of the daily lines and the pad, and only
+        // when a checkpoint is waiting. The other buttons stay put.
+        let resume = Rect::new(30, 112, l.w - 60, 22);
+        labelled(c, &mut out, resume, "RESUME", Action::ResumeRun, true);
+    }
     let m = 6;
     // START and DAILY share the top row: a fresh run, or today's (the same
     // for everyone).
