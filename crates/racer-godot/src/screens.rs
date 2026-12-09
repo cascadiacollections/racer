@@ -187,12 +187,6 @@ fn title(g: &Game, c: &mut Canvas, art: &Art, l: &Layout) -> Vec<Button> {
     banner(c, cx, 62, "EVERY ROAD PROVEN", WHITE, 1);
     // Which of the five looks is rolling by (a twin's, in a season).
     banner(c, cx, 74, scene.look().name(), ICE, 1);
-    if let Some(note) = &g.road_note {
-        banner(c, cx, 86, note, RED, 1);
-    }
-    if let Some(note) = &g.save_note {
-        banner(c, cx, 96, note, RED, 1);
-    }
     let h = l.hud;
     c.rect(h.x, h.y, h.w, h.h, INK);
     c.text_centred(
@@ -232,21 +226,34 @@ fn title(g: &Game, c: &mut Canvas, art: &Art, l: &Layout) -> Vec<Button> {
         );
         return out;
     }
-    // Today's daily: its date and the best of today's tries.
+    // Today's daily: its date and the best of today's tries. A note owns
+    // its row: the date shares y=86 with a refused road, and the best
+    // shares its rows with a damaged save. Drawing the daily there used
+    // to cover the note, which is the only place either warning appears.
     if let Some(day) = g.today {
         let best = match g.daily_best() {
             Some(b) => format!("BEST {}/{TRACKS}  {}S", b.cleared, secs(b.ticks)),
             None => "NOT RACED YET".to_string(),
         };
-        banner(
-            c,
-            cx,
-            86,
-            &format!("DAILY {}", crate::daily::date(day)),
-            WHITE,
-            1,
-        );
-        banner(c, cx, 97, &best, WHITE, 1);
+        if g.road_note.is_none() {
+            banner(
+                c,
+                cx,
+                86,
+                &format!("DAILY {}", crate::daily::date(day)),
+                WHITE,
+                1,
+            );
+        }
+        if g.save_note.is_none() {
+            banner(c, cx, 97, &best, WHITE, 1);
+        }
+    }
+    if let Some(note) = &g.road_note {
+        banner(c, cx, 86, note, RED, 1);
+    }
+    if let Some(note) = &g.save_note {
+        banner(c, cx, 96, note, RED, 1);
     }
     let m = 6;
     // START and DAILY share the top row: a fresh run, or today's (the same
@@ -902,6 +909,90 @@ mod tests {
 
     fn has(b: &[Button], a: Action) -> bool {
         b.iter().any(|x| x.action == a)
+    }
+
+    /// Lit pixels of centred 3x5 `text` whose top is `y`, as [`banner`] draws it.
+    fn banner_pixels(text: &str, y: i32, cx: i32) -> Vec<(i32, i32)> {
+        let w = crate::font::small_width(text) as i32;
+        let mut x = cx - w / 2;
+        let mut out = Vec::new();
+        for ch in text.chars() {
+            if let Some(g) = crate::font::small_glyph(ch) {
+                for (ry, row) in g.iter().enumerate() {
+                    for (rx, b) in row.bytes().enumerate() {
+                        if b == b'1' {
+                            out.push((x + rx as i32, y + ry as i32));
+                        }
+                    }
+                }
+            }
+            x += crate::font::SMALL_ADVANCE as i32;
+        }
+        out
+    }
+
+    /// A pixel both strings paint, so a later string would cover the earlier.
+    fn shared_pixel(a: &[(i32, i32)], b: &[(i32, i32)]) -> (i32, i32) {
+        a.iter()
+            .find(|p| b.contains(p))
+            .copied()
+            .expect("the two lines share a pixel")
+    }
+
+    #[test]
+    fn title_notes_stay_visible_over_the_daily_lines() {
+        let date = format!("DAILY {}", crate::daily::date(DAY));
+        let best = "NOT RACED YET";
+        let road = "COULD NOT PROVE THIS ROAD";
+        let save = "SAVED DATA KEPT ASIDE";
+        let cx = crate::layout::W / 2;
+        let road_at = shared_pixel(&banner_pixels(road, 86, cx), &banner_pixels(&date, 86, cx));
+        let save_at = shared_pixel(&banner_pixels(save, 96, cx), &banner_pixels(best, 97, cx));
+
+        let paint = |road_note: bool, save_note: bool| {
+            let mut g = game();
+            g.today = Some(DAY);
+            g.forced_season = Some(Season::None);
+            if road_note {
+                g.road_note = Some(road.into());
+            }
+            if save_note {
+                g.save_note = Some(save.into());
+            }
+            step(&mut g, vec![]).0
+        };
+        let bare = paint(false, false);
+        let refused = paint(true, false);
+        let damaged = paint(false, true);
+        let red = refused.palette()[RED as usize];
+        assert_eq!(
+            refused.get(road_at.0, road_at.1),
+            red,
+            "the refused-road note is covered by the daily date"
+        );
+        assert_ne!(
+            refused.get(road_at.0, road_at.1),
+            bare.get(road_at.0, road_at.1),
+            "the note should replace the date on that pixel"
+        );
+        assert_eq!(
+            damaged.get(save_at.0, save_at.1),
+            red,
+            "the damaged-save note is covered by the daily best"
+        );
+        assert_ne!(
+            damaged.get(save_at.0, save_at.1),
+            bare.get(save_at.0, save_at.1)
+        );
+        // No note: the date and the best are still drawn.
+        assert_eq!(
+            bare.get(road_at.0, road_at.1),
+            bare.palette()[WHITE as usize]
+        );
+        assert_eq!(
+            bare.get(save_at.0, save_at.1),
+            bare.palette()[WHITE as usize]
+        );
     }
 
     /// Title, racing, paused, fork and results frames, for the golden
