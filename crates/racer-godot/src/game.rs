@@ -154,9 +154,13 @@ pub struct Racer {
     /// The palette last handed to `material`, so it is set only on change.
     shown_palette: Option<crate::palette::Palette>,
     project_cap: i32,
-    /// The window size the bottom inset was read for, and the inset: read
-    /// again only when the window changes (it crosses into Java).
+    /// The window size last seen, so a resize still rechecks direct-to-screen.
     inset_for: (i32, i32),
+    /// Bottom inset from the safe rect, refreshed when that rect changes,
+    /// on resume, and while no non-empty rect has been seen.
+    inset_cache: crate::layout::InsetCache,
+    /// Focus returned or the app resumed: read the safe rect again.
+    inset_force: bool,
     inset: i32,
     /// The platform's cap from its power state (0 is none), set by
     /// `godot/platform_services.gd` from the `DevicePower` autoload.
@@ -230,6 +234,8 @@ impl INode2D for Racer {
             shown_palette: None,
             project_cap: 0,
             inset_for: (0, 0),
+            inset_cache: crate::layout::InsetCache::default(),
+            inset_force: false,
             inset: 0,
             platform_cap: 0,
             runs_dir: String::new(),
@@ -472,7 +478,12 @@ impl INode2D for Racer {
             }
             CanvasItemNotification::WM_WINDOW_FOCUS_IN
             | CanvasItemNotification::APPLICATION_FOCUS_IN
-            | CanvasItemNotification::APPLICATION_RESUMED => self.redraw.mark(),
+            | CanvasItemNotification::APPLICATION_RESUMED => {
+                // The safe rect can change while we were away, with the
+                // window the same size.
+                self.inset_force = true;
+                self.redraw.mark();
+            }
             _ => {}
         }
     }
@@ -650,28 +661,6 @@ fn save_ghosts(text: &str) {
     if let Err(e) = write_atomic(&path, text) {
         godot_warn!("racer: could not save {}: {e}", path.display());
     }
-}
-
-/// Screen pixels at the bottom of a `win` window that touches must avoid
-/// (`layout::bottom_inset_px`); on a desktop, none.
-fn bottom_inset_px(win: (i32, i32)) -> i32 {
-    let os = Os::singleton();
-    if !os.has_feature("mobile") {
-        return 0;
-    }
-    let ds = DisplayServer::singleton();
-    let safe = ds.get_display_safe_area();
-    let safe_gap = if safe.size.y > 0 {
-        win.1 - safe.position.y - safe.size.y
-    } else {
-        0
-    };
-    crate::layout::bottom_inset_px(
-        win.1,
-        safe_gap,
-        ds.screen_get_dpi(),
-        os.has_feature("android"),
-    )
 }
 
 #[godot_api]
@@ -1071,11 +1060,34 @@ impl Racer {
         }
         i.stick_x = stick;
         self.cross(2);
+        let os = Os::singleton();
         let size = DisplayServer::singleton().window_get_size();
         i.window = (size.x, size.y);
-        if i.window != self.inset_for {
+        let window_changed = i.window != self.inset_for;
+        if os.has_feature("mobile") {
+            // Every frame: a safe rect can change without a resize, and an
+            // empty one (insets not ready yet) must not be kept.
+            let ds = DisplayServer::singleton();
+            let safe = ds.get_display_safe_area();
+            let resumed = self.inset_force;
+            self.inset_force = false;
+            self.inset = self.inset_cache.update(crate::layout::InsetSample {
+                window: i.window,
+                safe: crate::layout::SafeArea {
+                    x: safe.position.x,
+                    y: safe.position.y,
+                    w: safe.size.x,
+                    h: safe.size.y,
+                },
+                resumed,
+                android: os.has_feature("android"),
+                dpi: ds.screen_get_dpi(),
+            });
+        } else if window_changed {
+            self.inset = 0;
+        }
+        if window_changed {
             self.inset_for = i.window;
-            self.inset = bottom_inset_px(i.window);
             self.direct_to_screen();
         }
         i.bottom_inset = self.inset;
