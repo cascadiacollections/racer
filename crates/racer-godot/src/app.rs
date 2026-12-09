@@ -972,8 +972,11 @@ impl Game {
             Mode::Racing => self.set_paused(!self.paused),
             Mode::Editor => {}
             // Leaving at a fork abandons the run, as QUIT from pause does.
+            // A daily keeps what it cleared, the same as a finish or the
+            // shareware cap (issue #73: that question was still open).
             Mode::Fork => {
                 self.save_run(Ending::Quit);
+                self.daily_ended();
                 self.go_to_title();
             }
             _ => self.go_to_title(),
@@ -1219,6 +1222,7 @@ impl Game {
             } else if self.touch.pressed(Action::Quit) {
                 self.sfx.push(Sfx::Click);
                 self.save_run(Ending::Quit);
+                self.daily_ended();
                 if self.custom.as_ref().is_some_and(|c| c.test) {
                     self.back_to_editor();
                 } else {
@@ -1938,6 +1942,63 @@ mod tests {
             }
         }
         panic!("the run never reached results");
+    }
+
+    fn start_daily_racing(g: &mut Game, day: u64) {
+        g.start_daily(day);
+        while g.mode == Mode::Building {
+            frame(g, vec![], vec![]);
+        }
+        assert_eq!(g.mode, Mode::Racing);
+    }
+
+    #[test]
+    fn an_abandoned_daily_scores_what_it_cleared() {
+        let day = 20_744;
+        let mut g = game(30.0);
+        start_daily_racing(&mut g, day);
+        race_on(&mut g, 0);
+        assert_eq!(g.mode, Mode::Fork);
+        assert_eq!(g.run.as_ref().unwrap().results().len(), 1);
+        let fx = frame(&mut g, vec![Event::Back], vec![]);
+        assert_eq!(g.mode, Mode::Title);
+        let best = g
+            .daily_record
+            .on(day)
+            .best
+            .expect("the cleared track counts");
+        assert_eq!(best.cleared, 1);
+        assert!(best.ticks > 0);
+        assert!(
+            fx.iter().any(|e| matches!(e, Effect::SaveDaily { .. })),
+            "the new best is written"
+        );
+
+        // QUIT from pause on the next track keeps the same cleared count.
+        let mut g = game(30.0);
+        start_daily_racing(&mut g, day);
+        race_on(&mut g, 0);
+        frame(&mut g, vec![Event::Key(K::Enter)], vec![]);
+        assert_eq!(g.mode, Mode::Racing);
+        frame(&mut g, vec![Event::Back], vec![]);
+        assert!(g.paused);
+        g.set_buttons(vec![crate::touch::Button {
+            rect: crate::layout::Rect::new(0, 0, 180, 400),
+            action: Action::Quit,
+        }]);
+        let fx = frame(
+            &mut g,
+            vec![Event::FingerDown {
+                index: 0,
+                x: 20.0,
+                y: 20.0,
+            }],
+            vec![],
+        );
+        assert_eq!(g.mode, Mode::Title);
+        let best = g.daily_record.on(day).best.expect("quit keeps the track");
+        assert_eq!(best.cleared, 1);
+        assert!(fx.iter().any(|e| matches!(e, Effect::SaveDaily { .. })));
     }
 
     #[test]
