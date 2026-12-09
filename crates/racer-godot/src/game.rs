@@ -582,14 +582,24 @@ impl Racer {
             bench.record(sample);
             if bench.finish_if_due() {
                 self.end_bench("done");
-                // iOS ignores `SceneTree::quit`; the file is written, so the
-                // process can go (`device::exit_now`).
-                #[cfg(target_os = "ios")]
-                perf::device::exit_now();
-                #[cfg(not(target_os = "ios"))]
-                self.base().get_tree().quit();
+                // The file is written; the process can go.
+                self.leave();
             }
         }
+    }
+
+    /// Leave the app. iOS ignores `SceneTree::quit` and aborts in `exit`,
+    /// so it uses the same immediate exit as the benchmark (`process_exit`).
+    fn leave(&mut self) {
+        self.cross(2);
+        if perf::device::process_exit(cfg!(target_os = "ios"))
+            == perf::device::ProcessExit::Immediate
+        {
+            #[cfg(target_os = "ios")]
+            perf::device::exit_now();
+        }
+        #[cfg(not(target_os = "ios"))]
+        self.base().get_tree().quit();
     }
 
     /// Write the benchmark's frames, if one is running, and stop it. `why`
@@ -1129,10 +1139,7 @@ impl Racer {
                     self.cross(2);
                     DisplayServer::singleton().screen_set_keep_on(on);
                 }
-                Effect::Quit => {
-                    self.cross(2);
-                    self.base().get_tree().quit();
-                }
+                Effect::Quit => self.leave(),
                 Effect::SaveRun { name, text } => self.save_run(&name, &text),
                 Effect::SaveGhosts { text } => {
                     if self.hold_saves {

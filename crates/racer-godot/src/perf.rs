@@ -162,6 +162,26 @@ pub mod device {
         }
     }
 
+    /// How to leave the process. iOS ignores `SceneTree::quit`, and
+    /// `std::process::exit` aborts there (`exit_now`).
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum ProcessExit {
+        /// Ask the engine to quit. It does, except on iOS.
+        Engine,
+        /// End the process without running destructors ([`exit_now`]).
+        Immediate,
+    }
+
+    /// The exit `ios` must use. Every quit goes through this, the benchmark's
+    /// and the title's back gesture alike.
+    pub fn process_exit(ios: bool) -> ProcessExit {
+        if ios {
+            ProcessExit::Immediate
+        } else {
+            ProcessExit::Engine
+        }
+    }
+
     /// End the process at once, for iOS, which ignores `SceneTree::quit`.
     ///
     /// Not `std::process::exit`: that runs the C++ static destructors while
@@ -534,6 +554,36 @@ fn summary_line(rows: &[(f64, Sample)], seconds: f64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ios_quits_immediately_and_other_platforms_ask_the_engine() {
+        assert_eq!(device::process_exit(true), device::ProcessExit::Immediate);
+        assert_eq!(device::process_exit(false), device::ProcessExit::Engine);
+    }
+
+    #[test]
+    fn quit_and_the_benchmark_use_that_exit() {
+        let src = include_str!("game.rs");
+        let quit = src
+            .split("Effect::Quit =>")
+            .nth(1)
+            .expect("Effect::Quit")
+            .lines()
+            .next()
+            .unwrap();
+        assert!(
+            quit.contains("self.leave()"),
+            "title back must not call SceneTree::quit on its own: {quit}"
+        );
+        assert!(
+            src.contains("process_exit(cfg!(target_os = \"ios\"))"),
+            "leave() must ask process_exit"
+        );
+        assert!(
+            src.contains("self.leave();"),
+            "the benchmark must leave the same way"
+        );
+    }
 
     #[test]
     fn percentiles_are_nearest_rank_over_the_window() {
