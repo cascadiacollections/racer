@@ -154,9 +154,13 @@ pub struct Racer {
     /// The palette last handed to `material`, so it is set only on change.
     shown_palette: Option<crate::palette::Palette>,
     project_cap: i32,
-    /// The window size the bottom inset was read for, and the inset: read
-    /// again only when the window changes (it crosses into Java).
+    /// The window size last seen, so a resize still rechecks direct-to-screen.
     inset_for: (i32, i32),
+    /// Bottom inset from the safe rect, refreshed when that rect changes,
+    /// on resume, and while no non-empty rect has been seen.
+    inset_cache: crate::layout::InsetCache,
+    /// Focus returned or the app resumed: read the safe rect again.
+    inset_force: bool,
     inset: i32,
     /// The platform's cap from its power state (0 is none), set by
     /// `godot/platform_services.gd` from the `DevicePower` autoload.
@@ -230,6 +234,8 @@ impl INode2D for Racer {
             shown_palette: None,
             project_cap: 0,
             inset_for: (0, 0),
+            inset_cache: crate::layout::InsetCache::default(),
+            inset_force: false,
             inset: 0,
             platform_cap: 0,
             runs_dir: String::new(),
@@ -277,8 +283,20 @@ impl INode2D for Racer {
             .take_save(&user_path(TOUCH_PAD_FILE))
             .is_some_and(|(_, text)| text.trim() == "on");
         self.handheld = Os::singleton().has_feature("mobile");
-        self.g.haptics =
-            std::fs::read_to_string(user_path(HAPTICS_FILE)).map_or(true, |s| s.trim() != "off");
+        let haptics_path = user_path(HAPTICS_FILE);
+        let (on, bad) = read_haptics(&haptics_path);
+        // A file that is not text used to look missing, so the next toggle
+        // wrote over it. Keep it aside; a temporary sibling can still be
+        // the setting the rename never finished.
+        self.g.haptics = if let Some(bad) = bad {
+            if self.keep_aside(&bad) {
+                read_haptics(&haptics_path).0
+            } else {
+                on
+            }
+        } else {
+            on
+        };
         self.load_progress();
         self.setup_audio();
         self.dev_flags();
@@ -473,7 +491,12 @@ impl INode2D for Racer {
             }
             CanvasItemNotification::WM_WINDOW_FOCUS_IN
             | CanvasItemNotification::APPLICATION_FOCUS_IN
-            | CanvasItemNotification::APPLICATION_RESUMED => self.redraw.mark(),
+            | CanvasItemNotification::APPLICATION_RESUMED => {
+                // The safe rect can change while we were away, with the
+                // window the same size.
+                self.inset_force = true;
+                self.redraw.mark();
+            }
             _ => {}
         }
     }
@@ -583,14 +606,24 @@ impl Racer {
             bench.record(sample);
             if bench.finish_if_due() {
                 self.end_bench("done");
-                // iOS ignores `SceneTree::quit`; the file is written, so the
-                // process can go (`device::exit_now`).
-                #[cfg(target_os = "ios")]
-                perf::device::exit_now();
-                #[cfg(not(target_os = "ios"))]
-                self.base().get_tree().quit();
+                // The file is written; the process can go.
+                self.leave();
             }
         }
+    }
+
+    /// Leave the app. iOS ignores `SceneTree::quit` and aborts in `exit`,
+    /// so it uses the same immediate exit as the benchmark (`process_exit`).
+    fn leave(&mut self) {
+        self.cross(2);
+        if perf::device::process_exit(cfg!(target_os = "ios"))
+            == perf::device::ProcessExit::Immediate
+        {
+            #[cfg(target_os = "ios")]
+            perf::device::exit_now();
+        }
+        #[cfg(not(target_os = "ios"))]
+        self.base().get_tree().quit();
     }
 
     /// Write the benchmark's frames, if one is running, and stop it. `why`
@@ -633,6 +666,30 @@ fn write_atomic(path: &std::path::Path, text: &str) -> std::io::Result<()> {
     crate::persist::write_atomic(path, text)
 }
 
+/// Whether a preference file may be replaced. A damaged save that could
+/// not be moved aside blocks every preference write, and a file that is
+/// not text is never the one a new setting replaces.
+fn may_replace_pref(hold_saves: bool, path: &std::path::Path) -> bool {
+    !hold_saves
+        && !matches!(
+            crate::persist::opened_save(path),
+            crate::persist::Opened::Unreadable { .. }
+        )
+}
+
+/// The haptics switch in `path`. `off` is the only off; a missing file is
+/// on. The temporary sibling counts when the real file is missing, which
+/// is a crash between writing it and the rename. A file that is not text
+/// is not a setting: the path comes back so the caller can keep those
+/// bytes aside, and the switch stays on.
+fn read_haptics(path: &std::path::Path) -> (bool, Option<std::path::PathBuf>) {
+    match crate::persist::opened_save(path) {
+        crate::persist::Opened::Text { text, .. } => (text.trim() != "off", None),
+        crate::persist::Opened::Missing => (true, None),
+        crate::persist::Opened::Unreadable { path } => (true, Some(path)),
+    }
+}
+
 /// `user://ghosts/ghosts.txt` as a filesystem path: the app's private data
 /// (the best per track is the player's, not playtest data, so it stays out
 /// of the runs directory).
@@ -651,28 +708,6 @@ fn save_ghosts(text: &str) {
     if let Err(e) = write_atomic(&path, text) {
         godot_warn!("racer: could not save {}: {e}", path.display());
     }
-}
-
-/// Screen pixels at the bottom of a `win` window that touches must avoid
-/// (`layout::bottom_inset_px`); on a desktop, none.
-fn bottom_inset_px(win: (i32, i32)) -> i32 {
-    let os = Os::singleton();
-    if !os.has_feature("mobile") {
-        return 0;
-    }
-    let ds = DisplayServer::singleton();
-    let safe = ds.get_display_safe_area();
-    let safe_gap = if safe.size.y > 0 {
-        win.1 - safe.position.y - safe.size.y
-    } else {
-        0
-    };
-    crate::layout::bottom_inset_px(
-        win.1,
-        safe_gap,
-        ds.screen_get_dpi(),
-        os.has_feature("android"),
-    )
 }
 
 #[godot_api]
@@ -880,6 +915,22 @@ impl Racer {
                 .duration_ms(p.ms)
                 .amplitude(p.strength)
                 .done();
+        }
+    }
+
+    /// Write a preference file, or leave it alone when [`may_replace_pref`]
+    /// says not to. A failure is logged, never fatal.
+    fn write_pref(&mut self, path: &std::path::Path, text: &str, what: &str) {
+        if self.hold_saves {
+            godot_warn!("racer: not writing {what}, a damaged save is still in place");
+            return;
+        }
+        if !may_replace_pref(false, path) {
+            godot_warn!("racer: not replacing unreadable {}", path.display());
+            return;
+        }
+        if let Err(e) = write_atomic(path, text) {
+            godot_warn!("racer: could not save {what}: {e}");
         }
     }
 
@@ -1118,11 +1169,34 @@ impl Racer {
         }
         i.stick_x = stick;
         self.cross(2);
+        let os = Os::singleton();
         let size = DisplayServer::singleton().window_get_size();
         i.window = (size.x, size.y);
-        if i.window != self.inset_for {
+        let window_changed = i.window != self.inset_for;
+        if os.has_feature("mobile") {
+            // Every frame: a safe rect can change without a resize, and an
+            // empty one (insets not ready yet) must not be kept.
+            let ds = DisplayServer::singleton();
+            let safe = ds.get_display_safe_area();
+            let resumed = self.inset_force;
+            self.inset_force = false;
+            self.inset = self.inset_cache.update(crate::layout::InsetSample {
+                window: i.window,
+                safe: crate::layout::SafeArea {
+                    x: safe.position.x,
+                    y: safe.position.y,
+                    w: safe.size.x,
+                    h: safe.size.y,
+                },
+                resumed,
+                android: os.has_feature("android"),
+                dpi: ds.screen_get_dpi(),
+            });
+        } else if window_changed {
+            self.inset = 0;
+        }
+        if window_changed {
             self.inset_for = i.window;
-            self.inset = bottom_inset_px(i.window);
             self.direct_to_screen();
         }
         i.bottom_inset = self.inset;
@@ -1141,24 +1215,25 @@ impl Racer {
         for e in fx {
             match e {
                 Effect::SaveControls(modern) => {
-                    let path = user_path("controls.txt");
-                    let text = if modern { "touch\n" } else { "buttons\n" };
-                    if let Err(e) = write_atomic(&path, text) {
-                        godot_warn!("racer: could not save controls: {e}");
-                    }
+                    self.write_pref(
+                        &user_path("controls.txt"),
+                        if modern { "touch\n" } else { "buttons\n" },
+                        "controls",
+                    );
                 }
                 Effect::SaveTouchPad(on) => {
-                    let path = user_path(TOUCH_PAD_FILE);
-                    let text = if on { "on\n" } else { "off\n" };
-                    if let Err(e) = write_atomic(&path, text) {
-                        godot_warn!("racer: could not save the touch pad setting: {e}");
-                    }
+                    self.write_pref(
+                        &user_path(TOUCH_PAD_FILE),
+                        if on { "on\n" } else { "off\n" },
+                        "the touch pad setting",
+                    );
                 }
                 Effect::SaveHaptics(on) => {
-                    let path = user_path(HAPTICS_FILE);
-                    if let Err(e) = write_atomic(&path, if on { "on\n" } else { "off\n" }) {
-                        godot_warn!("racer: could not save {}: {e}", path.display());
-                    }
+                    self.write_pref(
+                        &user_path(HAPTICS_FILE),
+                        if on { "on\n" } else { "off\n" },
+                        "haptics",
+                    );
                 }
                 Effect::Haptic(h) => self.pulse(h),
                 Effect::Redraw => self.redraw.mark(),
@@ -1176,10 +1251,7 @@ impl Racer {
                     self.cross(2);
                     DisplayServer::singleton().screen_set_keep_on(on);
                 }
-                Effect::Quit => {
-                    self.cross(2);
-                    self.base().get_tree().quit();
-                }
+                Effect::Quit => self.leave(),
                 Effect::SaveRun { name, text } => self.save_run(&name, &text),
                 Effect::SaveGhosts { text } => {
                     if self.hold_saves {
@@ -1417,3 +1489,63 @@ void fragment() {
 	COLOR = palette[clamp(i, 0, 15)];
 }
 "#;
+
+#[cfg(test)]
+mod tests {
+    use super::{may_replace_pref, read_haptics};
+
+    fn scratch(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("racer-haptics-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn haptics_off_survives_a_crash_before_the_rename() {
+        let dir = scratch("tmp");
+        let path = dir.join("haptics.txt");
+        assert_eq!(read_haptics(&path), (true, None), "missing is on");
+        std::fs::write(path.with_extension("tmp"), "off\n").unwrap();
+        assert_eq!(
+            read_haptics(&path),
+            (false, None),
+            "the temporary sibling is the setting that never got renamed"
+        );
+        std::fs::write(&path, "on\n").unwrap();
+        assert!(read_haptics(&path).0);
+        std::fs::write(&path, "off\n").unwrap();
+        assert!(!read_haptics(&path).0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_unreadable_haptics_file_is_kept_and_not_replaced() {
+        let dir = scratch("bin");
+        let path = dir.join("haptics.txt");
+        let bytes = [0xff, 0xfe, 0xfd];
+        std::fs::write(&path, bytes).unwrap();
+        std::fs::write(path.with_extension("tmp"), "off\n").unwrap();
+        let (on, bad) = read_haptics(&path);
+        assert!(on, "not text is not the word off");
+        assert_eq!(bad.as_deref(), Some(path.as_path()));
+        assert!(
+            !may_replace_pref(false, &path),
+            "a new setting must not eat it"
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        let aside = crate::persist::keep_aside(&path).unwrap();
+        assert_eq!(std::fs::read(&aside).unwrap(), bytes);
+        assert_eq!(
+            read_haptics(&path),
+            (false, None),
+            "once the bad file is aside, the temporary sibling is the setting"
+        );
+        assert!(may_replace_pref(false, &path));
+        assert!(
+            !may_replace_pref(true, &path),
+            "a stuck save blocks the write"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
