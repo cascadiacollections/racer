@@ -470,9 +470,9 @@ mod tests {
         assert!(restore(&back, &mut Same(strip())).is_err());
     }
 
-    /// A generated run's checkpoint cut short between two tokens of its
-    /// log, as a torn write or a power cut before the renamed file's data
-    /// reached the disk leaves it, is not resumed as some other race.
+    /// A generated run's checkpoint cut short, as a torn write or a power
+    /// cut before the renamed file's data reached the disk leaves it, is
+    /// not resumed as some other race.
     #[test]
     fn a_torn_checkpoint_is_not_resumed_as_another_race() {
         let mut cache = TrackCache::new();
@@ -496,20 +496,42 @@ mod tests {
         let text = Checkpoint::capture(&run, 0, None, None, false)
             .unwrap()
             .encode();
-        // The last space before two thirds of the way in: every token left
-        // is whole.
+        // Cut between two tokens of the log: every token left is whole,
+        // and the file no longer ends in a newline.
         let cut = text[..text.len() * 2 / 3].rfind(' ').unwrap();
-        let torn = &text[..cut];
-        if let Read::Checkpoint(c) = read(torn) {
-            if let Ok(back) = restore(&c, &mut cache) {
-                assert_eq!(
-                    state_hash(&back),
-                    state_hash(&run),
-                    "a torn file ({} of {} bytes) resumed a different race",
-                    torn.len(),
-                    text.len(),
-                );
-            }
+        assert!(
+            !matches!(read(&text[..cut]), Read::Checkpoint(_)),
+            "a file cut mid-line reads"
+        );
+        // Cut after each whole line: ends in a newline, but the state line
+        // is gone with whatever followed.
+        for (at, _) in text
+            .match_indices('\n')
+            .filter(|(at, _)| at + 1 < text.len())
+        {
+            assert!(
+                !matches!(read(&text[..=at]), Read::Checkpoint(_)),
+                "a file cut after line ending at {at} reads"
+            );
         }
+        // The log cut between two tokens with the rest of the file intact:
+        // it parses, and only the state hash can tell the shorter log drives
+        // back to another race.
+        let log_end = text.rfind("\nstate ").unwrap();
+        let spliced = format!("{}{}", &text[..cut], &text[log_end..]);
+        let Read::Checkpoint(c) = read(&spliced) else {
+            panic!("the spliced file should parse:\n{spliced}");
+        };
+        assert!(c.log.len() < run.log().len(), "the log lost events");
+        let rebuilt = rebuild(&c, &mut cache).expect("the shorter log drives to the tick");
+        assert_ne!(
+            state_hash(&rebuilt),
+            c.state,
+            "the shorter log drove to the same race; the test proves nothing"
+        );
+        assert_eq!(
+            restore(&c, &mut cache).err(),
+            Some("not the race that was left")
+        );
     }
 }

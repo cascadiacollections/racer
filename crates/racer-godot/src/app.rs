@@ -381,10 +381,21 @@ impl Game {
         }
     }
 
-    /// A daily, ghost or run file was not trusted. The bytes were kept
-    /// beside it. Play continues on an empty record.
+    /// A daily, ghost, run, editor or settings file was not trusted. The
+    /// bytes were kept beside it. Play continues on an empty record. Not
+    /// for the race checkpoint (`progress.txt`), which holds no record:
+    /// that is [`Self::note_resume_refused`].
     pub fn note_damaged_save(&mut self) {
         self.save_note = Some("SAVED DATA KEPT ASIDE".into());
+        self.fx.push(Effect::Redraw);
+    }
+
+    /// The race checkpoint was not resumed: cut short, an older format,
+    /// another epoch, not text, or it rebuilt a different race. Every one
+    /// says COULD NOT RESUME, so a player does not take it for damage to
+    /// their ghosts or daily record.
+    pub fn note_resume_refused(&mut self) {
+        self.road_note = Some("COULD NOT RESUME".into());
         self.fx.push(Effect::Redraw);
     }
 
@@ -1154,8 +1165,7 @@ impl Game {
         self.run = None;
         self.custom = None;
         self.fx.push(Effect::ClearProgress);
-        self.road_note = Some("COULD NOT RESUME".into());
-        self.fx.push(Effect::Redraw);
+        self.note_resume_refused();
     }
 
     /// Put a restored run on screen. Not [`begin_race`]: the daily try was
@@ -1749,6 +1759,38 @@ mod tests {
             crate::progress::read("garbage"),
             crate::progress::Read::Aside
         ));
+    }
+
+    #[test]
+    fn a_refused_resume_says_could_not_resume_not_saved_data() {
+        use racer_sim::run::{Generate, TrackCache, Tracks};
+        let mut cache = TrackCache::new();
+        let mut run = RunState::new(5, &mut cache).expect("proves");
+        for _ in 0..200 {
+            run.step(racer_sim::input::Input::NEUTRAL);
+        }
+        let mut c = crate::progress::Checkpoint::capture(&run, 0, None, None, false).unwrap();
+        c.state ^= 1; // rebuilds a race other than the one left
+        let mut g = Game::new(Box::new(Inline::new(|k: Key| {
+            Generate
+                .track(k.0, k.1, k.2)
+                .expect("proves")
+                .as_ref()
+                .clone()
+        })));
+        g.offer_resume(c);
+        g.resume_saved();
+        assert_eq!(g.mode, Mode::Title);
+        assert!(g.run.is_none());
+        assert_eq!(g.road_note.as_deref(), Some("COULD NOT RESUME"));
+        assert_eq!(g.save_note, None, "the ghosts and daily are not damaged");
+
+        // A checkpoint refused at launch (cut short, older format) says
+        // the same.
+        let mut g = game(30.0);
+        g.note_resume_refused();
+        assert_eq!(g.road_note.as_deref(), Some("COULD NOT RESUME"));
+        assert_eq!(g.save_note, None);
     }
 
     #[test]
