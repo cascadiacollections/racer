@@ -819,9 +819,15 @@ impl Game {
                 return;
             }
         }
+        // Back is one press. A handler that leaves the mode (a fork, a
+        // test drive's results) has taken it; the screen it opened does
+        // not take it again. The editor stays where it is and still sees
+        // Back.
+        let was = self.mode;
         if back {
             self.back();
         }
+        let back = back && self.mode == was;
         match self.mode {
             Mode::Title => {
                 let typed = |c| i.events.contains(&Event::Key(crate::input::Key::Char(c)));
@@ -1016,11 +1022,17 @@ impl Game {
             Mode::Editor => {}
             // Leaving at a fork abandons the run, as QUIT from pause does.
             // A daily keeps what it cleared, the same as a finish or the
-            // shareware cap (issue #73: that question was still open).
+            // shareware cap.
             Mode::Fork => {
                 self.save_run(Ending::Quit);
                 self.daily_ended();
                 self.go_to_title();
+            }
+            // A test drive's results say EDITOR and return there. Back is
+            // that button (DESIGN §9.11). Any other results screen is done.
+            Mode::Results if self.custom.as_ref().is_some_and(|c| c.test) => {
+                self.sfx.push(Sfx::Click);
+                self.back_to_editor();
             }
             _ => self.go_to_title(),
         }
@@ -1391,7 +1403,11 @@ impl Game {
                     self.go_to_title();
                 }
             } else if self.touch.pressed(Action::ForkTrack) && self.can_fork() {
+                // Saved as QUIT (DESIGN §9.11). A daily keeps the tracks
+                // it cleared, as QUIT and Back at a fork do, before the
+                // run is dropped for the editor.
                 self.save_run(Ending::Quit);
+                self.daily_ended();
                 self.fork_this();
             }
             return;
@@ -2259,6 +2275,63 @@ mod tests {
         let best = g.daily_record.on(day).best.expect("quit keeps the track");
         assert_eq!(best.cleared, 1);
         assert!(fx.iter().any(|e| matches!(e, Effect::SaveDaily { .. })));
+    }
+
+    #[test]
+    fn forking_a_daily_from_pause_scores_what_it_cleared() {
+        let day = 20_744;
+        let mut g = game(30.0);
+        start_daily_racing(&mut g, day);
+        race_on(&mut g, 0);
+        frame(&mut g, vec![Event::Key(K::Enter)], vec![]);
+        assert_eq!(g.mode, Mode::Racing);
+        frame(&mut g, vec![Event::Back], vec![]);
+        assert!(g.paused);
+        g.set_buttons(vec![Button {
+            rect: crate::layout::Rect::new(0, 0, 180, 400),
+            action: Action::ForkTrack,
+        }]);
+        let fx = frame(
+            &mut g,
+            vec![Event::FingerDown {
+                index: 0,
+                x: 20.0,
+                y: 20.0,
+            }],
+            vec![],
+        );
+        assert_eq!(
+            (g.mode, g.editor.page),
+            (Mode::Editor, crate::editor::Page::Edit)
+        );
+        let best = g
+            .daily_record
+            .on(day)
+            .best
+            .expect("forking the track keeps what the daily cleared");
+        assert_eq!(best.cleared, 1);
+        assert!(best.ticks > 0);
+        assert!(
+            fx.iter().any(|e| matches!(e, Effect::SaveDaily { .. })),
+            "the new best is written"
+        );
+        assert!(
+            fx.iter().any(|e| matches!(
+                e,
+                Effect::SaveRun { text, .. } if text.contains("ending quit")
+            )),
+            "the abandoned run is kept"
+        );
+    }
+
+    #[test]
+    fn back_on_results_returns_to_the_title() {
+        let mut g = one_finish();
+        start(&mut g);
+        finish_then_lose(&mut g, |_| vec![]);
+        assert_eq!(g.mode, Mode::Results);
+        frame(&mut g, vec![Event::Back], vec![]);
+        assert_eq!(g.mode, Mode::Title);
     }
 
     #[test]
