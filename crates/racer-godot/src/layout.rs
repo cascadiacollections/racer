@@ -183,6 +183,106 @@ pub fn bottom_inset_px(win_h: i32, safe_gap: i32, dpi: i32, android: bool) -> i3
     safe_gap.max(GESTURE_DP * dpi.max(160) / 160)
 }
 
+/// The display's safe rectangle, in screen pixels. An empty rect is not a
+/// reading to trust: it is what the server returns before the insets exist.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SafeArea {
+    /// Left edge.
+    pub x: i32,
+    /// Top edge.
+    pub y: i32,
+    /// Width.
+    pub w: i32,
+    /// Height.
+    pub h: i32,
+}
+
+impl SafeArea {
+    /// No insets reported.
+    pub const EMPTY: Self = Self {
+        x: 0,
+        y: 0,
+        w: 0,
+        h: 0,
+    };
+
+    /// Whether the server reported no area.
+    pub fn is_empty(self) -> bool {
+        self.w <= 0 || self.h <= 0
+    }
+}
+
+/// Screen pixels between the bottom of `safe` and the bottom of a window
+/// `win_h` tall. An empty safe rect is no gap.
+pub fn safe_gap(win_h: i32, safe: SafeArea) -> i32 {
+    if safe.h > 0 && win_h > 0 {
+        win_h - safe.y - safe.h
+    } else {
+        0
+    }
+}
+
+/// One observation of the window and its safe area.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct InsetSample {
+    /// Window size, screen pixels.
+    pub window: (i32, i32),
+    /// The safe rect this frame.
+    pub safe: SafeArea,
+    /// Focus came back or the app resumed since the last sample.
+    pub resumed: bool,
+    /// Android, which also keeps the gesture floor.
+    pub android: bool,
+    /// Screen dpi.
+    pub dpi: i32,
+}
+
+/// The bottom inset last applied, and what it was read from.
+///
+/// Recomputed when the window changes, the safe rect changes, the app
+/// resumes, or no non-empty safe rect has been seen yet. An empty rect is
+/// not cached as the answer for the rest of the session.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct InsetCache {
+    window: (i32, i32),
+    safe: SafeArea,
+    inset: i32,
+    saw_safe: bool,
+}
+
+impl Default for InsetCache {
+    fn default() -> Self {
+        Self {
+            window: (0, 0),
+            safe: SafeArea::EMPTY,
+            inset: 0,
+            saw_safe: false,
+        }
+    }
+}
+
+impl InsetCache {
+    /// The inset last applied, screen pixels.
+    pub fn inset(self) -> i32 {
+        self.inset
+    }
+
+    /// Apply `sample`. Returns the inset to use now.
+    pub fn update(&mut self, s: InsetSample) -> i32 {
+        let due = s.resumed || s.window != self.window || s.safe != self.safe || !self.saw_safe;
+        if !due {
+            return self.inset;
+        }
+        self.inset = bottom_inset_px(s.window.1, safe_gap(s.window.1, s.safe), s.dpi, s.android);
+        self.window = s.window;
+        self.safe = s.safe;
+        if !s.safe.is_empty() {
+            self.saw_safe = true;
+        }
+        self.inset
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -204,6 +304,74 @@ mod tests {
                 "{r:?}"
             );
         }
+    }
+
+    fn sample(window: (i32, i32), safe: SafeArea, android: bool, dpi: i32) -> InsetSample {
+        InsetSample {
+            window,
+            safe,
+            resumed: false,
+            android,
+            dpi,
+        }
+    }
+
+    #[test]
+    fn an_empty_safe_area_does_not_stick_when_the_window_stays() {
+        // iPhone 14 class: 1179 by 2556. The first read is an empty safe
+        // rect (insets not in yet); the home indicator arrives later
+        // without a resize.
+        let win = (1179, 2556);
+        let mut c = InsetCache::default();
+        assert_eq!(c.update(sample(win, SafeArea::EMPTY, false, 460)), 0);
+        let home = SafeArea {
+            x: 0,
+            y: 0,
+            w: 1179,
+            h: 2556 - 102,
+        };
+        assert_eq!(
+            c.update(sample(win, home, false, 460)),
+            102,
+            "the home indicator arrives without a resize"
+        );
+        assert_eq!(c.update(sample(win, home, false, 460)), 102);
+        // Resume reads again. A smaller indicator replaces the cached one.
+        let mut again = sample(
+            win,
+            SafeArea {
+                x: 0,
+                y: 0,
+                w: 1179,
+                h: 2556 - 80,
+            },
+            false,
+            460,
+        );
+        again.resumed = true;
+        assert_eq!(c.update(again), 80);
+    }
+
+    #[test]
+    fn android_keeps_the_gesture_floor_until_a_larger_gap_shows() {
+        let win = (1080, 2424);
+        let mut c = InsetCache::default();
+        assert_eq!(
+            c.update(sample(win, SafeArea::EMPTY, true, 420)),
+            84,
+            "32 dp at 420 dpi, even before a safe rect"
+        );
+        let cutout = SafeArea {
+            x: 0,
+            y: 0,
+            w: 1080,
+            h: 2424 - 120,
+        };
+        assert_eq!(c.update(sample(win, cutout, true, 420)), 120);
+        // A later empty read is not trusted over the rect we have seen...
+        // actually saw_safe is true, so an empty rect IS a change of the
+        // rect and must be applied (the gap goes to 0, the floor remains).
+        assert_eq!(c.update(sample(win, SafeArea::EMPTY, true, 420)), 84);
     }
 
     #[test]
