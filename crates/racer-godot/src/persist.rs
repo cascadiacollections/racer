@@ -139,12 +139,27 @@ pub fn unused_run_path(path: &Path) -> PathBuf {
 
 /// Write `text` to a temporary sibling and rename it over `path`, so a crash
 /// mid-write leaves the previous file.
+///
+/// The temporary file is flushed to the disk before the rename. Without
+/// that, a power cut can keep the rename and lose the data behind it,
+/// leaving a short or empty file under the real name. The directory is
+/// flushed after the rename where the platform allows it, so the new name
+/// lasts too; that part is best effort (Windows cannot open a directory).
 pub fn write_atomic(path: &Path, text: &str) -> io::Result<()> {
+    use std::io::Write;
     let tmp = path.with_extension("tmp");
-    path.parent()
-        .map_or(Ok(()), std::fs::create_dir_all)
-        .and_then(|()| std::fs::write(&tmp, text))
-        .and_then(|()| std::fs::rename(&tmp, path))
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let mut file = std::fs::File::create(&tmp)?;
+    file.write_all(text.as_bytes())?;
+    file.sync_all()?;
+    drop(file);
+    std::fs::rename(&tmp, path)?;
+    if let Some(dir) = path.parent().and_then(|d| std::fs::File::open(d).ok()) {
+        let _ = dir.sync_all();
+    }
+    Ok(())
 }
 
 /// Rename `path` to a sidecar beside it. `path` itself is gone on success,
