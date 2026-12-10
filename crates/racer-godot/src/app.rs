@@ -700,7 +700,12 @@ impl Game {
     }
 
     fn step(&mut self, delta: f64, i: &Intents) {
-        self.clock += delta;
+        // Settings covers the title road, which rolls with this clock. Leave
+        // the clock where it is while the screen is up, or closing settings
+        // jumps the road by however long it was open.
+        if !self.settings {
+            self.clock += delta;
+        }
         if (i.window != self.window || i.bottom_inset != self.inset_px) && i.window.0 > 0 {
             self.touch.release_all();
             self.held = Held::default();
@@ -1564,6 +1569,23 @@ mod tests {
             vec![],
         );
         assert!(fx.iter().any(|e| matches!(e, Effect::Redraw)));
+    }
+
+    #[test]
+    fn settings_do_not_advance_the_title_clock() {
+        let mut g = game(30.0);
+        frame(&mut g, vec![], vec![]);
+        let clock = g.clock;
+        assert!(clock > 0.0);
+        g.settings = true;
+        for _ in 0..180 {
+            frame(&mut g, vec![], vec![]);
+        }
+        assert_eq!(g.clock, clock, "settings froze the title road");
+        frame(&mut g, vec![Event::Back], vec![]);
+        assert!(!g.settings);
+        frame(&mut g, vec![], vec![]);
+        assert!(g.clock > clock, "the road moves again once settings closes");
     }
 
     #[test]
