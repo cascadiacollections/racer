@@ -47,6 +47,8 @@ pub enum Action {
     PickEasy,
     PickHard,
     Resume,
+    /// Title: the race that was still going when the app was left.
+    ResumeRun,
     Quit,
     Continue,
     Retry,

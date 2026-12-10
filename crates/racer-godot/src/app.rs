@@ -174,6 +174,11 @@ pub enum Effect {
     /// Today's daily record changed: write `text` ([`DailyRecord::encode`])
     /// as [`daily::DAILY_FILE`] in the user data directory. Never for DEMO.
     SaveDaily { text: String },
+    /// The in-progress race, for a launch after the process is killed.
+    /// `text` is [`crate::progress::Checkpoint::encode`].
+    SaveProgress(String),
+    /// The in-progress race is over, or a new run replaced it.
+    ClearProgress,
 }
 
 /// The DEMO driver.
@@ -274,6 +279,8 @@ pub struct Game {
     pub daily: Option<u64>,
     /// Today's daily tries and best.
     pub daily_record: DailyRecord,
+    /// A race still going when the app was last left, offered on the title.
+    resume: Option<crate::progress::Checkpoint>,
     /// A season forced on or off by `--racer-season` (DESIGN §5.2),
     /// whatever today is.
     pub forced_season: Option<Season>,
@@ -367,6 +374,7 @@ impl Game {
             today: None,
             daily: None,
             daily_record: DailyRecord::default(),
+            resume: None,
             forced_season: None,
             fixed_forks: false,
             save_note: None,
@@ -824,6 +832,9 @@ impl Game {
                 if confirm || self.touch.pressed(Action::Start) {
                     self.sfx.push(Sfx::Click);
                     self.start(i.entropy, false);
+                } else if self.touch.pressed(Action::ResumeRun) {
+                    self.sfx.push(Sfx::Click);
+                    self.resume_saved();
                 } else if let Some(day) = self.today.filter(|_| daily) {
                     self.sfx.push(Sfx::Click);
                     self.start_daily(day);
@@ -889,13 +900,40 @@ impl Game {
         }
     }
 
+    /// A checkpoint of the race on screen, if one is still going.
+    pub fn has_resume(&self) -> bool {
+        self.resume.is_some()
+    }
+
+    /// Remember `c` for the title's RESUME. A launch after the process was
+    /// killed offers it; a live return does not need to.
+    pub fn offer_resume(&mut self, c: crate::progress::Checkpoint) {
+        self.resume = Some(c);
+    }
+
     /// The window lost focus or the app was sent to the background: let go
-    /// of every finger and pause a race.
+    /// of every finger, pause a race, and keep the race so a killed process
+    /// can be resumed.
     pub fn focus_lost(&mut self) -> Vec<Effect> {
         self.touch.release_all();
         if self.mode == Mode::Racing && !self.paused && self.demo.is_none() {
             self.paused = true;
             self.fx.push(Effect::KeepScreenOn(false));
+        }
+        if self.demo.is_none() && matches!(self.mode, Mode::Racing | Mode::Fork) {
+            if let Some(run) = &self.run {
+                let layout = self.custom.as_ref().and_then(|c| c.layout.to_code().ok());
+                let test = self.custom.as_ref().is_some_and(|c| c.test);
+                if let Some(c) = crate::progress::Checkpoint::capture(
+                    run,
+                    self.attempt,
+                    self.daily,
+                    layout,
+                    test,
+                ) {
+                    self.fx.push(Effect::SaveProgress(c.encode()));
+                }
+            }
         }
         if let Some(l) = self.mixer.silence() {
             self.fx.push(Effect::Loops(l));
@@ -1032,6 +1070,10 @@ impl Game {
             name,
             text: encode_run(&f),
         });
+        // The run is on disk as a finished file. The checkpoint would
+        // offer it again as if it were still going.
+        self.resume = None;
+        self.fx.push(Effect::ClearProgress);
     }
 
     fn go_to_title(&mut self) {
@@ -1059,11 +1101,126 @@ impl Game {
         self.start_seed(mix64(entropy).max(1), demo);
     }
 
+    /// Pick up the checkpoint offered on the title. The run is driven back
+    /// from its log to the saved tick, so it is the race that was left.
+    fn resume_saved(&mut self) {
+        let Some(c) = self.resume.take() else {
+            return;
+        };
+        let custom = match &c.layout {
+            Some(code) => {
+                let Some(layout) = racer_sim::layout::Layout::from_code(code).ok() else {
+                    self.fail_resume();
+                    return;
+                };
+                match crate::custom::Custom::of(layout, None, c.test) {
+                    Ok(custom) => Some(custom),
+                    Err(_) => {
+                        self.fail_resume();
+                        return;
+                    }
+                }
+            }
+            None => None,
+        };
+        match crate::progress::restore(&c, &mut self.cache) {
+            Ok(run) => {
+                self.seed = c.seed;
+                self.attempt = c.attempt;
+                self.daily = c.daily;
+                self.custom = custom;
+                self.demo = None;
+                self.run = Some(run);
+                self.present_resumed();
+            }
+            Err(_) => self.fail_resume(),
+        }
+    }
+
+    fn fail_resume(&mut self) {
+        self.resume = None;
+        self.run = None;
+        self.custom = None;
+        self.fx.push(Effect::ClearProgress);
+        self.road_note = Some("COULD NOT RESUME".into());
+        self.fx.push(Effect::Redraw);
+    }
+
+    /// Put a restored run on screen. Not [`begin_race`]: the daily try was
+    /// counted when the race first began, and the run is already under way.
+    fn present_resumed(&mut self) {
+        let Some(run) = &self.run else { return };
+        let phase = run.phase();
+        let index = run.index();
+        let branch = run.branch();
+        let ntracks = run.tracks();
+        let tick = run.race().tick();
+        let splits = run.race().splits().len();
+        let track = run.race().track().clone();
+        let watch = Watch::new(run.race());
+        let biome = match &self.custom {
+            Some(c) => c.layout.biome,
+            None => Biome::of_track(index),
+        };
+        let ghost_key = match &self.custom {
+            Some(c) => c.ghost_key(),
+            None => (self.seed, index, branch),
+        };
+        let ghost_mode = GhostMode::of_track(&track);
+        let ghost = self.ghosts.get(ghost_key, ghost_mode).and_then(|g| {
+            let mut ghost = GhostRun::new(track.clone(), g)?;
+            for _ in 0..tick {
+                if !ghost.racing() {
+                    break;
+                }
+                ghost.step();
+            }
+            Some(ghost)
+        });
+        self.biome = biome;
+        self.decor = Decor::new(&track, biome);
+        self.watch = Some(watch);
+        self.gates_seen = splits;
+        self.ghost = if phase == RunPhase::Racing {
+            ghost
+        } else {
+            None
+        };
+        self.ghost_note = None;
+        self.road_note = None;
+        self.acc = 0.0;
+        self.ramp = SteerRamp::default();
+        self.touch.release_all();
+        if phase == RunPhase::Forking {
+            self.mode = Mode::Fork;
+            self.fork_sel = 0;
+            self.paused = false;
+            self.fx.push(Effect::KeepScreenOn(false));
+            self.fx.push(Effect::Redraw);
+            return;
+        }
+        if phase != RunPhase::Racing {
+            self.fail_resume();
+            return;
+        }
+        if index + 1 < ntracks && !self.ends_at_fork(index as usize + 1) {
+            for b in 0..2 {
+                self.request((self.seed, index + 1, b));
+            }
+        }
+        self.mode = Mode::Racing;
+        self.paused = false;
+        self.fx.push(Effect::KeepScreenOn(true));
+        self.fx.push(Effect::Redraw);
+    }
+
     /// Start a run of `seed`: a new one, or the same again (RETRY SEED; a
     /// daily seed later). The same seed is the same tracks, so whatever was
     /// already built is used at once.
     pub fn start_seed(&mut self, seed: u64, demo: bool) {
         self.save_note = None;
+        self.resume = None;
+        self.fx.push(Effect::ClearProgress);
         self.seed = seed;
         if self.road_refused((seed, 0, 0)) {
             // Already refused once. Asking again would not be asked: the
@@ -1487,6 +1644,87 @@ mod tests {
         assert!(g.held.right && !g.held.left);
         // About a second of frames is about 120 ticks.
         assert!((115..=125).contains(&race.tick()), "{}", race.tick());
+    }
+
+    #[test]
+    fn leaving_the_app_keeps_the_race_and_the_title_can_resume_it() {
+        // The same generator the checkpoint is rebuilt with. A stand-in
+        // track would not be the road the seed names.
+        let proving = || {
+            use racer_sim::run::Tracks;
+            Game::new(Box::new(Inline::new(|k: Key| {
+                racer_sim::run::Generate
+                    .track(k.0, k.1, k.2)
+                    .expect("proves")
+                    .as_ref()
+                    .clone()
+            })))
+        };
+        let mut g = proving();
+        start(&mut g);
+        for _ in 0..20 {
+            frame(&mut g, vec![], vec![K::Right]);
+        }
+        let hash = racer_sim::run::state_hash(g.run.as_ref().unwrap());
+        let tick = g.run.as_ref().unwrap().race().tick();
+        let z = g.run.as_ref().unwrap().race().car().z;
+        let fx = g.focus_lost();
+        assert!(g.paused);
+        let text = fx.iter().find_map(|e| match e {
+            Effect::SaveProgress(text) => Some(text.clone()),
+            _ => None,
+        });
+        let text = text.expect("the race was written down");
+        let crate::progress::Read::Checkpoint(c) = crate::progress::read(&text) else {
+            panic!("not a checkpoint");
+        };
+
+        let mut again = proving();
+        again.offer_resume(c);
+        let art = crate::sprites::Art::shared();
+        let mut canvas = crate::raster::Canvas::new(180, 320);
+        let buttons = crate::screens::frame(&mut again, &mut canvas, art);
+        let resume = buttons
+            .iter()
+            .find(|b| b.action == Action::ResumeRun)
+            .expect("RESUME is on the title");
+        let (x, y) = (
+            (resume.rect.x + resume.rect.w / 2) as f32,
+            (resume.rect.y + resume.rect.h / 2) as f32,
+        );
+        again.set_buttons(buttons);
+        frame(
+            &mut again,
+            vec![Event::FingerDown { index: 0, x, y }],
+            vec![],
+        );
+        assert_eq!(again.mode, Mode::Racing);
+        assert!(!again.paused);
+        let run = again.run.as_ref().unwrap();
+        assert_eq!(racer_sim::run::state_hash(run), hash);
+        assert_eq!(run.race().tick(), tick);
+        assert_eq!(run.race().car().z, z);
+
+        // Quitting writes the run and drops the checkpoint.
+        frame(&mut again, vec![Event::Back], vec![]);
+        again.set_buttons(vec![crate::touch::Button {
+            rect: crate::layout::Rect::new(0, 0, 180, 400),
+            action: Action::Quit,
+        }]);
+        let fx = frame(
+            &mut again,
+            vec![Event::FingerDown {
+                index: 0,
+                x: 10.0,
+                y: 10.0,
+            }],
+            vec![],
+        );
+        assert!(fx.iter().any(|e| matches!(e, Effect::ClearProgress)));
+        assert!(matches!(
+            crate::progress::read("garbage"),
+            crate::progress::Read::Aside
+        ));
     }
 
     #[test]
