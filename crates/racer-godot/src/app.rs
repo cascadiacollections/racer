@@ -1204,6 +1204,14 @@ impl Game {
         self.ramp = SteerRamp::default();
         self.touch.release_all();
         if phase == RunPhase::Forking {
+            // The live run asked for both roads when this track began
+            // (`begin_race`); this process never did, and the fork offers
+            // nothing until both are built. A fork the shareware cap stops
+            // at goes to the results on the frame it is reached, so a
+            // checkpoint is never left at one.
+            for b in 0..2 {
+                self.request((self.seed, index + 1, b));
+            }
             self.mode = Mode::Fork;
             self.fork_sel = 0;
             self.paused = false;
@@ -1741,6 +1749,60 @@ mod tests {
             crate::progress::read("garbage"),
             crate::progress::Read::Aside
         ));
+    }
+
+    #[test]
+    fn a_run_resumed_at_a_fork_can_take_a_road() {
+        use racer_sim::bot::perfect::{perfect_search, PerfectBot};
+        use racer_sim::bot::Driver;
+        use racer_sim::run::{state_hash, Generate, TrackCache, Tracks};
+        // The perfect bot clears track 0 of seed 5 and stops at the fork.
+        let mut cache = TrackCache::new();
+        let mut run = RunState::new(5, &mut cache).expect("proves");
+        let race = run.race();
+        let plan = perfect_search(race.track(), race.params()).plan;
+        let mut bot = PerfectBot::new(race.track(), race.params(), plan);
+        let mut n = 0;
+        while run.phase() == RunPhase::Racing && n < 200_000 {
+            let input = bot.input(run.race());
+            run.step(input);
+            n += 1;
+        }
+        assert_eq!(run.phase(), RunPhase::Forking, "the bot clears track 0");
+        let c = crate::progress::Checkpoint::capture(&run, 0, None, None, false).unwrap();
+        let crate::progress::Read::Checkpoint(c) = crate::progress::read(&c.encode()) else {
+            panic!("not a checkpoint");
+        };
+
+        // A new process: nothing built, nothing asked for yet.
+        let mut g = Game::new(Box::new(Inline::new(|k: Key| {
+            Generate
+                .track(k.0, k.1, k.2)
+                .expect("proves")
+                .as_ref()
+                .clone()
+        })));
+        g.offer_resume(c);
+        frame(&mut g, vec![], vec![]);
+        g.resume_saved();
+        assert_eq!(g.mode, Mode::Fork, "back on the fork");
+        assert_eq!(state_hash(g.run.as_ref().unwrap()), state_hash(&run));
+
+        // Confirm picks the selected road once both are built.
+        for _ in 0..600 {
+            frame(&mut g, vec![Event::Key(K::Enter)], vec![]);
+            if g.mode != Mode::Fork {
+                break;
+            }
+        }
+        assert_ne!(
+            g.mode,
+            Mode::Fork,
+            "fork_ready() = {}: the resumed fork never offers its roads",
+            g.fork_ready()
+        );
+        assert_eq!(g.mode, Mode::Racing, "on the road picked");
+        assert_eq!(g.run.as_ref().unwrap().index(), 1);
     }
 
     #[test]

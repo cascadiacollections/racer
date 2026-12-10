@@ -13,15 +13,29 @@
 //! runs each race out to its end, which is the wrong place to put a player
 //! who was mid-corner, so this steps the log itself and stops at the saved
 //! tick.
+//!
+//! The last line is the [`state_hash`] of the run that was left, and
+//! [`restore`] refuses a rebuild that does not hash the same. A file cut
+//! short can still parse when the cut falls between two tokens of the log,
+//! and that shorter log drives back to a race the player never drove. The
+//! cut also takes the `state` line and the final newline with it, so [`read`]
+//! refuses the file before anything is rebuilt.
+//!
+//! Format 1 (before the `state` line) had no way to tell a whole file from
+//! a cut one. It is kept aside like a file from another epoch and is not
+//! resumed: losing one resume is better than resuming the wrong race.
 
 use racer_sim::input::Input;
 use racer_sim::layout::{race_track, Layout, CUSTOM_LOADOUT};
 use racer_sim::replay::{decode_log, encode_log, Event};
-use racer_sim::run::{RunPhase, RunState, Tracks};
+use racer_sim::run::{state_hash, RunPhase, RunState, Tracks};
 use racer_sim::SIM_EPOCH;
 
 /// The file's name, in the user data directory.
 pub const FILE: &str = "progress.txt";
+
+/// The first line. Format 1 had no `state` line and is not resumed.
+const HEADER: &str = "racer-progress 2";
 
 /// A race to pick up again.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -44,6 +58,9 @@ pub struct Checkpoint {
     pub test: bool,
     /// Seed plus input changes and the forks already taken.
     pub log: Vec<Event>,
+    /// [`state_hash`] of the run that was left. [`restore`] checks the
+    /// rebuilt run against it.
+    pub state: u64,
 }
 
 /// What [`read`] made of a file.
@@ -81,14 +98,15 @@ impl Checkpoint {
             layout,
             test,
             log: run.log(),
+            state: state_hash(run),
         })
     }
 
-    /// The text form. One line per field, the log last because it is the
-    /// only field with spaces.
+    /// The text form. One line per field; the log is the only field with
+    /// spaces, and the state hash after it ends the file.
     pub fn encode(&self) -> String {
         format!(
-            "racer-progress 1\nepoch {}\nseed {:#018x}\nattempt {}\ntick {}\nwhere {}\ndaily {}\ntest {}\nlayout {}\nlog {}\n",
+            "{HEADER}\nepoch {}\nseed {:#018x}\nattempt {}\ntick {}\nwhere {}\ndaily {}\ntest {}\nlayout {}\nlog {}\nstate {:#018x}\n",
             self.epoch,
             self.seed,
             self.attempt,
@@ -100,17 +118,22 @@ impl Checkpoint {
             if self.test { "yes" } else { "no" },
             self.layout.as_deref().unwrap_or("-"),
             encode_log(&self.log),
+            self.state,
         )
     }
 }
 
-/// Read [`Checkpoint::encode`]'s text.
+/// Read [`Checkpoint::encode`]'s text. Text that does not end in a newline
+/// was cut short, and is not a checkpoint.
 pub fn read(text: &str) -> Read {
     if text.trim().is_empty() {
         return Read::Empty;
     }
+    if !text.ends_with('\n') {
+        return Read::Aside;
+    }
     let mut lines = text.lines();
-    let Some("racer-progress 1") = lines.next() else {
+    let Some(HEADER) = lines.next() else {
         return Read::Aside;
     };
     let Some(epoch) = field(&mut lines, "epoch").and_then(|s| s.parse().ok()) else {
@@ -157,6 +180,12 @@ pub fn read(text: &str) -> Read {
     let Some(log) = field(&mut lines, "log").and_then(|s| decode_log(s).ok()) else {
         return Read::Aside;
     };
+    let Some(state) = field(&mut lines, "state")
+        .and_then(|s| s.strip_prefix("0x"))
+        .and_then(|s| u64::from_str_radix(s, 16).ok())
+    else {
+        return Read::Aside;
+    };
     if lines.any(|l| !l.trim().is_empty()) {
         return Read::Aside;
     }
@@ -170,6 +199,7 @@ pub fn read(text: &str) -> Read {
         layout,
         test,
         log,
+        state,
     })
 }
 
@@ -218,8 +248,18 @@ fn apply_race(run: &mut RunState, events: &[Event], stop: Option<u32>) -> Result
 ///
 /// # Errors
 ///
-/// The log does not drive back to the saved place, or a road does not prove.
+/// The log does not drive back to the saved place, a road does not prove,
+/// or the run rebuilt is not the one that was left (its [`state_hash`]
+/// differs from [`Checkpoint::state`]).
 pub fn restore(c: &Checkpoint, tracks: &mut impl Tracks) -> Result<RunState, &'static str> {
+    let run = rebuild(c, tracks)?;
+    if state_hash(&run) != c.state {
+        return Err("not the race that was left");
+    }
+    Ok(run)
+}
+
+fn rebuild(c: &Checkpoint, tracks: &mut impl Tracks) -> Result<RunState, &'static str> {
     if c.epoch != SIM_EPOCH {
         return Err("another epoch");
     }
@@ -280,7 +320,7 @@ pub fn restore(c: &Checkpoint, tracks: &mut impl Tracks) -> Result<RunState, &'s
 mod tests {
     use super::*;
     use racer_sim::input::Input;
-    use racer_sim::run::state_hash;
+    use racer_sim::run::TrackCache;
     use racer_sim::solver::Unproven;
     use racer_sim::track::fixtures;
     use std::sync::Arc;
@@ -372,5 +412,104 @@ mod tests {
             .encode();
         text.push_str("extra\n");
         assert!(matches!(read(&text), Read::Aside));
+    }
+
+    /// A mid-race checkpoint on the drag strip, `ticks` in, with the input
+    /// changing every few ticks so the log is long.
+    fn busy_run(ticks: u32) -> RunState {
+        let mut run = RunState::new(11, &mut Same(strip())).unwrap();
+        for t in 0..ticks {
+            let k = t / 7;
+            run.step(Input::from_keys(k % 3 == 0, k % 3 == 1, k % 5 == 0, false));
+        }
+        assert_eq!(run.phase(), RunPhase::Racing);
+        run
+    }
+
+    #[test]
+    fn a_checkpoint_cut_anywhere_is_not_a_checkpoint() {
+        let run = busy_run(300);
+        let text = Checkpoint::capture(&run, 0, None, None, false)
+            .unwrap()
+            .encode();
+        for cut in 0..text.len() {
+            assert!(
+                !matches!(read(&text[..cut]), Read::Checkpoint(_)),
+                "cut at {cut} of {} still reads:\n{}",
+                text.len(),
+                &text[..cut]
+            );
+        }
+    }
+
+    #[test]
+    fn a_format_1_checkpoint_is_kept_aside() {
+        // Format 1 is format 2 without the state line: whole or cut, it
+        // cannot be told apart, so it is not resumed.
+        let run = busy_run(120);
+        let text = Checkpoint::capture(&run, 0, None, None, false)
+            .unwrap()
+            .encode();
+        let body = text.split_once('\n').unwrap().1;
+        let state = body.rfind("state ").unwrap();
+        let old = format!("racer-progress 1\n{}", &body[..state]);
+        assert!(old.ends_with('\n'));
+        assert!(matches!(read(&old), Read::Aside));
+    }
+
+    #[test]
+    fn a_checkpoint_that_rebuilds_another_run_is_refused() {
+        let run = busy_run(200);
+        let mut c = Checkpoint::capture(&run, 0, None, None, false).unwrap();
+        // A log that lost its last input change still parses and still
+        // drives to the saved tick, on a different line.
+        c.log.pop();
+        let Read::Checkpoint(back) = read(&c.encode()) else {
+            panic!("did not read back");
+        };
+        assert!(restore(&back, &mut Same(strip())).is_err());
+    }
+
+    /// A generated run's checkpoint cut short between two tokens of its
+    /// log, as a torn write or a power cut before the renamed file's data
+    /// reached the disk leaves it, is not resumed as some other race.
+    #[test]
+    fn a_torn_checkpoint_is_not_resumed_as_another_race() {
+        let mut cache = TrackCache::new();
+        let mut run = RunState::new(5, &mut cache).unwrap();
+        let mut r = 9u64;
+        let mut input = Input::NEUTRAL;
+        for _ in 0..1500 {
+            r = r
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            let n = r >> 33;
+            if n.is_multiple_of(6) {
+                input = Input::from_keys(n % 4 < 2, n % 8 < 4, n.is_multiple_of(5), false);
+            }
+            run.step(input);
+            if run.phase() != RunPhase::Racing {
+                break;
+            }
+        }
+        assert_eq!(run.phase(), RunPhase::Racing);
+        let text = Checkpoint::capture(&run, 0, None, None, false)
+            .unwrap()
+            .encode();
+        // The last space before two thirds of the way in: every token left
+        // is whole.
+        let cut = text[..text.len() * 2 / 3].rfind(' ').unwrap();
+        let torn = &text[..cut];
+        if let Read::Checkpoint(c) = read(torn) {
+            if let Ok(back) = restore(&c, &mut cache) {
+                assert_eq!(
+                    state_hash(&back),
+                    state_hash(&run),
+                    "a torn file ({} of {} bytes) resumed a different race",
+                    torn.len(),
+                    text.len(),
+                );
+            }
+        }
     }
 }
