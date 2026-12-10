@@ -37,9 +37,10 @@ env:
   GODOT_VERSION: 4.7.2
 
 jobs:
-  # macOS bills at 10x Linux on this private repo. Every push to main runs
-  # it. A pull request runs it only when the sim (the thing the determinism
-  # digest covers) might have moved; a Godot-only pull request does not.
+  # The repository is public. macOS runners are still scarce, so a pull
+  # request runs this job only when the sim (the thing the determinism
+  # digest covers) might have moved. Every push to main runs it. A
+  # Godot-only pull request does not.
   sim-changes:
     name: sim paths
     runs-on: ubuntu-latest

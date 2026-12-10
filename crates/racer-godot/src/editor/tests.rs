@@ -445,6 +445,31 @@ fn a_test_drive_races_the_draft_and_comes_back_to_the_editor() {
     assert_eq!((g.mode, g.editor.page), (Mode::Editor, Page::Edit));
 }
 
+/// Back on a test drive's results is the EDITOR button, not an exit to
+/// the title (issue #73). The same press must not also open the menu:
+/// Back on the editing page does that.
+#[test]
+fn back_on_a_test_drive_returns_to_the_editor() {
+    let mut g = game();
+    open_editor(&mut g);
+    tap(&mut g, edit(Act::Test));
+    while g.mode == Mode::Racing {
+        step(&mut g, vec![]);
+    }
+    assert_eq!(g.mode, Mode::Results);
+    let draft = g.editor.draft.clone();
+    step(&mut g, vec![Event::Back]);
+    assert_eq!(
+        (g.mode, g.editor.page),
+        (Mode::Editor, Page::Edit),
+        "Back left the test drive for the title, or opened the menu"
+    );
+    assert_eq!(
+        g.editor.draft, draft,
+        "the draft that was driven is still open"
+    );
+}
+
 #[test]
 fn from_seed_forks_on_the_builder_thread() {
     let mut g = game();
