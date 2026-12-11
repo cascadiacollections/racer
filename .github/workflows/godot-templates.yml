@@ -11,9 +11,9 @@ name: godot-templates
 # file does.
 #
 # It runs when an input changes on main, or by hand. A hand run on another
-# branch builds Android (to try a profile) but never publishes. The Android
-# job does not run on pull requests: the pinned engine only changes when the
-# key changes on main.
+# branch builds Android (to try a profile) but never publishes. A pull request
+# that touches these paths builds every unpublished track, so a staged NEXT
+# is built before it merges; only main publishes.
 #
 # The iOS job runs on a pull request that touches these paths, and on main.
 # It builds the stripped release template (build-ios) for each track that
@@ -66,6 +66,7 @@ jobs:
       android_any: ${{ steps.android.outputs.any }}
       android_current: ${{ steps.android.outputs.current }}
       repin: ${{ steps.android.outputs.repin }}
+      ios_repin: ${{ steps.ios.outputs.repin }}
       ios: ${{ steps.ios.outputs.matrix }}
       ios_any: ${{ steps.ios.outputs.any }}
       ios_publish: ${{ steps.ios.outputs.publish }}
@@ -99,7 +100,7 @@ jobs:
   build:
     name: build (android arm64, ${{ matrix.track }} ${{ matrix.version }})
     needs: plan
-    if: needs.plan.outputs.android_any == 'true' && github.event_name != 'pull_request'
+    if: needs.plan.outputs.android_any == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 90
     strategy:
@@ -298,11 +299,12 @@ jobs:
   repin:
     name: re-pin the current track
     needs: [plan, publish, publish-ios]
+    # The publish results cover both tracks' legs, so a failed next leg must
+    # not hide a published current one: the job asks needs-repin itself.
     if: >-
       ${{ !cancelled() && github.ref == 'refs/heads/main' &&
-      (needs.plan.outputs.repin == 'true' ||
-       (needs.plan.outputs.android_current == 'true' && needs.publish.result == 'success') ||
-       (needs.plan.outputs.ios_current == 'true' && needs.publish-ios.result == 'success')) }}
+      (needs.plan.outputs.repin == 'true' || needs.plan.outputs.ios_repin == 'true' ||
+       needs.plan.outputs.android_current == 'true' || needs.plan.outputs.ios_current == 'true') }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -312,13 +314,18 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: what is published and unpinned?
+        id: need
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 tools/godot_template.py needs-repin --github-output "$GITHUB_OUTPUT"
       - name: lock --release
-        if: needs.plan.outputs.repin == 'true' || (needs.plan.outputs.android_current == 'true' && needs.publish.result == 'success')
+        if: steps.need.outputs.android == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 tools/godot_template.py lock --release
       - name: lock --ios
-        if: needs.plan.outputs.ios_current == 'true' && needs.publish-ios.result == 'success'
+        if: steps.need.outputs.ios == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 tools/godot_template.py lock --ios
@@ -333,17 +340,22 @@ jobs:
           fi
           branch="godot-templates/pin-${GITHUB_SHA::7}"
           url="https://github.com/${GITHUB_REPOSITORY}/compare/main...$branch?expand=1"
-          # A re-run finds the branch already there.
-          if git ls-remote --exit-code "https://github.com/${GITHUB_REPOSITORY}.git" "refs/heads/$branch" >/dev/null 2>&1; then
-            echo "::notice::$branch already exists; open the pull request: $url"
-            exit 0
+          # A re-run finds the branch already there: leave it if it pins the
+          # same thing, else replace it.
+          remote="https://github.com/${GITHUB_REPOSITORY}.git"
+          if git ls-remote --exit-code "$remote" "refs/heads/$branch" >/dev/null 2>&1; then
+            git fetch -q "$remote" "refs/heads/$branch"
+            if git diff --quiet FETCH_HEAD -- tools/godot_templates.lock.json; then
+              echo "::notice::$branch already pins this; open the pull request: $url"
+              exit 0
+            fi
           fi
           git -c user.name="github-actions[bot]" \
               -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
               commit -q -m "Pin the templates built at ${GITHUB_SHA::7}" \
               -m "Written by the godot-templates workflow with \`godot_template.py lock --release\` / \`lock --ios\`." \
               -- tools/godot_templates.lock.json
-          git push -q "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "HEAD:refs/heads/$branch"
+          git push -q --force "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "HEAD:refs/heads/$branch"
           echo "::notice::pushed $branch; open the pull request: $url"
           {
             echo "### Re-pin from ${GITHUB_SHA::7}"

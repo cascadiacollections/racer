@@ -89,6 +89,7 @@ from Salt Line's tools/godot_template.py. Standard library only, Python 3.9+.
 from __future__ import annotations
 
 import argparse
+import ast
 import dataclasses
 import hashlib
 import inspect
@@ -99,6 +100,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import textwrap
 import urllib.request
 import zipfile
 from pathlib import Path
@@ -196,6 +198,8 @@ def tracks() -> list[Track]:
     if NEXT is not None:
         if NEXT.name != "next":
             fail(f"NEXT is named {NEXT.name!r}; the staged track must be named 'next'")
+        if not NEXT.patches.is_dir() or not NEXT.profile.is_file():
+            fail(f"NEXT names {show(NEXT.profile)} and {show(NEXT.patches)}; both must exist")
         if key(NEXT) == key(out[0]):
             fail("NEXT builds exactly what the current track builds; clear it or change what it builds")
         out.append(NEXT)
@@ -258,12 +262,26 @@ def engine_inputs(track: Optional[Track] = None) -> str:
     return h.hexdigest()[:16]
 
 
+def code(fn: Callable) -> str:
+    """What a key hashes of a function: its syntax tree, without docstrings
+    or comments, so a version named in prose (which a promotion updates)
+    does not move a published key."""
+    tree = ast.parse(textwrap.dedent(inspect.getsource(fn)))
+    for node in ast.walk(tree):
+        body = getattr(node, "body", None)
+        if (isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and body
+                and isinstance(body[0], ast.Expr) and isinstance(body[0].value, ast.Constant)
+                and isinstance(body[0].value.value, str)):
+            node.body = body[1:] or [ast.Pass()]
+    return ast.dump(tree)
+
+
 def recipe_digest() -> str:
     """Hash of the code that builds: this file's build functions (`RECIPE`).
     A change to one moves every track's key."""
     h = hashlib.sha256()
     for fn in RECIPE:
-        h.update(inspect.getsource(fn).encode())
+        h.update(code(fn).encode())
     return h.hexdigest()[:16]
 
 
@@ -782,7 +800,8 @@ def one_product(src: Path, pred: Callable[[str], bool]) -> Path:
 def official_ios_zip(cache: Path, track: Optional[Track] = None) -> Path:
     """ios.zip from the track's official export templates, sha512-checked."""
     track = track or current_track()
-    dest = cache / "ios.zip"
+    # Per version: build-ios caches in the parent of every track's source.
+    dest = cache / f"ios-{track.tag}.zip"
     if dest.is_file():
         return dest
     cache.mkdir(parents=True, exist_ok=True)
@@ -864,7 +883,7 @@ def ios_key(track: Optional[Track] = None) -> str:
     for fn in (ios_profile, release_flags, scons_release, one_product, repack_ios,
                build_ios, official_ios_zip, fetch_source, check_profile, patch_source,
                platform_patches, apply_patches):
-        h.update(inspect.getsource(fn).encode())
+        h.update(code(fn).encode())
     h.update(" ".join([*release_flags("ios", "arm64", "size_extra"), "simulator=no"]).encode())
     for patch in patches(track):
         h.update(patch.name.encode())
@@ -942,11 +961,14 @@ def plan(kind: str, build_all: bool = False,
             else:
                 print(f"{t.name}: {entry['release']} is already published", file=sys.stderr)
             continue
+        published = IOS_ZIP in (assets(entry["ios_release"]) or [])
         if t.name == "current":
-            # A macOS rebuild of a pinned key is not byte-identical: skip it.
-            needed = not (ios_note.get("key") == ik and ios_pinned_sha({"ios": ios_note}))
+            # A macOS rebuild of a pinned or published key is not
+            # byte-identical: skip it (`needs_repin` pins a published one).
+            pinned = ios_note.get("key") == ik and ios_pinned_sha({"ios": ios_note})
+            needed = not pinned and not published
         else:
-            needed = IOS_ZIP not in (assets(entry["ios_release"]) or [])
+            needed = not published
         if needed or build_all:
             entries.append({**entry, "publish": needed})
         else:
@@ -954,13 +976,21 @@ def plan(kind: str, build_all: bool = False,
     return entries
 
 
-def needs_repin(assets: Optional[Callable[[str], Optional[list[str]]]] = None) -> bool:
-    """True when the lock is not for the current key but that key's release
-    is already published: a promotion or re-pin locked before a recipe
-    change landed, which no publish will re-pin."""
-    if lock_state(read_lock())[0] == "exact":
+def needs_repin(kind: str = "android",
+                assets: Optional[Callable[[str], Optional[list[str]]]] = None) -> bool:
+    """True when the lock is not for the current key (android) or iOS key
+    (ios) but that build is already published, so `lock --release` or
+    `lock --ios` would pin it."""
+    assets = assets or release_assets
+    lock = read_lock()
+    if kind == "ios":
+        ik = ios_key()
+        if (lock.get("ios") or {}).get("key") == ik and ios_pinned_sha(lock):
+            return False
+        return IOS_ZIP in (assets(ios_release_tag(ik)) or [])
+    if lock_state(lock)[0] == "exact":
         return False
-    return (assets or release_assets)(release_tag(key())) is not None
+    return assets(release_tag(key())) is not None
 
 
 def write_plan(entries: list[dict], github_output: Optional[Path], repin: bool = False) -> None:
@@ -1285,6 +1315,8 @@ def main() -> None:
     pl.add_argument("kind", choices=("android", "ios"))
     pl.add_argument("--all", action="store_true")
     pl.add_argument("--github-output", type=Path)
+    nr = sub.add_parser("needs-repin")
+    nr.add_argument("--github-output", type=Path)
     sub.add_parser("check")
     b = sub.add_parser("build")
     b.add_argument("--arch", default=ARCH)
@@ -1323,8 +1355,14 @@ def main() -> None:
     elif args.cmd == "ios-key":
         print(ios_key(track_named(args.track)))
     elif args.cmd == "plan":
-        write_plan(plan(args.kind, args.all), args.github_output,
-                   repin=args.kind == "android" and needs_repin())
+        write_plan(plan(args.kind, args.all), args.github_output, repin=needs_repin(args.kind))
+    elif args.cmd == "needs-repin":
+        need = {kind: needs_repin(kind) for kind in ("android", "ios")}
+        print(", ".join(f"{kind}: {'re-pin' if v else 'nothing to re-pin'}" for kind, v in need.items()))
+        if args.github_output:
+            with args.github_output.open("a", encoding="utf-8") as out:
+                for kind, v in need.items():
+                    out.write(f"{kind}={'true' if v else 'false'}\n")
     elif args.cmd == "check":
         check()
     elif args.cmd == "build":

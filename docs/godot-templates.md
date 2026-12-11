@@ -216,7 +216,8 @@ only release templates are built.
    engine"). `godot_template.py plan android` and `plan ios` list what the
    workflow builds for each track.
 3. **Build and publish.** `.github/workflows/godot-templates.yml` runs when
-   one of those inputs changes on `main`, or by hand. It builds each track
+   one of those inputs changes on `main` or in a pull request, or by hand.
+   It builds each track
    whose `godot-templates-<version>-<key>` release does not exist yet
    (Android arm64) in a job with a read-only token. Only on `main`, a
    separate job (with write, OIDC and attestation permissions, and no build
@@ -229,8 +230,8 @@ only release templates are built.
    (signer `cascadiacollections/racer/.github/workflows/godot-templates.yml`,
    source ref `refs/heads/main`), and writes the lock: the release, the
    sha256, the key and the engine inputs. `lock --ios` does the same for
-   the iOS zip. When the current track's key or iOS key was published, or
-   the lock is behind an already published key, the workflow's `repin` job
+   the iOS zip. When the current track's key or iOS key is published but
+   not pinned (`needs-repin`), the workflow's `repin` job
    runs those commands on that commit and pushes the lock as a
    `godot-templates/pin-<sha>` branch; the job summary links the pull
    request to open from it (the run's own token cannot open one that runs
@@ -264,11 +265,10 @@ budget holds):
    for a profile, `tools/godot_patches.next/` (a copy of
    `tools/godot_patches/`, with `ios/`) for patches; the workflow watches
    both names. The current track and the lock are untouched, so exports
-   use exactly the engine they used before. Before merging, check `NEXT`
-   locally: `python3 tools/godot_template.py key --track next`, `plan
-   android`, and `build --track next` (or run the workflow by hand on the
-   branch; it builds and never publishes). The iOS job on this pull
-   request already builds the next iOS zip.
+   use exactly the engine they used before. The workflow runs on this pull
+   request and builds the next Android engine and iOS zip (never
+   publishing), so a profile option the new Godot does not know or a patch
+   that no longer applies fails here, not on `main`.
 2. **Publish** (automatic). On `main`, the workflow builds, attests and
    publishes `godot-templates-<next version>-<next key>` and
    `godot-templates-ios-<next version>-<next ios key>`.
@@ -276,13 +276,16 @@ budget holds):
    `GODOT_VERSION`, `GODOT_COMMIT` and `TEMPLATES_SHA512` take `NEXT`'s
    values, the next profile or patch directory replaces the shared one
    (`git mv`), and `NEXT = None`. Do not change the recipe in the same pull
-   request (this file's build functions): the keys must stay the ones the
-   builds were published under. Then run `python3 tools/godot_template.py
+   request (this file's build functions, and the iOS build functions
+   `ios_key` lists): the keys must stay the ones the builds were published
+   under. Their docstrings and comments are not hashed, so prose that names
+   the version can change. Then run `python3 tools/godot_template.py
    lock --release` and `lock --ios`; both check the attestation from
    `main`. In the same pull request, everything else that names the version
    moves too: `GODOT_VERSION` in `ci.yml`, the editor and templates,
-   `project.godot`, F-Droid metadata, the docs, and any trial for that
-   version. The tests read versions and hashes from the lock and the tool,
+   `project.godot`, F-Droid metadata, the docs, and the trial for that
+   version (`godot_48_trial.py self-test` in CI insists the stable pin is
+   4.7.2, so retire it in this pull request). The tests read versions and hashes from the lock and the tool,
    so they need no edit. The `android` job exports on the promoted engine,
    so the size budget is checked against it before merge, and its
    `dist-android` artifact is the APK to try on devices.

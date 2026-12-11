@@ -72,6 +72,27 @@ class TrackFixture(unittest.TestCase):
 
 
 class Keys(TrackFixture):
+    def test_a_missing_next_profile_is_refused(self) -> None:
+        with mock.patch.object(gt, "NEXT", self.next_track(profile=self.dir / "nope.json")), \
+                contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            gt.tracks()
+
+    def test_prose_in_a_hashed_function_does_not_move_a_key(self) -> None:
+        def a(x):
+            """Godot 4.7.2 does this."""
+            return x + 1  # 4.7.2
+
+        def b(x):
+            """Godot 4.8 does this."""
+            return x + 1
+
+        def c(x):
+            return x + 2
+        # The names differ in the tree, so compare everything below them.
+        strip = lambda fn: gt.code(fn).replace(f"name='{fn.__name__}'", "")  # noqa: E731
+        self.assertEqual(strip(a), strip(b))
+        self.assertNotEqual(strip(a), strip(c))
+
     def test_a_recipe_change_moves_the_key_but_not_the_engine_inputs(self) -> None:
         key, inputs = gt.key(), gt.engine_inputs()
         with self.change_recipe():
@@ -183,13 +204,20 @@ class Plan(TrackFixture):
         self.write_lock(ios={"archive": "ios.zip", "key": "0" * 16, "release": "old", "sha256": "b" * 64})
         self.assertEqual([e["track"] for e in self.plan("ios")], ["current", "next"])
 
+    def test_a_published_current_ios_key_is_pinned_not_rebuilt(self) -> None:
+        self.write_lock(ios={"archive": "ios.zip", "key": "0" * 16, "release": "old", "sha256": "b" * 64})
+        self.assertFalse(gt.needs_repin("ios", self.published.get))
+        self.published[gt.ios_release_tag(gt.ios_key())] = ["ios.zip", "SHA256SUMS"]
+        self.assertEqual([e["track"] for e in self.plan("ios")], ["next"])
+        self.assertTrue(gt.needs_repin("ios", self.published.get))
+
     def test_a_lock_behind_an_already_published_key_is_re_pinned(self) -> None:
         self.write_lock()
-        self.assertFalse(gt.needs_repin(self.published.get))
+        self.assertFalse(gt.needs_repin("android", self.published.get))
         self.write_lock(key="0" * 16, release=gt.release_tag("0" * 16))
-        self.assertFalse(gt.needs_repin(self.published.get))
+        self.assertFalse(gt.needs_repin("android", self.published.get))
         self.published[gt.release_tag(gt.key())] = [ENGINE]
-        self.assertTrue(gt.needs_repin(self.published.get))
+        self.assertTrue(gt.needs_repin("android", self.published.get))
 
     def test_only_a_missing_release_counts_as_unpublished(self) -> None:
         def gh(stderr: str):
