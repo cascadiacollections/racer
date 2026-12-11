@@ -35,6 +35,9 @@ env:
   # The Godot editor and export templates the android job installs; keep in
   # step with GODOT_VERSION in tools/godot_template.py.
   GODOT_VERSION: "4.8"
+  # The same release for chickensoft-games/setup-godot, which only parses
+  # three-part versions (4.8 is rejected as invalid). Move both together.
+  GODOT_SETUP_VERSION: "4.8.0"
 
 jobs:
   # The repository is public. macOS runners are still scarce, so a pull
@@ -353,7 +356,7 @@ jobs:
           persist-credentials: false
       - uses: chickensoft-games/setup-godot@ac93246ea68518a384c1c280a496e5989341f2f6 # v2.4.3
         with:
-          version: ${{ env.GODOT_VERSION }}
+          version: ${{ env.GODOT_SETUP_VERSION }}
           use-dotnet: false
           include-templates: true
       # The Gradle build wants JDK 17 or newer; 21 is what the Justfile uses.

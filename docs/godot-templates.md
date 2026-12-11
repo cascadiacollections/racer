@@ -237,7 +237,8 @@ track; [docs/godot-48-trial.md](godot-48-trial.md) keeps its results. Its
 tooling was removed when 4.8-stable was pinned. That bump also had to: move
 `TEMPLATES_NAME`/`TEMPLATES_SHA512` (from godot-builds' `SHA512-SUMS.txt`),
 `GODOT_VERSION` in `ci.yml` (quoted: a two-part version is a number to
-YAML), `project.godot` `config/features` and the F-Droid `srclibs` tag; drop
+YAML) with `GODOT_SETUP_VERSION` (`4.8.0`, because setup-godot rejects
+`4.8`), `project.godot` `config/features` and the F-Droid `srclibs` tag; drop
 `module_regex_enabled` (RegEx is core in 4.8); set `rendering_device: false`
 (4.8 defines `RD_ENABLED` from it, and the Android template does not compile
 with only `vulkan` off); and keep `rendering_device` out of the iOS copy of
