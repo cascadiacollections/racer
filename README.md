@@ -1,15 +1,10 @@
 # racer
 
-[![Build: GitHub Actions](https://img.shields.io/badge/build-GitHub_Actions-2088FF?logo=githubactions&logoColor=white)](https://github.com/cascadiacollections/racer/actions/workflows/ci.yml?query=branch%3Amain)
+[![CI](https://github.com/cascadiacollections/racer/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/cascadiacollections/racer/actions/workflows/ci.yml?query=branch%3Amain)
 [![Development build: main](https://img.shields.io/badge/development_build-main-F6C632)](https://github.com/cascadiacollections/racer/releases/tag/dev)
 [![License: MIT](https://img.shields.io/badge/license-MIT-626470)](LICENSE)
 [![Godot 4.7.2](https://img.shields.io/badge/Godot-4.7.2-478CBF?logo=godotengine&logoColor=white)](project.godot)
 [![Rust](https://img.shields.io/badge/Rust-pinned-CE422B?logo=rust)](rust-toolchain.toml)
-
-<!-- Navigation badges, not live status: public badge services cannot read
-this private repository. -->
-<!-- TODO: once this repository is public, remove the private-repository
-wording in the comment above. -->
 
 A portrait, retro pseudo-3D roguelike racer in which every generated track is
 **proven drivable** by a human-like bot before you see it.
