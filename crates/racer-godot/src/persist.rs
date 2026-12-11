@@ -145,6 +145,8 @@ pub fn unused_run_path(path: &Path) -> PathBuf {
 /// leaving a short or empty file under the real name. The directory is
 /// flushed after the rename where the platform allows it, so the new name
 /// lasts too; that part is best effort (Windows cannot open a directory).
+/// A filesystem that cannot flush at all (some FUSE and network mounts) still
+/// gets the rename: see [`flushed`].
 pub fn write_atomic(path: &Path, text: &str) -> io::Result<()> {
     use std::io::Write;
     let tmp = path.with_extension("tmp");
@@ -153,13 +155,32 @@ pub fn write_atomic(path: &Path, text: &str) -> io::Result<()> {
     }
     let mut file = std::fs::File::create(&tmp)?;
     file.write_all(text.as_bytes())?;
-    file.sync_all()?;
+    flushed(file.sync_all())?;
     drop(file);
     std::fs::rename(&tmp, path)?;
     if let Some(dir) = path.parent().and_then(|d| std::fs::File::open(d).ok()) {
         let _ = dir.sync_all();
     }
     Ok(())
+}
+
+/// The result of flushing a file, with "this filesystem cannot flush"
+/// (`Unsupported`, or `InvalidInput` as Linux reports `EINVAL` from fsync on
+/// some FUSE and network mounts) taken as done: the write is no less safe
+/// than it was before flushing existed, and refusing it would lose the save.
+/// A real I/O error still fails the write, and the old file stays.
+fn flushed(result: io::Result<()>) -> io::Result<()> {
+    match result {
+        Err(e)
+            if matches!(
+                e.kind(),
+                io::ErrorKind::Unsupported | io::ErrorKind::InvalidInput
+            ) =>
+        {
+            Ok(())
+        }
+        other => other,
+    }
 }
 
 /// Rename `path` to a sidecar beside it. `path` itself is gone on success,
@@ -276,6 +297,17 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&aside).unwrap(), "not a record");
         assert_eq!(std::fs::read_to_string(&second).unwrap(), "still bad");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_filesystem_that_cannot_flush_still_saves_and_an_io_error_does_not() {
+        use io::{Error, ErrorKind};
+        assert!(flushed(Ok(())).is_ok());
+        assert!(flushed(Err(Error::from(ErrorKind::Unsupported))).is_ok());
+        assert!(flushed(Err(Error::from(ErrorKind::InvalidInput))).is_ok());
+        let e = flushed(Err(Error::other("disk"))).unwrap_err();
+        assert_eq!(e.kind(), ErrorKind::Other);
+        assert!(flushed(Err(Error::from(ErrorKind::StorageFull))).is_err());
     }
 
     #[test]

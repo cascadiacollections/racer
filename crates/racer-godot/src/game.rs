@@ -653,6 +653,24 @@ impl Racer {
 /// directory. Missing means off.
 const TOUCH_PAD_FILE: &str = "touch-pad.txt";
 
+/// What a file kept aside means to the player.
+#[derive(Clone, Copy)]
+enum Aside {
+    /// A record (daily, ghosts, runs, settings): SAVED DATA KEPT ASIDE.
+    Damaged,
+    /// The race checkpoint: COULD NOT RESUME.
+    Checkpoint,
+}
+
+impl Aside {
+    fn note(self, g: &mut Game) {
+        match self {
+            Aside::Damaged => g.note_damaged_save(),
+            Aside::Checkpoint => g.note_resume_refused(),
+        }
+    }
+}
+
 fn user_path(name: &str) -> std::path::PathBuf {
     let dir = ProjectSettings::singleton()
         .globalize_path("user://")
@@ -982,6 +1000,11 @@ impl Racer {
     /// Move `path` to a `.corrupt` sidecar. False if it could not be moved:
     /// further saves are held so the bytes stay put.
     fn keep_aside(&mut self, path: &std::path::Path) -> bool {
+        self.keep_aside_as(path, Aside::Damaged)
+    }
+
+    /// [`Self::keep_aside`], saying `why` to the player.
+    fn keep_aside_as(&mut self, path: &std::path::Path, why: Aside) -> bool {
         match crate::persist::keep_aside(path) {
             Ok(dest) => {
                 godot_warn!(
@@ -989,7 +1012,7 @@ impl Racer {
                     path.display(),
                     dest.display()
                 );
-                self.g.note_damaged_save();
+                why.note(&mut self.g);
                 true
             }
             Err(e) => {
@@ -998,7 +1021,7 @@ impl Racer {
                     path.display()
                 );
                 self.hold_saves = true;
-                self.g.note_damaged_save();
+                why.note(&mut self.g);
                 false
             }
         }
@@ -1010,18 +1033,27 @@ impl Racer {
     /// not be moved — in that case it is still at `path` and must not be
     /// replaced.
     fn take_save(&mut self, path: &std::path::Path) -> Option<(std::path::PathBuf, String)> {
+        self.take_save_as(path, Aside::Damaged)
+    }
+
+    /// [`Self::take_save`], saying `why` for a file kept aside.
+    fn take_save_as(
+        &mut self,
+        path: &std::path::Path,
+        why: Aside,
+    ) -> Option<(std::path::PathBuf, String)> {
         use crate::persist::Opened;
         match crate::persist::opened_save(path) {
             Opened::Text { path, text } => Some((path, text)),
             Opened::Missing => None,
             Opened::Unreadable { path: bad } => {
-                if !self.keep_aside(&bad) {
+                if !self.keep_aside_as(&bad, why) {
                     return None;
                 }
                 match crate::persist::opened_save(path) {
                     Opened::Text { path, text } => Some((path, text)),
                     Opened::Unreadable { path: bad } => {
-                        self.keep_aside(&bad);
+                        self.keep_aside_as(&bad, why);
                         None
                     }
                     Opened::Missing => None,
@@ -1061,17 +1093,21 @@ impl Racer {
     }
 
     /// The checkpoint from the last time the app was left mid-race. A file
-    /// that is not a checkpoint, including one from another epoch, is kept
-    /// aside and not resumed.
+    /// that is not a checkpoint (cut short, an older format, another epoch,
+    /// not text) is kept aside for debugging and not resumed. The player is
+    /// told COULD NOT RESUME, not that saved data was damaged: their
+    /// ghosts and daily record are untouched.
     fn load_progress(&mut self) {
-        let Some((path, text)) = self.take_save(&user_path(crate::progress::FILE)) else {
+        let Some((path, text)) =
+            self.take_save_as(&user_path(crate::progress::FILE), Aside::Checkpoint)
+        else {
             return;
         };
         match crate::progress::read(&text) {
             crate::progress::Read::Checkpoint(c) => self.g.offer_resume(c),
             crate::progress::Read::Empty => {}
             crate::progress::Read::Aside => {
-                self.keep_aside(&path);
+                self.keep_aside_as(&path, Aside::Checkpoint);
             }
         }
     }
