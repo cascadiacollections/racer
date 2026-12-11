@@ -106,10 +106,16 @@ class TemplateTests(unittest.TestCase):
             stock=self.stock_fn if stock is None else stock,
         )
 
-    def test_android_lock_key_is_unchanged(self) -> None:
+    def test_the_committed_lock_pins_the_current_engine(self) -> None:
+        # Read from the lock and the tool, so a Godot bump or a re-pin does
+        # not have to edit this test (docs/godot-templates.md).
         lock = json.loads((ROOT / "tools" / "godot_templates.lock.json").read_text(encoding="utf-8"))
-        self.assertEqual(gt.key(), lock["key"])
-        self.assertEqual(gt.ios_key(), lock["ios"]["key"])
+        state, why = gt.lock_state(lock)
+        self.assertIsNotNone(state, why)
+        self.assertEqual((lock["godot"], lock["commit"]), (gt.GODOT_TAG, gt.GODOT_COMMIT))
+        self.assertEqual(lock["inputs"], gt.engine_inputs())
+        self.assertEqual(lock["release"], gt.release_tag(lock["key"]))
+        self.assertRegex(lock["files"][gt.ENGINE], r"^[0-9a-f]{64}$")
         self.assertEqual(lock["ios"]["release"], gt.ios_release_tag(lock["ios"]["key"]))
         # Null between a recipe change and the pin of its attested build.
         sha = lock["ios"]["sha256"]
@@ -121,12 +127,14 @@ class TemplateTests(unittest.TestCase):
         # The published zip is what TestFlight downloads. A later macOS
         # rebuild of the same key is different bytes, so the workflow must
         # skip it and must not fail the publish job for that difference.
-        lock = json.loads((ROOT / "tools" / "godot_templates.lock.json").read_text(encoding="utf-8"))
-        sha, _tag = gt.ios_pin(lock)
-        self.assertEqual(sha, "faf730178f2776ce3c0e98149f26d1aeb335d112bbd911af35a27f5d009ca523")
-        self.assertEqual(lock["ios"]["key"], gt.ios_key())
+        pinned = {"ios": {"archive": "ios.zip", "key": gt.ios_key(),
+                          "release": gt.ios_release_tag(gt.ios_key()), "sha256": "b" * 64}}
+        with mock.patch.object(gt, "read_lock", return_value=pinned), mock.patch.object(gt, "NEXT", None), \
+                contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(gt.plan("ios", assets=lambda _tag: None), [])
+            self.assertEqual(gt.ios_pin(pinned)[0], "b" * 64)
         workflow = (ROOT / ".github" / "workflows" / "godot-templates.yml").read_text(encoding="utf-8")
-        self.assertIn("needs.key.outputs.ios_pinned != 'true'", workflow)
+        self.assertIn("python3 tools/godot_template.py plan ios", workflow)
         self.assertIn("A published key is never replaced.", workflow)
         self.assertNotIn("A published key is not replaced.", workflow)
         self.assertNotIn("exit 1", workflow[workflow.index("publish-ios:"):])

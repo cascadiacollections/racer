@@ -319,6 +319,10 @@ jobs:
       # 1024 icon, and TestFlight notes. None of this contacts Apple.
       - name: test the iOS release template, icon, and beta notes
         run: python3 -m unittest discover -s tools -p test_ios_release.py -v
+      # Staged template tracks, the key's engine-inputs and recipe halves,
+      # and what `lock --release` writes. No download.
+      - name: test the template tracks and lock rules
+        run: python3 -m unittest discover -s tools -p test_godot_template.py -v
 
   deny:
     name: cargo-deny

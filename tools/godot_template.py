@@ -3,16 +3,24 @@
 parts of the engine this game never uses (docs/godot-templates.md). Ported
 from Salt Line's tools/godot_template.py. Standard library only, Python 3.9+.
 
-    godot_template.py key
+    godot_template.py key [--track current|next]
         Print the key: a hash of everything that decides what the build
-        produces (Godot tag and commit, the SCons version, the build profile,
-        the patches, the SCons flags, and the source of this file's build
-        functions). The
+        produces. Two halves: the engine inputs (Godot tag and commit, the
+        SCons version, the build profile, the patches, the SCons flags) and
+        the recipe (the source of this file's build functions). The
         release holding a build is named godot-templates-<version>-<key>.
         CI workflow files are deliberately not part of it: bumping an action
         pin must not orphan the pinned engine (docs/godot-templates.md).
+        --track next is the engine NEXT stages ("Changing the engine").
 
-    godot_template.py build [--arch A] [--src DIR] [--out DIR] [-j N]
+    godot_template.py ios-key [--track current|next]
+        The iOS zip's key (its own release, godot-templates-ios-*).
+
+    godot_template.py plan {android,ios} [--all] [--github-output FILE]
+        What the godot-templates workflow builds and publishes, one entry
+        per track, as JSON (and as step outputs for the workflow).
+
+    godot_template.py build [--track T] [--arch A] [--src DIR] [--out DIR] [-j N]
         Fetch the pinned Godot source (a shallow clone of the tag, checked
         against the pinned commit and refused if its tracked files are
         changed), apply tools/godot_patches/*.patch for the length of the
@@ -20,10 +28,10 @@ from Salt Line's tools/godot_template.py. Standard library only, Python 3.9+.
         build/godot-templates). Runs the pinned SCons through uv; needs
         ANDROID_HOME (Godot installs the NDK it wants with sdkmanager).
 
-    godot_template.py build-ios [--optimize size_extra|size] [--src DIR] [--out DIR] [-j N]
+    godot_template.py build-ios [--track T] [--optimize size_extra|size] [--src DIR] [--out DIR] [-j N]
         Same profile and patches, for the iOS arm64 release static library,
         packed into build/godot-templates/ios.zip by replacing
-        libgodot.a inside the official 4.7.2 ios.zip. Also copies that zip
+        libgodot.a inside the track's official ios.zip. Also copies that zip
         to ios-stripped.zip and marks it local. Needs Xcode (macOS).
         The committed profile sets metal=false; this command drops that one
         key, because Godot 4.7.2 applies a profile after the command line
@@ -47,9 +55,11 @@ from Salt Line's tools/godot_template.py. Standard library only, Python 3.9+.
 
     godot_template.py check
         Report whether tools/godot_templates.lock.json pins an engine for the
-        current key. Drift and an unpinned lock are warnings (exports fall
-        back to the official engine); a lock written from a local build
-        (`lock --dir`) is an error, since nobody else can fetch it.
+        current key. A key that moved only by recipe is a warning (exports
+        keep the pinned engine); other drift and an unpinned lock are
+        warnings too (exports fall back to the official engine); a lock
+        written from a local build (`lock --dir`) is an error, since nobody
+        else can fetch it.
 
     godot_template.py prepare-android [--require]
         Unpack the official Gradle build template (android_source.zip) into
@@ -68,17 +78,25 @@ from Salt Line's tools/godot_template.py. Standard library only, Python 3.9+.
         --require makes that an error. Always restores the official entry
         first, so switching back never keeps a stale stripped library.
 
-    godot_template.py lock [--dir DIR | --release]
+    godot_template.py lock [--dir DIR | --release | --ios]
         Rewrite the lock for the current key from the build in DIR (default
         build/godot-templates; marked "source": "local", for trying a build
         on a phone, never for a pull request), or with --release from the
         file the godot-templates workflow published for this key, after
         `gh attestation verify` proves that workflow built it on main.
+        --ios pins the iOS zip published for the current iOS key the same way.
+
+    godot_template.py plan {android,ios} [--all] [--github-output FILE]
+    godot_template.py needs-repin [--github-output FILE]
+        What the godot-templates workflow builds per track (current, NEXT),
+        and whether a published current key is not yet pinned.
 """
 
 from __future__ import annotations
 
 import argparse
+import ast
+import dataclasses
 import hashlib
 import inspect
 import json
@@ -88,6 +106,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import textwrap
 import urllib.request
 import zipfile
 from pathlib import Path
@@ -134,6 +153,72 @@ ANDROID_ABI = "arm64-v8a"
 ENGINE = f"libgodot.android.template_release.{ARCH}.so"
 
 
+@dataclasses.dataclass(frozen=True)
+class Track:
+    """One engine the godot-templates workflow builds: a Godot source pin
+    plus the build profile and patches applied to it.
+
+    `current` is the engine exports use (the constants above, read at call
+    time). `NEXT`, when set, is the staged one: the workflow builds, attests
+    and publishes it on main, exports keep using `current`, and a later pull
+    request promotes it (docs/godot-templates.md, "Changing the engine").
+    The keys hash what a track builds, never its name or file paths, so the
+    promoted engine keeps the keys it was published under.
+    """
+
+    name: str
+    version: str
+    commit: str
+    profile: Path
+    patches: Path
+    # sha512 of Godot_v<version>-stable_export_templates.tpz (build-ios
+    # repacks its ios.zip).
+    templates_sha512: str
+
+    @property
+    def tag(self) -> str:
+        return f"{self.version}-stable"
+
+
+def current_track() -> Track:
+    return Track("current", GODOT_VERSION, GODOT_COMMIT, PROFILE, PATCHES, TEMPLATES_SHA512)
+
+
+# The staged engine, or None. Set it in the pull request that starts a bump
+# (or a profile or patch change) and clear it in the one that promotes it:
+#
+#   NEXT = Track(
+#       name="next",
+#       version="4.8",
+#       commit="<the commit refs/tags/4.8-stable points at>",
+#       profile=ROOT / "tools" / "godot_build_profile.next.json",
+#       patches=ROOT / "tools" / "godot_patches.next",  # or PATCHES if unchanged
+#       templates_sha512="<sha512 of Godot_v4.8-stable_export_templates.tpz>",
+#   )
+NEXT: Optional[Track] = None
+
+
+def tracks() -> list[Track]:
+    """Every engine the workflow keeps published: current, then NEXT."""
+    out = [current_track()]
+    if NEXT is not None:
+        if NEXT.name != "next":
+            fail(f"NEXT is named {NEXT.name!r}; the staged track must be named 'next'")
+        if not NEXT.patches.is_dir() or not NEXT.profile.is_file():
+            fail(f"NEXT names {show(NEXT.profile)} and {show(NEXT.patches)}; both must exist")
+        if key(NEXT) == key(out[0]):
+            fail("NEXT builds exactly what the current track builds; clear it or change what it builds")
+        out.append(NEXT)
+    return out
+
+
+def track_named(name: str) -> Track:
+    for t in tracks():
+        if t.name == name:
+            return t
+    fail(f"no {name!r} track (NEXT is {'set' if NEXT else 'None'} in tools/godot_template.py)")
+
+
 def fail(msg: str) -> NoReturn:
     print(f"error: {msg}", file=sys.stderr)
     sys.exit(1)
@@ -161,24 +246,59 @@ def scons_args(arch: str) -> list[str]:
     return [*FLAGS, f"arch={arch}"]
 
 
-def key() -> str:
+def engine_inputs(track: Optional[Track] = None) -> str:
+    """Hash of what the Android engine is built from: the Godot tag and
+    commit, the SCons version, the SCons flags, the patches and the build
+    profile. Not the code that runs the build (`recipe_digest`).
+
+    The lock records it as `inputs`. A lock whose key is out of date only
+    because the recipe changed still names an engine built from these exact
+    inputs, and `lock_state` keeps exporting it until the re-pin lands.
+    """
+    track = track or current_track()
     h = hashlib.sha256()
-    h.update(f"{GODOT_TAG}\n{GODOT_COMMIT}\nscons {SCONS_VERSION}\n".encode())
-    # The code that builds, so a change to it moves the key.
-    for fn in RECIPE:
-        h.update(inspect.getsource(fn).encode())
+    h.update(f"{track.tag}\n{track.commit}\nscons {SCONS_VERSION}\n".encode())
     h.update(" ".join(scons_args(ARCH)).encode())
-    for patch in patches():
+    for patch in patches(track):
         h.update(patch.name.encode())
         h.update(patch.read_bytes())
     # Canonical JSON, so reformatting the profile does not force a rebuild.
-    profile = json.loads(PROFILE.read_text(encoding="utf-8"))
+    profile = json.loads(track.profile.read_text(encoding="utf-8"))
     h.update(json.dumps(profile, sort_keys=True, separators=(",", ":")).encode())
     return h.hexdigest()[:16]
 
 
-def release_tag(k: str) -> str:
-    return f"godot-templates-{GODOT_VERSION}-{k}"
+def code(fn: Callable) -> str:
+    """What a key hashes of a function: its syntax tree, without docstrings
+    or comments, so a version named in prose (which a promotion updates)
+    does not move a published key."""
+    tree = ast.parse(textwrap.dedent(inspect.getsource(fn)))
+    for node in ast.walk(tree):
+        body = getattr(node, "body", None)
+        if (isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and body
+                and isinstance(body[0], ast.Expr) and isinstance(body[0].value, ast.Constant)
+                and isinstance(body[0].value.value, str)):
+            node.body = body[1:] or [ast.Pass()]
+    return ast.dump(tree)
+
+
+def recipe_digest() -> str:
+    """Hash of the code that builds: this file's build functions (`RECIPE`).
+    A change to one moves every track's key."""
+    h = hashlib.sha256()
+    for fn in RECIPE:
+        h.update(code(fn).encode())
+    return h.hexdigest()[:16]
+
+
+def key(track: Optional[Track] = None) -> str:
+    track = track or current_track()
+    h = hashlib.sha256(f"inputs {engine_inputs(track)}\nrecipe {recipe_digest()}\n".encode())
+    return h.hexdigest()[:16]
+
+
+def release_tag(k: str, track: Optional[Track] = None) -> str:
+    return f"godot-templates-{(track or current_track()).version}-{k}"
 
 
 def run(cmd: list[str], cwd: Optional[Path] = None) -> None:
@@ -186,15 +306,16 @@ def run(cmd: list[str], cwd: Optional[Path] = None) -> None:
     subprocess.run(cmd, cwd=cwd, check=True)
 
 
-def fetch_source(src: Path) -> None:
+def fetch_source(src: Path, track: Optional[Track] = None) -> None:
+    track = track or current_track()
     if not (src / ".git").exists():
         src.parent.mkdir(parents=True, exist_ok=True)
-        run(["git", "clone", "--depth", "1", "--branch", GODOT_TAG, GODOT_GIT, str(src)])
+        run(["git", "clone", "--depth", "1", "--branch", track.tag, GODOT_GIT, str(src)])
     head = subprocess.run(
         ["git", "rev-parse", "HEAD"], cwd=src, check=True, capture_output=True, text=True
     ).stdout.strip()
-    if head != GODOT_COMMIT:
-        fail(f"{src} is at {head}, not {GODOT_TAG} ({GODOT_COMMIT})")
+    if head != track.commit:
+        fail(f"{src} is at {head}, not {track.tag} ({track.commit})")
     dirty = subprocess.run(
         ["git", "status", "--porcelain", "--untracked-files=no"],
         cwd=src, check=True, capture_output=True, text=True,
@@ -204,11 +325,12 @@ def fetch_source(src: Path) -> None:
              f"its patches on: `git -C {src} checkout -- .` takes them off):\n{dirty}")
 
 
-def check_profile(src: Path) -> None:
+def check_profile(src: Path, track: Optional[Track] = None) -> None:
     """Godot applies a build profile's options without checking their names,
     so an option renamed or removed in a new Godot would be silently ignored.
     Fail instead when this source tree does not know one."""
-    profile = json.loads(PROFILE.read_text(encoding="utf-8"))
+    track = track or current_track()
+    profile = json.loads(track.profile.read_text(encoding="utf-8"))
     known = (src / "SConstruct").read_text(encoding="utf-8")
     for detect in (src / "platform").glob("*/detect.py"):
         known += detect.read_text(encoding="utf-8")
@@ -221,31 +343,32 @@ def check_profile(src: Path) -> None:
         elif f'"{option}"' not in known:
             unknown.append(option)
     if unknown:
-        fail(f"{PROFILE.name} sets options Godot {GODOT_TAG} does not have: {', '.join(unknown)}")
+        fail(f"{track.profile.name} sets options Godot {track.tag} does not have: {', '.join(unknown)}")
 
 
-def patches() -> list[Path]:
-    return sorted(PATCHES.glob("*.patch"))
+def patches(track: Optional[Track] = None) -> list[Path]:
+    return sorted((track or current_track()).patches.glob("*.patch"))
 
 
-def patch_source(src: Path, reverse: bool = False) -> None:
+def patch_source(src: Path, reverse: bool = False, track: Optional[Track] = None) -> None:
     """Apply every patch to the source tree, or take them off again. A patch
     that does not apply cleanly (a Godot upgrade moved the code) fails the
     build instead of building something half patched."""
-    todo = patches()
+    todo = patches(track)
     for patch in reversed(todo) if reverse else todo:
         run(["git", "apply", *(["--reverse"] if reverse else []), "--whitespace=nowarn", str(patch)], cwd=src)
 
 
-def build(arch: str, src: Path, out: Path, jobs: int) -> None:
-    fetch_source(src)
-    check_profile(src)
-    patch_source(src)
+def build(arch: str, src: Path, out: Path, jobs: int, track: Optional[Track] = None) -> None:
+    track = track or current_track()
+    fetch_source(src, track)
+    check_profile(src, track)
+    patch_source(src, track=track)
     try:
-        run([*SCONS, f"-j{jobs}", *scons_args(arch), f"build_profile={PROFILE}"], cwd=src)
+        run([*SCONS, f"-j{jobs}", *scons_args(arch), f"build_profile={track.profile}"], cwd=src)
     finally:
         # The tree goes back to the tag, so the next build's check of it holds.
-        patch_source(src, reverse=True)
+        patch_source(src, reverse=True, track=track)
     # Android builds move the library into the Gradle project's libs.
     abi = {"arm64": "arm64-v8a", "x86_64": "x86_64"}.get(arch, arch)
     built = src / "platform" / "android" / "java" / "lib" / "libs" / "release" / abi / "libgodot_android.so"
@@ -346,17 +469,47 @@ def read_lock() -> dict:
         return {}
 
 
-def lock_status() -> tuple[Optional[str], dict]:
-    """(why the lock cannot be used, or None; the lock)."""
-    lock = read_lock()
+def lock_state(lock: dict) -> tuple[Optional[str], str]:
+    """Whether exports may use the lock's engine, and why.
+
+    ``exact``: the lock is for the current key. ``recipe``: the key moved
+    only because the build code did (`recipe_digest`), and the lock still
+    names an engine attested from main and built from the current inputs;
+    exports keep using it, with a warning, until the re-pin lands.
+    ``None``: the lock is for another engine (Godot version, profile,
+    patches or flags), or is missing.
+    """
     k = key()
+    if lock.get("key") == k:
+        return "exact", f"the lock is for the current key {k}"
+    if lock.get("key") and lock.get("inputs") == engine_inputs():
+        return "recipe", (
+            f"the build code changed since {lock.get('release')} was pinned (key {lock.get('key')}, "
+            f"current {k}); it was built from the current engine inputs, so it is still used. The "
+            "godot-templates workflow publishes the new key on main and pushes a godot-templates/pin-* "
+            "branch, or run `godot_template.py lock --release`"
+        )
+    return None, (
+        f"tools/godot_templates.lock.json is for key {lock.get('key')}, the build inputs are {k} "
+        "(run the godot-templates workflow on main, then `godot_template.py lock --release`; to change "
+        "the engine without falling back, stage it as NEXT: docs/godot-templates.md, 'Changing the engine')"
+    )
+
+
+def lock_status() -> tuple[Optional[str], dict]:
+    """(why the lock cannot be used, or None; the lock). A recipe-only
+    drift is usable and prints a warning."""
+    lock = read_lock()
     if not lock.get("files", {}).get(ENGINE):
         return f"tools/godot_templates.lock.json pins no {ENGINE}", lock
-    if lock.get("key") != k:
-        return (
-            f"tools/godot_templates.lock.json is for key {lock.get('key')}, the build inputs are {k} "
-            "(run the godot-templates workflow on main, then `godot_template.py lock --release`)"
-        ), lock
+    state, why = lock_state(lock)
+    if state is None:
+        return why, lock
+    if lock.get("release") != release_tag(lock["key"]):
+        return (f"tools/godot_templates.lock.json names release {lock.get('release')}, "
+                f"not {release_tag(lock['key'])} for its key; write it with `lock --release`"), lock
+    if state == "recipe":
+        warn(why)
     return None, lock
 
 
@@ -443,7 +596,7 @@ def check() -> None:
     if reason:
         warn(f"{reason}; Android release exports fall back to the official Godot engine")
     else:
-        print(f"lock pins {lock['release']} for the current key {lock['key']}")
+        print(f"lock pins {lock['release']} ({lock_state(lock)[0]}: {lock['key']})")
     ios = lock.get("ios") or {}
     current = ios_key()
     if ios.get("key") and ios.get("key") != current:
@@ -479,7 +632,7 @@ def lock_ios() -> None:
             fail(f"{IOS_ZIP} in {tag} has no attestation from {SIGNER_WORKFLOW} on {SIGNER_REF}")
         digest = sha256(got)
     lock = read_lock()
-    out = {name: lock[name] for name in ("godot", "commit", "key", "release", "files") if name in lock}
+    out = {name: lock[name] for name in ("godot", "commit", "key", "inputs", "release", "files") if name in lock}
     if lock.get("source"):
         out["source"] = lock["source"]
     out["ios"] = {"archive": IOS_ZIP, "key": k, "release": tag, "sha256": digest}
@@ -505,6 +658,10 @@ def lock_from_release() -> None:
         if subprocess.run(cmd, check=False).returncode != 0:
             fail(f"{ENGINE} in {release_tag(k)} has no valid attestation from {SIGNER_WORKFLOW} on {SIGNER_REF}")
         write_lock(f, local=False)
+    previous = (read_lock().get("ios") or {}).get("key")
+    if previous and previous != ios_key():
+        print(f"the iOS key is now {ios_key()} (the lock pins {previous}); "
+              "`lock --ios` pins it once the workflow has published it")
 
 
 def write_lock(engine: Path, local: bool) -> None:
@@ -515,6 +672,7 @@ def write_lock(engine: Path, local: bool) -> None:
         "godot": GODOT_TAG,
         "commit": GODOT_COMMIT,
         "key": k,
+        "inputs": engine_inputs(),
         "release": release_tag(k),
         "files": {ENGINE: sha256(engine)},
     }
@@ -537,9 +695,17 @@ def write_lock(engine: Path, local: bool) -> None:
 RECIPE = (scons_args, fetch_source, check_profile, patches, patch_source, build, elf_comment,
           check_compiler, write_aar)
 
+def templates_name(track: Track) -> str:
+    return f"Godot_v{track.tag}_export_templates.tpz"
+
+
+def templates_url(track: Track) -> str:
+    return f"https://github.com/godotengine/godot/releases/download/{track.tag}/{templates_name(track)}"
+
+
 # Official export templates for this pin. build-ios swaps one static library
 # inside ios.zip; it does not change the Android engine.
-TEMPLATES_NAME = "Godot_v4.7.2-stable_export_templates.tpz"
+TEMPLATES_NAME = f"Godot_v{GODOT_TAG}_export_templates.tpz"
 TEMPLATES_URL = (
     "https://github.com/godotengine/godot/releases/download/"
     f"{GODOT_TAG}/{TEMPLATES_NAME}"
@@ -582,7 +748,7 @@ def release_flags(platform: str, arch: str, optimize: str) -> list[str]:
     ]
 
 
-def ios_profile(dest: Path) -> Path:
+def ios_profile(dest: Path, track: Optional[Track] = None) -> Path:
     """The committed profile with `metal` removed.
 
     Godot 4.7.2's SConstruct copies a profile's options onto the environment
@@ -590,19 +756,19 @@ def ios_profile(dest: Path) -> Path:
     cannot override `"metal": false`. platform/ios/detect.py defaults Metal
     on, and the iOS preset ships the Mobile renderer, which is Metal.
     """
-    profile = json.loads(PROFILE.read_text(encoding="utf-8"))
+    profile = json.loads((track or current_track()).profile.read_text(encoding="utf-8"))
     profile.setdefault("disabled_build_options", {}).pop("metal", None)
     dest.parent.mkdir(parents=True, exist_ok=True)
     dest.write_text(json.dumps(profile, indent="\t") + "\n", encoding="utf-8")
     return dest
 
 
-def platform_patches(platform: str) -> list[Path]:
+def platform_patches(platform: str, track: Optional[Track] = None) -> list[Path]:
     """Patches only one platform's engine takes: tools/godot_patches/<platform>/
     (docs/godot-templates.md). `patches()` does not look in the folders, so
     neither the Android key nor the Android build sees them, and a change to
     one moves only the key of the platform it is for."""
-    return sorted((PATCHES / platform).glob("*.patch"))
+    return sorted(((track or current_track()).patches / platform).glob("*.patch"))
 
 
 def apply_patches(src: Path, todo: list[Path], reverse: bool = False) -> None:
@@ -610,13 +776,15 @@ def apply_patches(src: Path, todo: list[Path], reverse: bool = False) -> None:
         run(["git", "apply", *(["--reverse"] if reverse else []), "--whitespace=nowarn", str(patch)], cwd=src)
 
 
-def scons_release(src: Path, jobs: int, flags: list[str], profile: Path, platform: str = "") -> None:
+def scons_release(src: Path, jobs: int, flags: list[str], profile: Path, platform: str = "",
+                  track: Optional[Track] = None) -> None:
     """A release build from the patched source: the shared patches, then
     the platform's own (`platform_patches`) on top, taken off in reverse."""
-    extra = platform_patches(platform) if platform else []
-    fetch_source(src)
-    check_profile(src)
-    patch_source(src)
+    track = track or current_track()
+    extra = platform_patches(platform, track) if platform else []
+    fetch_source(src, track)
+    check_profile(src, track)
+    patch_source(src, track=track)
     try:
         apply_patches(src, extra)
         try:
@@ -624,7 +792,7 @@ def scons_release(src: Path, jobs: int, flags: list[str], profile: Path, platfor
         finally:
             apply_patches(src, extra, reverse=True)
     finally:
-        patch_source(src, reverse=True)
+        patch_source(src, reverse=True, track=track)
 
 
 def one_product(src: Path, pred: Callable[[str], bool]) -> Path:
@@ -635,24 +803,27 @@ def one_product(src: Path, pred: Callable[[str], bool]) -> Path:
     return found[0]
 
 
-def official_ios_zip(cache: Path) -> Path:
-    """ios.zip from the official 4.7.2 export templates, sha512-checked."""
-    dest = cache / "ios.zip"
+def official_ios_zip(cache: Path, track: Optional[Track] = None) -> Path:
+    """ios.zip from the track's official export templates, sha512-checked."""
+    track = track or current_track()
+    # Per version: build-ios caches in the parent of every track's source.
+    dest = cache / f"ios-{track.tag}.zip"
     if dest.is_file():
         return dest
     cache.mkdir(parents=True, exist_ok=True)
-    tpz = cache / TEMPLATES_NAME
-    if not tpz.is_file() or sha512(tpz) != TEMPLATES_SHA512:
-        print(f"downloading {TEMPLATES_URL}", flush=True)
-        urllib.request.urlretrieve(TEMPLATES_URL, tpz)
+    name, url = templates_name(track), templates_url(track)
+    tpz = cache / name
+    if not tpz.is_file() or sha512(tpz) != track.templates_sha512:
+        print(f"downloading {url}", flush=True)
+        urllib.request.urlretrieve(url, tpz)
         got = sha512(tpz)
-        if got != TEMPLATES_SHA512:
+        if got != track.templates_sha512:
             tpz.unlink(missing_ok=True)
-            fail(f"{TEMPLATES_NAME} sha512 {got} != {TEMPLATES_SHA512}")
+            fail(f"{name} sha512 {got} != {track.templates_sha512}")
     with zipfile.ZipFile(tpz) as archive:
         name = next((n for n in archive.namelist() if n.endswith("/ios.zip") or n == "ios.zip"), None)
         if name is None:
-            fail(f"{TEMPLATES_NAME} has no ios.zip")
+            fail(f"{templates_name(track)} has no ios.zip")
         dest.write_bytes(archive.read(name))
     return dest
 
@@ -675,15 +846,17 @@ def repack_ios(official: Path, library: Path, dest: Path) -> None:
     tmp.replace(dest)
 
 
-def build_ios(src: Path, out: Path, jobs: int, optimize: str, official_zip: Optional[Path]) -> None:
-    profile = ios_profile(out / "godot_build_profile.ios.json")
+def build_ios(src: Path, out: Path, jobs: int, optimize: str, official_zip: Optional[Path],
+              track: Optional[Track] = None) -> None:
+    track = track or current_track()
+    profile = ios_profile(out / "godot_build_profile.ios.json", track)
     flags = [*release_flags("ios", "arm64", optimize), "simulator=no"]
-    scons_release(src, jobs, flags, profile, platform="ios")
+    scons_release(src, jobs, flags, profile, platform="ios", track=track)
     library = one_product(
         src,
         lambda name: "template_release" in name and name.endswith(".a") and "simulator" not in name and "ios" in name,
     )
-    official = official_zip if official_zip is not None else official_ios_zip(src.parent)
+    official = official_zip if official_zip is not None else official_ios_zip(src.parent, track)
     dest = out / IOS_ZIP
     repack_ios(official, library, dest)
     stripped = out / IOS_STRIPPED
@@ -692,41 +865,42 @@ def build_ios(src: Path, out: Path, jobs: int, optimize: str, official_zip: Opti
     (out / IOS_KIND).write_text("local\n", encoding="utf-8")
     print(f"{dest}  {dest.stat().st_size} bytes  sha256 {sha256(dest)}")
     print(f"static library {library.name}  {library.stat().st_size} bytes")
-    print(f"ios key {ios_key()}  release {ios_release_tag(ios_key())}")
+    print(f"ios key {ios_key(track)}  release {ios_release_tag(ios_key(track), track)}")
     print("prepare-ios uses this local zip. `just testflight` does not fall back "
           "to the official template; it downloads the published release when this "
           "tree has no local build.")
 
 
-def ios_release_tag(ios_k: str) -> str:
+def ios_release_tag(ios_k: str, track: Optional[Track] = None) -> str:
     """Separate from the Android release: build-ios is not part of that key."""
-    return f"godot-templates-ios-{GODOT_VERSION}-{ios_k}"
+    return f"godot-templates-ios-{(track or current_track()).version}-{ios_k}"
 
 
-def ios_key() -> str:
+def ios_key(track: Optional[Track] = None) -> str:
     """Hash of what the stripped iOS zip contains. Not part of the Android key.
 
     The committed profile sets metal=false. The iOS build removes that one
     key (the Mobile renderer is Metal) and repacks the official ios.zip, so
     the official template hash is part of this key too.
     """
+    track = track or current_track()
     h = hashlib.sha256()
-    h.update(f"{GODOT_TAG}\n{GODOT_COMMIT}\nscons {SCONS_VERSION}\n".encode())
+    h.update(f"{track.tag}\n{track.commit}\nscons {SCONS_VERSION}\n".encode())
     for fn in (ios_profile, release_flags, scons_release, one_product, repack_ios,
                build_ios, official_ios_zip, fetch_source, check_profile, patch_source,
                platform_patches, apply_patches):
-        h.update(inspect.getsource(fn).encode())
+        h.update(code(fn).encode())
     h.update(" ".join([*release_flags("ios", "arm64", "size_extra"), "simulator=no"]).encode())
-    for patch in patches():
+    for patch in patches(track):
         h.update(patch.name.encode())
         h.update(patch.read_bytes())
-    for patch in platform_patches("ios"):
+    for patch in platform_patches("ios", track):
         h.update(f"ios/{patch.name}".encode())
         h.update(patch.read_bytes())
-    profile = json.loads(PROFILE.read_text(encoding="utf-8"))
+    profile = json.loads(track.profile.read_text(encoding="utf-8"))
     profile.setdefault("disabled_build_options", {}).pop("metal", None)
     h.update(json.dumps(profile, sort_keys=True, separators=(",", ":")).encode())
-    h.update(TEMPLATES_SHA512.encode())
+    h.update(track.templates_sha512.encode())
     return h.hexdigest()[:16]
 
 
@@ -755,8 +929,98 @@ def ios_pin(lock: dict) -> tuple[Optional[str], str]:
     return sha, tag
 
 
-def build_linux(src: Path, out: Path, jobs: int, optimize: str) -> None:
-    scons_release(src, jobs, release_flags("linuxbsd", "x86_64", optimize), PROFILE)
+def release_assets(tag: str) -> Optional[list[str]]:
+    """Asset names of a release, or None when there is no such release."""
+    cmd = ["gh", "release", "view", tag, "--repo", REPO, "--json", "assets"]
+    got = subprocess.run(cmd, check=False, capture_output=True, text=True)
+    if got.returncode != 0:
+        if "release not found" in got.stderr.lower():
+            return None
+        # Anything else (rate limit, network) must not look unpublished and
+        # start a build whose publish would then collide.
+        fail(f"`{' '.join(cmd)}` failed: {got.stderr.strip()}")
+    return [a["name"] for a in json.loads(got.stdout).get("assets", [])]
+
+
+def plan(kind: str, build_all: bool = False,
+         assets: Optional[Callable[[str], Optional[list[str]]]] = None) -> list[dict]:
+    """What the godot-templates workflow should build, one entry per track.
+
+    android: every track whose release does not exist yet (a published key
+    is never rebuilt). ios: the current track while the lock does not pin
+    its ios key, and a staged next track until its iOS release has ios.zip;
+    ``build_all`` builds the rest too, without publishing. Each entry says
+    whether to ``publish``.
+    """
+    assets = assets or release_assets
+    ios_note = read_lock().get("ios") or {}
+    entries = []
+    for t in tracks():
+        k, ik = key(t), ios_key(t)
+        entry = {
+            "track": t.name, "version": t.version, "tag": t.tag, "commit": t.commit,
+            "key": k, "release": release_tag(k, t), "ios_key": ik, "ios_release": ios_release_tag(ik, t),
+        }
+        if kind == "android":
+            if assets(entry["release"]) is None:
+                entries.append({**entry, "publish": True})
+            else:
+                print(f"{t.name}: {entry['release']} is already published", file=sys.stderr)
+            continue
+        published = IOS_ZIP in (assets(entry["ios_release"]) or [])
+        if t.name == "current":
+            # A macOS rebuild of a pinned or published key is not
+            # byte-identical: skip it (`needs_repin` pins a published one).
+            pinned = ios_note.get("key") == ik and ios_pinned_sha({"ios": ios_note})
+            needed = not pinned and not published
+        else:
+            needed = not published
+        if needed or build_all:
+            entries.append({**entry, "publish": needed})
+        else:
+            print(f"{t.name}: ios key {ik} needs no build", file=sys.stderr)
+    return entries
+
+
+def needs_repin(kind: str = "android",
+                assets: Optional[Callable[[str], Optional[list[str]]]] = None) -> bool:
+    """True when the lock is not for the current key (android) or iOS key
+    (ios) but that build is already published, so `lock --release` or
+    `lock --ios` would pin it."""
+    assets = assets or release_assets
+    lock = read_lock()
+    if kind == "ios":
+        ik = ios_key()
+        if (lock.get("ios") or {}).get("key") == ik and ios_pinned_sha(lock):
+            return False
+        return IOS_ZIP in (assets(ios_release_tag(ik)) or [])
+    if lock_state(lock)[0] == "exact":
+        return False
+    return assets(release_tag(key())) is not None
+
+
+def write_plan(entries: list[dict], github_output: Optional[Path], repin: bool = False) -> None:
+    """Print the plan; with --github-output also write the workflow outputs:
+    ``matrix`` and ``any`` (what to build), ``publish`` and ``publish_any``
+    (what to publish), ``current`` (whether the current track is among
+    them, which the re-pin job waits for) and ``repin`` (re-pin without a
+    publish: `needs_repin`)."""
+    publish = [e for e in entries if e["publish"]]
+    print(json.dumps(entries, indent=2))
+    if github_output is None:
+        return
+    with github_output.open("a", encoding="utf-8") as out:
+        out.write(f"repin={'true' if repin else 'false'}\n")
+        out.write(f"matrix={json.dumps({'include': entries})}\n")
+        out.write(f"any={'true' if entries else 'false'}\n")
+        out.write(f"publish={json.dumps({'include': publish})}\n")
+        out.write(f"publish_any={'true' if publish else 'false'}\n")
+        out.write(f"current={'true' if any(e['track'] == 'current' for e in publish) else 'false'}\n")
+
+
+def build_linux(src: Path, out: Path, jobs: int, optimize: str, track: Optional[Track] = None) -> None:
+    track = track or current_track()
+    scons_release(src, jobs, release_flags("linuxbsd", "x86_64", optimize), track.profile, track=track)
     binary = one_product(
         src,
         lambda name: "template_release" in name and "linux" in name and not name.endswith((".o", ".a", ".debug")),
@@ -1050,17 +1314,26 @@ def prepare_ios(
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
-    sub.add_parser("key")
-    sub.add_parser("ios-key")
+    for name in ("key", "ios-key"):
+        k = sub.add_parser(name)
+        k.add_argument("--track", choices=("current", "next"), default="current")
+    pl = sub.add_parser("plan")
+    pl.add_argument("kind", choices=("android", "ios"))
+    pl.add_argument("--all", action="store_true")
+    pl.add_argument("--github-output", type=Path)
+    nr = sub.add_parser("needs-repin")
+    nr.add_argument("--github-output", type=Path)
     sub.add_parser("check")
     b = sub.add_parser("build")
     b.add_argument("--arch", default=ARCH)
-    b.add_argument("--src", type=Path, default=Path.home() / ".cache" / "racer" / f"godot-{GODOT_TAG}")
+    b.add_argument("--track", choices=("current", "next"), default="current")
+    b.add_argument("--src", type=Path, help="default ~/.cache/racer/godot-<tag>")
     b.add_argument("--out", type=Path, default=DEFAULT_OUT)
     b.add_argument("-j", "--jobs", type=int, default=os.cpu_count() or 4)
     for name in ("build-ios", "build-linux"):
         extra = sub.add_parser(name)
-        extra.add_argument("--src", type=Path, default=Path.home() / ".cache" / "racer" / f"godot-{GODOT_TAG}")
+        extra.add_argument("--track", choices=("current", "next"), default="current")
+        extra.add_argument("--src", type=Path, help="default ~/.cache/racer/godot-<tag>")
         extra.add_argument("--out", type=Path, default=DEFAULT_OUT)
         extra.add_argument("-j", "--jobs", type=int, default=os.cpu_count() or 4)
         extra.add_argument("--optimize", choices=("size", "size_extra"), default="size_extra")
@@ -1080,19 +1353,34 @@ def main() -> None:
     lk_src.add_argument("--ios", action="store_true")
     args = ap.parse_args()
 
+    def source(track: Track) -> Path:
+        return (args.src or Path.home() / ".cache" / "racer" / f"godot-{track.tag}").resolve()
+
     if args.cmd == "key":
-        print(key())
+        print(key(track_named(args.track)))
     elif args.cmd == "ios-key":
-        print(ios_key())
+        print(ios_key(track_named(args.track)))
+    elif args.cmd == "plan":
+        write_plan(plan(args.kind, args.all), args.github_output, repin=needs_repin(args.kind))
+    elif args.cmd == "needs-repin":
+        need = {kind: needs_repin(kind) for kind in ("android", "ios")}
+        print(", ".join(f"{kind}: {'re-pin' if v else 'nothing to re-pin'}" for kind, v in need.items()))
+        if args.github_output:
+            with args.github_output.open("a", encoding="utf-8") as out:
+                for kind, v in need.items():
+                    out.write(f"{kind}={'true' if v else 'false'}\n")
     elif args.cmd == "check":
         check()
     elif args.cmd == "build":
-        build(args.arch, args.src.resolve(), args.out.resolve(), args.jobs)
+        track = track_named(args.track)
+        build(args.arch, source(track), args.out.resolve(), args.jobs, track)
     elif args.cmd == "build-ios":
+        track = track_named(args.track)
         official = args.official_zip.resolve() if args.official_zip else None
-        build_ios(args.src.resolve(), args.out.resolve(), args.jobs, args.optimize, official)
+        build_ios(source(track), args.out.resolve(), args.jobs, args.optimize, official, track)
     elif args.cmd == "build-linux":
-        build_linux(args.src.resolve(), args.out.resolve(), args.jobs, args.optimize)
+        track = track_named(args.track)
+        build_linux(source(track), args.out.resolve(), args.jobs, args.optimize, track)
     elif args.cmd == "prepare-android":
         prepare_android(args.require)
     elif args.cmd == "prepare-ios":
