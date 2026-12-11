@@ -108,9 +108,16 @@ class TemplateTests(unittest.TestCase):
 
     def test_android_lock_key_is_unchanged(self) -> None:
         lock = json.loads((ROOT / "tools" / "godot_templates.lock.json").read_text(encoding="utf-8"))
-        self.assertEqual(gt.key(), lock["key"])
-        self.assertEqual(gt.ios_key(), lock["ios"]["key"])
-        self.assertEqual(lock["ios"]["release"], gt.ios_release_tag(lock["ios"]["key"]))
+        # An engine bump moves both keys before godot-templates on main
+        # publishes the new builds; the follow-up lock change pins them
+        # (docs/godot-templates.md). Until then the lock names the previous
+        # engine, and pull requests fall back to the official one.
+        if lock["godot"] == gt.GODOT_TAG:
+            self.assertEqual(gt.key(), lock["key"])
+            self.assertEqual(gt.ios_key(), lock["ios"]["key"])
+            self.assertEqual(lock["ios"]["release"], gt.ios_release_tag(lock["ios"]["key"]))
+        else:
+            self.assertEqual(lock["godot"], "4.7.2-stable")
         # Null between a recipe change and the pin of its attested build.
         sha = lock["ios"]["sha256"]
         self.assertTrue(sha is None or re.fullmatch(r"[0-9a-f]{64}", sha), sha)
@@ -122,9 +129,15 @@ class TemplateTests(unittest.TestCase):
         # rebuild of the same key is different bytes, so the workflow must
         # skip it and must not fail the publish job for that difference.
         lock = json.loads((ROOT / "tools" / "godot_templates.lock.json").read_text(encoding="utf-8"))
-        sha, _tag = gt.ios_pin(lock)
-        self.assertEqual(sha, "faf730178f2776ce3c0e98149f26d1aeb335d112bbd911af35a27f5d009ca523")
-        self.assertEqual(lock["ios"]["key"], gt.ios_key())
+        sha, tag = gt.ios_pin(lock)
+        if lock["godot"] == gt.GODOT_TAG:
+            self.assertEqual(sha, "faf730178f2776ce3c0e98149f26d1aeb335d112bbd911af35a27f5d009ca523")
+            self.assertEqual(lock["ios"]["key"], gt.ios_key())
+        else:
+            # Engine bump: the old pin names another key, so it is ignored and
+            # main builds and publishes ios.zip for the new key.
+            self.assertIsNone(sha)
+            self.assertEqual(tag, gt.ios_release_tag(gt.ios_key()))
         workflow = (ROOT / ".github" / "workflows" / "godot-templates.yml").read_text(encoding="utf-8")
         self.assertIn("needs.key.outputs.ios_pinned != 'true'", workflow)
         self.assertIn("A published key is never replaced.", workflow)

@@ -16,10 +16,12 @@ crate-type = ["cdylib", "rlib"]
 profiling = []
 
 [dependencies]
-# `api-4-7` pins the GDExtension API level to the engine this project
-# targets (Godot 4.7.2, as Salt Line). Without it the bindings build against
-# the newest API the crate knows about, and the extension silently refuses
-# to load on 4.7.2. Building down-level still runs on newer engines.
+# `api-4-7` pins the GDExtension API level. Without it the bindings build
+# against the newest API the crate knows about, and an extension built for a
+# newer API than the running engine silently refuses to load. Building
+# down-level still runs on newer engines: the engine is Godot 4.8 (as Salt
+# Line), and gdext 0.5.6 has no `api-4-8` yet. Raise this with
+# `compatibility_minimum` in racer.gdextension, never past the engine.
 #
 # `lazy-function-tables` looks engine methods up on first call instead of all
 # of them at load, so the extension still loads on a stripped engine build

@@ -34,7 +34,7 @@ env:
   CARGO_TERM_COLOR: always
   # The Godot editor and export templates the android job installs; keep in
   # step with GODOT_VERSION in tools/godot_template.py.
-  GODOT_VERSION: 4.7.2
+  GODOT_VERSION: "4.8"
 
 jobs:
   # The repository is public. macOS runners are still scarce, so a pull
@@ -307,10 +307,6 @@ jobs:
       # the exact version here keeps new ty releases from failing unrelated PRs.
       - name: type check the Python tools
         run: pipx run ty==1.2.0 check --output-format github tools
-      # The 4.8 trial must keep refusing to move the 4.7.2 pin, and its
-      # workflow (godot-4.8-trial.yml) must stay dispatch-only. No download.
-      - name: godot 4.8 trial pin
-        run: python3 tools/godot_48_trial.py self-test
       - name: test the simpleperf runner's reading of its output
         run: python3 -m unittest discover -s tools -p test_android_simpleperf.py -v
       - name: test the profiling runner's preset and log reading
@@ -335,7 +331,7 @@ jobs:
 
   # The Android release APK (arm64), on every pull request and push to main;
   # only main publishes it (`dev release`). A Gradle export: Godot's official
-  # 4.7.2 build template (android_source.zip, which links the device_power
+  # 4.8 build template (android_source.zip, which links the device_power
   # Kotlin AAR) with racer's stripped engine swapped into its release AAR
   # (docs/godot-templates.md). The same steps as `just android-template` and
   # `just android-apk release`, spelled out so main can insist on the

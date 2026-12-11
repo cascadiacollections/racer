@@ -101,7 +101,7 @@ check-fdroid-version:
 
 # ------------------------------------------------------------------ Android
 #
-# Godot 4.7.2's Gradle build template, arm64 only; release exports carry
+# Godot 4.8's Gradle build template, arm64 only; release exports carry
 # racer's stripped engine when tools/godot_templates.lock.json pins one
 # (docs/godot-templates.md). Always the SDK's adb: mixing it with a system
 # adb kills the server.
@@ -145,11 +145,6 @@ android-template:
 # pins it locally to try on a phone (never commit that lock).
 godot-template *args:
     ANDROID_HOME="{{ android_sdk }}" python3 tools/godot_template.py build {{ args }}
-
-# Opt-in Godot 4.8-beta3 trial. Does not change the 4.7.2 pin, the lock, or
-# the api-4-7 feature (docs/godot-48-trial.md).
-godot-48-trial *args:
-    python3 tools/godot_48_trial.py run {{ args }}
 
 # Export the APK to build/racer.apk: a debug export, or with
 # profile=release a release export signed with the same debug key. A Gradle
@@ -244,7 +239,7 @@ testflight *args:
     python3 tools/testflight.py {{ args }}
 
 # iOS (arm64), as in Salt Line. macOS only. Needs Xcode signed in to the developer account
-# (Settings > Accounts), rustup, Godot 4.7.2's export templates, and the Team ID in the iOS
+# (Settings > Accounts), rustup, Godot 4.8's export templates, and the Team ID in the iOS
 # preset (application/app_store_team_id; IOS_TEAM overrides it). xcodebuild signs with
 # automatic provisioning, which also registers the phone; devicectl installs and launches.
 # IOS_DEVICE picks the phone (a name or UDID; `xcrun devicectl list devices`).
@@ -290,7 +285,7 @@ ios-project profile="debug": build (ios-lib profile)
         echo "error: the export has no libracer_godot.framework; is target/aarch64-apple-ios built?" >&2
         exit 1
     fi
-    # Godot 4.7.2 writes MinimumOSVersion 15.0 into the framework plist. The
+    # Godot (4.7.2 and 4.8) writes MinimumOSVersion 15.0 into the framework plist. The
     # library is built for ios_min (16.0). App Store Connect rejects the mismatch.
     python3 -c 'import pathlib, sys; sys.path.insert(0, "tools"); import testflight; testflight.align_rust_framework(pathlib.Path("build/ios"))'
     if [ "{{ profile }}" = "release" ]; then

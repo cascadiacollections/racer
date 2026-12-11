@@ -25,7 +25,7 @@ Builds:
       - apt-get install -y pkgconf scons g++ rustup libx11-dev libxcursor-dev libxinerama-dev libgl1-mesa-dev libglu1-mesa-dev libasound2-dev libpulse-dev libudev-dev libxi-dev libxrandr-dev
     output: output.apk
     srclibs:
-      - Godot@4.7.2-stable
+      - Godot@4.8-stable
     scandelete:
       - addons/device_power/bin
     build:
@@ -61,8 +61,8 @@ Builds:
     ndk: 29.0.14206865
 
 MaintainerNotes: |-
-  Godot 4.7.2 project with a Rust GDExtension (crates/racer-godot, gdext
-  0.5, api-4-7). Engine (Linux editor and the arm64 Android release
+  Godot 4.8 project with a Rust GDExtension (crates/racer-godot, gdext
+  0.5, api-4-7, which loads on 4.8). Engine (Linux editor and the arm64 Android release
   template) and the extension are built from source. The export uses the
   scons-built android_release.apk as the custom template of the "F-Droid"
   export preset (package/signed=false), so F-Droid signs the result.
