@@ -134,7 +134,7 @@ Each patch says at its top what it does and why. There is one:
 | `0001-gles3-update-2d-textures-in-place` | `RenderingServer.texture_2d_update()` writes into the texture's storage (`glTexSubImage2D`) instead of giving it new storage on every call (`glTexImage2D`). racer uploads its frame through that call every frame. On a Galaxy A16 the upload went from 0.400 to 0.263 ms a frame (NOTES, "The engine's upload, patched"). |
 
 `tools/godot_patches/<platform>/*.patch` are for one platform's engine
-only. `patches()` and CI's `patches` input do not look in the folders, so
+only. `patches()` does not look in the folders, so
 the Android key and the Android build never see them, and a change to one
 moves only that platform's key. `scons_release(..., platform=...)` applies
 them on top of the shared patches and takes them off first. Only `ios/`
@@ -298,7 +298,10 @@ budget holds):
 A **recipe change** (an edit to a build function) needs no staging: it
 moves the key but not the engine inputs, so its pull request and `main`
 keep exporting the pinned engine. `main` then publishes the new key, and
-the `repin` job pushes a pin branch.
+the `repin` job pushes a pin branch. That grace is Android's only: when the
+edit also moves the iOS key (`ios_key` lists its functions), `prepare-ios
+--require` (`just testflight`) fails until `main` publishes the new iOS zip
+and its pin branch merges.
 
 Changing the current track in place still works, the old way: release
 exports fall back to the official engine, with the warning, until a lock

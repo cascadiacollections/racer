@@ -78,12 +78,18 @@ from Salt Line's tools/godot_template.py. Standard library only, Python 3.9+.
         --require makes that an error. Always restores the official entry
         first, so switching back never keeps a stale stripped library.
 
-    godot_template.py lock [--dir DIR | --release]
+    godot_template.py lock [--dir DIR | --release | --ios]
         Rewrite the lock for the current key from the build in DIR (default
         build/godot-templates; marked "source": "local", for trying a build
         on a phone, never for a pull request), or with --release from the
         file the godot-templates workflow published for this key, after
         `gh attestation verify` proves that workflow built it on main.
+        --ios pins the iOS zip published for the current iOS key the same way.
+
+    godot_template.py plan {android,ios} [--all] [--github-output FILE]
+    godot_template.py needs-repin [--github-output FILE]
+        What the godot-templates workflow builds per track (current, NEXT),
+        and whether a published current key is not yet pinned.
 """
 
 from __future__ import annotations
@@ -186,7 +192,7 @@ def current_track() -> Track:
 #       version="4.8",
 #       commit="<the commit refs/tags/4.8-stable points at>",
 #       profile=ROOT / "tools" / "godot_build_profile.next.json",
-#       patches=PATCHES,  # or a directory of the next engine's own patches
+#       patches=ROOT / "tools" / "godot_patches.next",  # or PATCHES if unchanged
 #       templates_sha512="<sha512 of Godot_v4.8-stable_export_templates.tpz>",
 #   )
 NEXT: Optional[Track] = None

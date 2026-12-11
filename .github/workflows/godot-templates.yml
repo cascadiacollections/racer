@@ -208,7 +208,7 @@ jobs:
             if [ "$TRACK" = current ]; then
               echo "The re-pin job pushes a \`godot-templates/pin-*\` branch; open a pull request from it."
             else
-              echo "Staged. Promote it when it has been tried on devices: docs/godot-templates.md, \"Changing the engine\"."
+              echo "Staged. Open the promotion pull request and try its dist-android APK on devices before merging it: docs/godot-templates.md, \"Changing the engine\"."
             fi
             echo
             echo '```'
