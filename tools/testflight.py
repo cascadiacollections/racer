@@ -11,10 +11,17 @@ ios.zip, or the official Godot template of the pinned version with a warning.
 A Mac signs with the Apple Account already in Xcode. The archive identity
 is Apple Development unless IOS_CODE_SIGN_IDENTITY is set. GitHub Actions
 sets it to Apple Distribution and sets APP_STORE_CONNECT_API_KEY_ID,
-APP_STORE_CONNECT_API_ISSUER_ID, and APP_STORE_CONNECT_API_KEY_PATH.
+APP_STORE_CONNECT_ISSUER_ID, and APP_STORE_CONNECT_API_KEY_PATH.
 xcodebuild then receives -authenticationKeyPath, -authenticationKeyID,
 and -authenticationKeyIssuerID next to the -allowProvisioningUpdates a
 local upload already passes. With those variables unset, signing is unchanged.
+
+`just testflight --upload` with those variables unset keeps
+destination=upload, and xcodebuild sends the archive with the Apple Account
+in Xcode. When the API key is set, destination=upload ignores the key on a
+CI runner and asks for a signed-in Apple ID. The export then uses
+destination=export, and `xcrun altool --upload-app` sends the IPA. altool
+reads AuthKey_<id>.p8 from ~/.appstoreconnect/private_keys or ./private_keys.
 """
 import argparse
 import base64
@@ -42,7 +49,9 @@ WHAT_TO_TEST = ROOT / "ios" / "WhatToTest.en-US.txt"
 WHAT_TO_TEST_MAX = 4000
 
 def run(*args, **kwargs):
-    subprocess.run([str(arg) for arg in args], cwd=ROOT, check=True, **kwargs)
+    kwargs.setdefault("cwd", ROOT)
+    kwargs.setdefault("check", True)
+    subprocess.run([str(arg) for arg in args], **kwargs)
 
 
 def read_what_to_test() -> str:
@@ -316,7 +325,7 @@ def app_store_connect_auth_flags() -> list[str]:
     Apple Account prompt.
     """
     key_id = os.environ.get("APP_STORE_CONNECT_API_KEY_ID", "").strip()
-    issuer = os.environ.get("APP_STORE_CONNECT_API_ISSUER_ID", "").strip()
+    issuer = os.environ.get("APP_STORE_CONNECT_ISSUER_ID", "").strip()
     path = os.environ.get("APP_STORE_CONNECT_API_KEY_PATH", "").strip()
     if not key_id and not issuer and not path:
         return []
@@ -324,7 +333,7 @@ def app_store_connect_auth_flags() -> list[str]:
         name
         for name, value in (
             ("APP_STORE_CONNECT_API_KEY_ID", key_id),
-            ("APP_STORE_CONNECT_API_ISSUER_ID", issuer),
+            ("APP_STORE_CONNECT_ISSUER_ID", issuer),
             ("APP_STORE_CONNECT_API_KEY_PATH", path),
         )
         if not value
@@ -336,7 +345,7 @@ def app_store_connect_auth_flags() -> list[str]:
     if not _API_KEY_ID.fullmatch(key_id):
         raise SystemExit("error: APP_STORE_CONNECT_API_KEY_ID must be 10 letters or digits")
     if not _ISSUER_ID.fullmatch(issuer):
-        raise SystemExit("error: APP_STORE_CONNECT_API_ISSUER_ID must be a UUID")
+        raise SystemExit("error: APP_STORE_CONNECT_ISSUER_ID must be a UUID")
     key = Path(path)
     if not key.is_file():
         raise SystemExit(f"error: App Store Connect API key not found: {path}")
@@ -371,6 +380,42 @@ def archive_signing_settings(team: str, identity: str | None = None) -> list[str
         f"CODE_SIGN_IDENTITY={identity}",
         "PROVISIONING_PROFILE_SPECIFIER=",
     ]
+
+
+def write_api_key_secret(value: str, dest: Path, *, label: str = "APP_STORE_CONNECT_API_KEY_P8") -> None:
+    """Write an App Store Connect .p8 from raw PEM text or base64-encoded PEM.
+
+    The secret value is not printed. The cascadiacollections organization
+    secret is stored either way: the PEM, including the BEGIN and END lines,
+    or base64 of that file.
+    """
+    text = value.replace("\r\n", "\n").replace("\r", "\n")
+    if "PRIVATE KEY" in text:
+        data = text.strip().encode("utf-8") + b"\n"
+    else:
+        raw = "".join(text.split())
+        if not raw:
+            raise SystemExit(f"error: {label} is empty")
+        try:
+            decoded = base64.b64decode(raw, validate=True)
+        except Exception:
+            raise SystemExit(
+                f"error: {label} is neither a PEM private key nor base64 of one"
+            ) from None
+        try:
+            pem = decoded.decode("utf-8")
+        except UnicodeError:
+            raise SystemExit(f"error: {label} is not a PEM private key") from None
+        if "PRIVATE KEY" not in pem:
+            raise SystemExit(f"error: {label} is not a PEM private key")
+        data = pem.strip().encode("utf-8") + b"\n"
+    if not data:
+        raise SystemExit(f"error: {label} is empty")
+    if len(data) > _MAX_SECRET_BYTES:
+        raise SystemExit(f"error: {label} is larger than {_MAX_SECRET_BYTES} bytes")
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    dest.write_bytes(data)
+    dest.chmod(0o600)
 
 
 def write_decoded_secret(value: str, dest: Path, *, label: str) -> None:
@@ -446,6 +491,94 @@ def install_provisioning_profile(profile: bytes, dest_dir: Path | None = None) -
     label = name if isinstance(name, str) and name else uuid
     print(f"provisioning profile: {label} ({uuid})", flush=True)
     return uuid
+
+
+def export_options(team: str, *, external: bool, via_altool: bool) -> dict:
+    """ExportOptions.plist values for a TestFlight upload.
+
+    destination=upload makes xcodebuild talk to App Store Connect. On a CI
+    runner that path ignores -authenticationKeyPath and asks for a signed-in
+    Apple ID. via_altool exports an IPA (destination=export) so altool can
+    upload it with the API key. A local `just testflight --upload` leaves
+    the key unset, so via_altool is false and destination stays upload.
+    """
+    return dict(
+        method="app-store-connect",
+        destination="export" if via_altool else "upload",
+        teamID=team,
+        signingStyle="automatic",
+        testFlightInternalTestingOnly=not external,
+        manageAppVersionAndBuildNumber=False,
+        uploadSymbols=True,
+    )
+
+
+def exported_ipa(export_dir: Path) -> Path:
+    ipas = sorted(path for path in export_dir.glob("*.ipa") if path.is_file())
+    if len(ipas) != 1:
+        raise SystemExit(f"error: expected one IPA in {export_dir}, found {len(ipas)}")
+    return ipas[0]
+
+
+def install_altool_private_key(key: Path, key_id: str, *, home: Path, work: Path) -> list[Path]:
+    """Copy AuthKey_<id>.p8 where `xcrun altool --apiKey` looks.
+
+    altool searches ./private_keys (relative to its working directory),
+    ~/private_keys, ~/.private_keys, and ~/.appstoreconnect/private_keys.
+    This writes ./private_keys under work and ~/.appstoreconnect/private_keys
+    under home. An existing file with different bytes is left in place and
+    the call fails. Returns the paths this call created.
+    """
+    if not _API_KEY_ID.fullmatch(key_id):
+        raise SystemExit("error: APP_STORE_CONNECT_API_KEY_ID must be 10 letters or digits")
+    payload = key.read_bytes()
+    if b"PRIVATE KEY" not in payload:
+        raise SystemExit("error: App Store Connect API key is not a PEM private key")
+    name = f"AuthKey_{key_id}.p8"
+    destinations = (
+        home / ".appstoreconnect" / "private_keys" / name,
+        work / "private_keys" / name,
+    )
+    created: list[Path] = []
+    try:
+        for dest in destinations:
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            if dest.exists():
+                if dest.read_bytes() != payload:
+                    raise SystemExit(
+                        f"error: refusing to overwrite {dest} with a different App Store Connect API key"
+                    )
+                continue
+            dest.write_bytes(payload)
+            dest.chmod(0o600)
+            created.append(dest)
+    except BaseException:
+        for path in created:
+            path.unlink(missing_ok=True)
+        raise
+    return created
+
+
+def upload_ipa(ipa: Path, *, key_id: str, issuer: str, key_path: Path, home: Path | None = None) -> None:
+    """Upload an exported IPA with xcrun altool and the App Store Connect API key."""
+    if home is None:
+        home = Path.home()
+    if not _ISSUER_ID.fullmatch(issuer):
+        raise SystemExit("error: APP_STORE_CONNECT_ISSUER_ID must be a UUID")
+    created = install_altool_private_key(key_path, key_id, home=home, work=ipa.parent)
+    try:
+        print(f"Uploading {ipa.name} with xcrun altool", flush=True)
+        run(
+            "xcrun", "altool", "--upload-app", "--type", "ios",
+            "--file", ipa,
+            "--apiKey", key_id,
+            "--apiIssuer", issuer,
+            cwd=ipa.parent,
+        )
+    finally:
+        for path in created:
+            path.unlink(missing_ok=True)
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
@@ -535,22 +668,35 @@ def main():
     print(f"What to Test for build {args.build_number} ({staged_notes.relative_to(ROOT)}):", flush=True)
     print(notes, flush=True)
     print(
-        "xcodebuild uploads the archive only. After Apple finishes processing, "
+        "The upload does not send What to Test. After Apple finishes processing, "
         "paste the text above into the build's TestFlight What to Test field "
         "before submitting it for Beta App Review.",
         flush=True,
     )
     if args.upload:
+        # An API key means this is CI (or a local upload that passed the same
+        # variables). destination=upload would ignore the key there.
+        via_altool = any(flag == "-authenticationKeyPath" for flag in auth)
         options = stage / "ExportOptions.plist"
         with options.open("wb") as f:
-            plistlib.dump(dict(method="app-store-connect", destination="upload", teamID=team,
-                              signingStyle="automatic", testFlightInternalTestingOnly=not args.external,
-                              manageAppVersionAndBuildNumber=False, uploadSymbols=True), f)
+            plistlib.dump(
+                export_options(team, external=args.external, via_altool=via_altool),
+                f,
+            )
+        export_dir = stage / "ipa" if via_altool else stage / "upload"
         run(
             "xcodebuild", "-exportArchive", "-archivePath", archive,
-            "-exportOptionsPlist", options, "-exportPath", stage / "upload",
+            "-exportOptionsPlist", options, "-exportPath", export_dir,
             *auth,
         )
+        if via_altool:
+            ipa = exported_ipa(export_dir)
+            upload_ipa(
+                ipa,
+                key_id=os.environ["APP_STORE_CONNECT_API_KEY_ID"].strip(),
+                issuer=os.environ["APP_STORE_CONNECT_ISSUER_ID"].strip(),
+                key_path=Path(os.environ["APP_STORE_CONNECT_API_KEY_PATH"].strip()),
+            )
         print("Uploaded. Wait for Apple processing, then assign the build to a TestFlight group.")
 
 if __name__ == "__main__":

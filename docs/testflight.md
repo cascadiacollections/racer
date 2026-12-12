@@ -14,9 +14,9 @@ just testflight
 just testflight --upload
 ```
 
-`--check` confirms Xcode, Godot 4.8, the team id, the What to Test notes, and which iOS template the export will use. It does not build and it does not contact Apple. The default command creates a signed release archive under `build/testflight/<UTC build number>/`. `--upload` additionally sends it to App Store Connect with `testFlightInternalTestingOnly=true`, so it is limited to internal testers. Build numbers use UTC days since 2020, hour, and minute, fitting Apple’s four/two/two digit limits. Allow a minute between builds or use `--build-number` to provide a higher value. After Apple processes the upload, install through TestFlight using the Apple Account in your internal group. Builds expire after 90 days.
+`--check` confirms Xcode, Godot 4.8, the team id, the What to Test notes, and which iOS template the export will use. It does not build and it does not contact Apple. The default command creates a signed release archive under `build/testflight/<UTC build number>/`. `--upload` additionally sends it to App Store Connect with `testFlightInternalTestingOnly=true`, so it is limited to internal testers. On a Mac that is signed into Xcode and has no API key in the environment, xcodebuild uploads the archive itself. When `APP_STORE_CONNECT_API_KEY_ID`, `APP_STORE_CONNECT_ISSUER_ID`, and `APP_STORE_CONNECT_API_KEY_PATH` are set, the export writes an `.ipa` (`destination=export`) and `xcrun altool --upload-app` sends it. `destination=upload` ignores that API key on a CI runner and asks for a signed-in Apple ID. Build numbers use UTC days since 2020, hour, and minute, fitting Apple’s four/two/two digit limits. Allow a minute between builds or use `--build-number` to provide a higher value. After Apple processes the upload, install through TestFlight using the Apple Account in your internal group. Builds expire after 90 days.
 
-GitHub Actions runs the same command when someone dispatches [`.github/workflows/testflight.yml`](../.github/workflows/testflight.yml). Only that manual dispatch starts it. `upload` defaults to false, so a dispatch archives unless you opt in. The secrets are listed under [GitHub Actions](#github-actions).
+GitHub Actions runs the same command on a push to `main` and when someone dispatches [`.github/workflows/testflight.yml`](../.github/workflows/testflight.yml). A push uploads an internal build. A dispatch leaves `upload` false unless you opt in, and with `upload` false it only archives. The secrets are listed under [GitHub Actions](#github-actions).
 
 ## Release template
 
@@ -36,7 +36,7 @@ Godot (4.7.2 and 4.8) writes its platform floor, `15.0`, into that framework's `
 
 ## What to Test
 
-`ios/WhatToTest.en-US.txt` is the note testers should see. The command reads it and refuses to archive when it is missing or too short. `xcodebuild -exportArchive` does not send the field to App Store Connect, so after Apple finishes processing, paste that text into the build's TestFlight **What to Test** box before submitting it for Beta App Review. The same text is printed at the end of the archive and copied to `build/testflight/<build number>/WhatToTest.en-US.txt`.
+`ios/WhatToTest.en-US.txt` is the note testers should see. The command reads it and refuses to archive when it is missing or too short. Neither `xcodebuild -exportArchive` nor `xcrun altool` sends the field to App Store Connect, so after Apple finishes processing, paste that text into the build's TestFlight **What to Test** box before submitting it for Beta App Review. The same text is printed at the end of the archive and copied to `build/testflight/<build number>/WhatToTest.en-US.txt`.
 
 On a Mac, Xcode manages signing and provisioning through its existing account. The archive uses `Apple Development`; export re-signs for App Store Connect. No credentials or signing keys are committed. These commands do not publish an App Store release. For quick device development, `just ios` builds, signs and installs on a connected iPhone; for frame-time profiling and the soak benchmark, see [profiling-ios.md](profiling-ios.md).
 
@@ -46,7 +46,9 @@ Initial upload verified on October 25, 2026: build `2489.23.11`. Apple accepted 
 
 ## GitHub Actions
 
-`.github/workflows/testflight.yml` runs `just testflight` on `macos-latest`. The trigger is `workflow_dispatch` only. Leave `upload` false to archive and store the `.xcarchive` as the `racer-xcarchive` artifact. Set `upload` to true to pass `--upload` (internal testers, `testFlightInternalTestingOnly`). `external` passes `--external` and is ignored unless `upload` is true. `build_number` overrides `CFBundleVersion`; leave it empty for the UTC default. One run at a time: a second dispatch waits, so two builds do not share a minute. The job checks out the branch selected in the Actions UI.
+`.github/workflows/testflight.yml` runs `just testflight` on `macos-latest`. A push to `main` uploads an internal build. The job also stays on `workflow_dispatch`. On a dispatch, leave `upload` false to archive and store the `.xcarchive` as the `racer-xcarchive` artifact. Set `upload` to true to pass `--upload` (internal testers, `testFlightInternalTestingOnly`). `external` passes `--external` and is ignored unless `upload` is true. `build_number` overrides `CFBundleVersion`; leave it empty for the UTC default. Concurrency is `testflight-${{ github.ref }}` with `cancel-in-progress: false`, so a second run on the same ref waits and an upload already talking to Apple is not cancelled. The job runs only for `refs/heads/main` or `refs/tags/v*`.
+
+Pushes ignore paths that do not change the iOS app: `**/*.md` (including `NOTES.md`, which the sim golden-run test reads and the app does not), `docs/**`, `.github/**`, and license files (`LICENSE`, `**/LICENSE`, `third_party/*LICENSE*`, `site/licenses.html`). A change to game code, the Rust crates, Godot scenes and assets (`godot/`, `art/`, `addons/`), `tools/godot_templates.lock.json`, or build config (`export_presets.cfg`, `project.godot`, `Justfile`, `tools/testflight.py`) still deploys.
 
 ```sh
 gh workflow run testflight.yml -R cascadiacollections/racer
@@ -54,21 +56,23 @@ gh workflow run testflight.yml -R cascadiacollections/racer -f upload=true
 gh workflow run testflight.yml -R cascadiacollections/racer -f upload=true -f external=true -f build_number=2500.01.02
 ```
 
-The job installs Godot 4.8 and Rust, then runs the same pipeline as a Mac: `prepare-ios --require`, the `aarch64-apple-ios` release library with debug info, the iOS export, the framework `MinimumOSVersion` fix, dSYMs, `xcodebuild` archive, and, when `upload` is true, `xcodebuild -exportArchive`. What to Test is still only printed and copied next to the archive (`what-to-test` artifact). Paste it into App Store Connect after Apple finishes processing.
+The job installs Godot 4.8 and Rust, then runs the same pipeline as a Mac: `prepare-ios --require`, the `aarch64-apple-ios` release library with debug info, the iOS export, the framework `MinimumOSVersion` fix, dSYMs, and `xcodebuild` archive. A push, or a dispatch with `upload` true, exports an `.ipa` with `destination=export` in `ExportOptions.plist` and uploads it with `xcrun altool --upload-app --type ios --apiKey --apiIssuer`. The key file is `AuthKey_<id>.p8` in `~/.appstoreconnect/private_keys/` and in `./private_keys/` next to the IPA, which is where altool looks. What to Test is still only printed and copied next to the archive (`what-to-test` artifact). Paste it into App Store Connect after Apple finishes processing.
 
-The runner has no Xcode account. The workflow writes the API key to `$RUNNER_TEMP/AuthKey.p8`, creates a temporary keychain, and imports the Apple Distribution certificate. `xcodebuild` gets `-authenticationKeyPath`, `-authenticationKeyID`, `-authenticationKeyIssuerID`, and the same `-allowProvisioningUpdates` a local upload uses, so it can download or create the provisioning profile. `IOS_CODE_SIGN_IDENTITY` is `Apple Distribution` for that job. A cleanup step with `if: always()` deletes the keychain, the `.p12`, the `.p8`, and any profile the job installed. The keychain password is a per-job random value and is discarded with the keychain.
+The runner has no Xcode account. The workflow writes the API key to `$RUNNER_TEMP/AuthKey.p8`, creates a temporary keychain, and imports the Apple Distribution certificate. `xcodebuild` gets `-authenticationKeyPath`, `-authenticationKeyID`, `-authenticationKeyIssuerID`, and `-allowProvisioningUpdates`, so it can download or create the provisioning profile. `IOS_CODE_SIGN_IDENTITY` is `Apple Distribution` for that job. A cleanup step with `if: always()` deletes the keychain, the `.p12`, the `.p8`, the altool key copies, and any profile the job installed. The keychain password is a per-job random value and is discarded with the keychain.
 
-Add these secrets under Settings → Secrets and variables → Actions, on the repository or the organization. The values stay in Actions secrets.
+Add these five secrets on the **cascadiacollections** organization (Settings → Secrets and variables → Actions). The same names cover ShoutKit, Racer, and Saltline. The values stay in Actions secrets.
 
 - `APP_STORE_CONNECT_API_KEY_ID` — Key ID of the App Store Connect API key.
-- `APP_STORE_CONNECT_API_ISSUER_ID` — Issuer ID shown at the top of Users and Access → Integrations → App Store Connect API.
-- `APP_STORE_CONNECT_API_KEY_P8_BASE64` — the `.p8` downloaded when the key is created, base64-encoded. Apple shows that file once. `base64 -i AuthKey_<KEYID>.p8 | pbcopy`
-- `IOS_DISTRIBUTION_CERTIFICATE_P12_BASE64` — the Apple Distribution certificate and its private key, exported from Keychain Access as a `.p12`, then base64-encoded. `base64 -i Certificates.p12 | pbcopy`
-- `IOS_DISTRIBUTION_CERTIFICATE_PASSWORD` — the password set when exporting that `.p12`.
+- `APP_STORE_CONNECT_ISSUER_ID` — Issuer ID shown at the top of Users and Access → Integrations → App Store Connect API.
+- `APP_STORE_CONNECT_API_KEY_P8` — the `.p8` downloaded when the key is created. Paste the PEM, including the BEGIN and END lines, or base64 of that file (`base64 -i AuthKey_<KEYID>.p8 | pbcopy`). Apple shows that file once.
+- `APPLE_DISTRIBUTION_CERTIFICATE_P12_BASE64` — the Apple Distribution certificate and its private key, exported from Keychain Access as a `.p12`, then base64-encoded. `base64 -i Certificates.p12 | pbcopy`
+- `APPLE_DISTRIBUTION_CERTIFICATE_PASSWORD` — the password set when exporting that `.p12`.
+
+A push to `main` with any of those five empty logs a notice naming the missing organization secrets and exits 0, so the push stays green until the secrets exist. `workflow_dispatch` fails if any of the five is missing. With `upload` true that failure blocks the upload; a hand run that only archives fails too, because the runner cannot sign without the certificate.
 
 Create the API key as **App Manager** (Admin also works) so it can manage profiles and upload a build. The certificate is an **Apple Distribution** certificate for team `9L45FNA7XM`: on the Mac that holds the private key, Keychain Access → My Certificates → export the certificate and its private key together as a `.p12`.
 
-Optional: `IOS_PROVISIONING_PROFILE_BASE64`, base64 of an App Store `.mobileprovision` for `com.cascadiacollections.racer`. The profile has to omit `ProvisionedDevices` (that is a development profile) and its application identifier has to end with `.com.cascadiacollections.racer`. When this secret is unset, Xcode creates or downloads the profile through `-allowProvisioningUpdates` and the API key.
+Provisioning uses automatic signing (`-allowProvisioningUpdates` and the API key). No provisioning-profile secret is required. Optional, and not one of the five organization secrets: repository secret `IOS_PROVISIONING_PROFILE_BASE64`, base64 of an App Store `.mobileprovision` for `com.cascadiacollections.racer`. The profile has to omit `ProvisionedDevices` (that is a development profile) and its application identifier has to end with `.com.cascadiacollections.racer`. When this secret is unset, Xcode creates or downloads the profile.
 
 `IOS_TEAM` still overrides the team id in the iOS preset. The preset already names `9L45FNA7XM`, so leave `IOS_TEAM` unset unless you mean to override that team. `IOS_CODE_SIGN_IDENTITY` overrides the archive identity (`Apple Development` or `Apple Distribution`). Unset, the archive identity stays `Apple Development`.
 
