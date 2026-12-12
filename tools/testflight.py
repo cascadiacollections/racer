@@ -7,8 +7,17 @@ next to the archive, and printed so it can be pasted after Apple processes
 the build. The release export's custom template is resolved first
 (tools/godot_template.py prepare-ios): a pinned or locally built stripped
 ios.zip, or the official Godot template of the pinned version with a warning.
+
+A Mac signs with the Apple Account already in Xcode. The archive identity
+is Apple Development unless IOS_CODE_SIGN_IDENTITY is set. GitHub Actions
+sets it to Apple Distribution and sets APP_STORE_CONNECT_API_KEY_ID,
+APP_STORE_CONNECT_API_ISSUER_ID, and APP_STORE_CONNECT_API_KEY_PATH.
+xcodebuild then receives -authenticationKeyPath, -authenticationKeyID,
+and -authenticationKeyIssuerID next to the -allowProvisioningUpdates a
+local upload already passes. With those variables unset, signing is unchanged.
 """
 import argparse
+import base64
 import datetime
 import os
 from pathlib import Path
@@ -273,6 +282,171 @@ def default_build_number():
     days = (now.date() - datetime.date(2020, 1, 1)).days
     return f"{days}.{now.hour}.{now.minute}"
 
+
+# Local archives use the development certificate Xcode already has. CI imports
+# an Apple Distribution certificate and sets IOS_CODE_SIGN_IDENTITY. Export
+# re-signs for App Store Connect in either case.
+CODE_SIGN_IDENTITIES = ("Apple Development", "Apple Distribution")
+DEFAULT_CODE_SIGN_IDENTITY = "Apple Development"
+_API_KEY_ID = re.compile(r"[A-Za-z0-9]{10}")
+_ISSUER_ID = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
+_PROFILE_UUID = re.compile(r"[0-9A-Fa-f]{8}-(?:[0-9A-Fa-f]{4}-){3}[0-9A-Fa-f]{12}")
+# A .p8 is about 300 bytes. A .p12 or a profile is larger, still far under this.
+_MAX_SECRET_BYTES = 1024 * 1024
+_PROFILES_DIR = Path.home() / "Library" / "MobileDevice" / "Provisioning Profiles"
+
+
+def code_sign_identity() -> str:
+    """CODE_SIGN_IDENTITY for the archive. Unset stays Apple Development."""
+    identity = os.environ.get("IOS_CODE_SIGN_IDENTITY", "").strip()
+    if not identity:
+        return DEFAULT_CODE_SIGN_IDENTITY
+    if identity not in CODE_SIGN_IDENTITIES:
+        allowed = " or ".join(repr(item) for item in CODE_SIGN_IDENTITIES)
+        raise SystemExit(f"error: IOS_CODE_SIGN_IDENTITY must be {allowed}")
+    return identity
+
+
+def app_store_connect_auth_flags() -> list[str]:
+    """xcodebuild -authenticationKey* flags when the API key is configured.
+
+    Local `just testflight` leaves the three variables unset and signs with
+    the Apple Account in Xcode. CI sets all three. One without the others is
+    a configuration error, so a runner does not fall through to an interactive
+    Apple Account prompt.
+    """
+    key_id = os.environ.get("APP_STORE_CONNECT_API_KEY_ID", "").strip()
+    issuer = os.environ.get("APP_STORE_CONNECT_API_ISSUER_ID", "").strip()
+    path = os.environ.get("APP_STORE_CONNECT_API_KEY_PATH", "").strip()
+    if not key_id and not issuer and not path:
+        return []
+    missing = [
+        name
+        for name, value in (
+            ("APP_STORE_CONNECT_API_KEY_ID", key_id),
+            ("APP_STORE_CONNECT_API_ISSUER_ID", issuer),
+            ("APP_STORE_CONNECT_API_KEY_PATH", path),
+        )
+        if not value
+    ]
+    if missing:
+        raise SystemExit(
+            "error: App Store Connect API key auth needs " + ", ".join(missing)
+        )
+    if not _API_KEY_ID.fullmatch(key_id):
+        raise SystemExit("error: APP_STORE_CONNECT_API_KEY_ID must be 10 letters or digits")
+    if not _ISSUER_ID.fullmatch(issuer):
+        raise SystemExit("error: APP_STORE_CONNECT_API_ISSUER_ID must be a UUID")
+    key = Path(path)
+    if not key.is_file():
+        raise SystemExit(f"error: App Store Connect API key not found: {path}")
+    if key.stat().st_size > 16 * 1024:
+        raise SystemExit(f"error: {path} is too large to be an App Store Connect API key")
+    try:
+        text = key.read_text(encoding="utf-8")
+    except UnicodeError:
+        raise SystemExit(f"error: {path} is not a PEM private key") from None
+    if "PRIVATE KEY" not in text:
+        raise SystemExit(f"error: {path} is not a PEM private key")
+    return [
+        "-authenticationKeyPath", str(key),
+        "-authenticationKeyID", key_id,
+        "-authenticationKeyIssuerID", issuer,
+    ]
+
+
+def provisioning_auth_args() -> list[str]:
+    """-allowProvisioningUpdates, plus the API key flags when they are set."""
+    return ["-allowProvisioningUpdates", *app_store_connect_auth_flags()]
+
+
+def archive_signing_settings(team: str, identity: str | None = None) -> list[str]:
+    """Build settings for the archive. The export plist carries its own signing."""
+    if identity is None:
+        identity = code_sign_identity()
+    return [
+        f"DEVELOPMENT_TEAM={team}",
+        f"PRODUCT_BUNDLE_IDENTIFIER={BUNDLE}",
+        "CODE_SIGN_STYLE=Automatic",
+        f"CODE_SIGN_IDENTITY={identity}",
+        "PROVISIONING_PROFILE_SPECIFIER=",
+    ]
+
+
+def write_decoded_secret(value: str, dest: Path, *, label: str) -> None:
+    """Write a base64 Actions secret to a mode-600 file. The value is not printed."""
+    raw = "".join(value.split())
+    if not raw:
+        raise SystemExit(f"error: {label} is empty")
+    try:
+        data = base64.b64decode(raw, validate=True)
+    except Exception:
+        raise SystemExit(f"error: {label} is not valid base64") from None
+    if not data:
+        raise SystemExit(f"error: {label} decoded to empty")
+    if len(data) > _MAX_SECRET_BYTES:
+        raise SystemExit(f"error: {label} is larger than {_MAX_SECRET_BYTES} bytes")
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    dest.write_bytes(data)
+    dest.chmod(0o600)
+
+
+def profile_metadata(profile: bytes) -> dict:
+    """The plist embedded in an Apple .mobileprovision."""
+    start = profile.find(b"<?xml")
+    end = profile.find(b"</plist>")
+    if start < 0 or end < start:
+        raise SystemExit("error: provisioning profile has no XML plist")
+    try:
+        meta = plistlib.loads(profile[start:end + len(b"</plist>")])
+    except Exception:
+        raise SystemExit("error: provisioning profile plist could not be read") from None
+    if not isinstance(meta, dict):
+        raise SystemExit("error: provisioning profile plist is not a dictionary")
+    return meta
+
+
+def install_provisioning_profile(profile: bytes, dest_dir: Path | None = None) -> str:
+    """Install an App Store profile where Xcode looks, and return its UUID.
+
+    A development profile (ProvisionedDevices) or an enterprise profile
+    (ProvisionsAllDevices) cannot ship a TestFlight build. The profile's
+    application-identifier has to be this app's bundle id.
+    """
+    meta = profile_metadata(profile)
+    uuid = meta.get("UUID")
+    if not isinstance(uuid, str) or not _PROFILE_UUID.fullmatch(uuid):
+        raise SystemExit("error: provisioning profile has no UUID")
+    entitlements = meta.get("Entitlements")
+    app_id = ""
+    if isinstance(entitlements, dict):
+        value = entitlements.get("application-identifier")
+        if isinstance(value, str):
+            app_id = value
+    if not app_id.endswith("." + BUNDLE):
+        raise SystemExit(
+            f"error: provisioning profile application-identifier {app_id!r} "
+            f"does not end with .{BUNDLE}"
+        )
+    if "ProvisionedDevices" in meta:
+        raise SystemExit(
+            "error: provisioning profile lists ProvisionedDevices; "
+            "TestFlight needs an App Store profile"
+        )
+    if meta.get("ProvisionsAllDevices") is True:
+        raise SystemExit(
+            "error: provisioning profile is an enterprise profile; "
+            "TestFlight needs an App Store profile"
+        )
+    if dest_dir is None:
+        dest_dir = _PROFILES_DIR
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    (dest_dir / f"{uuid}.mobileprovision").write_bytes(profile)
+    name = meta.get("Name")
+    label = name if isinstance(name, str) and name else uuid
+    print(f"provisioning profile: {label} ({uuid})", flush=True)
+    return uuid
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--upload", action="store_true", help="upload the archive to TestFlight (internal-only unless --external is set)")
@@ -297,9 +471,16 @@ def main():
         parser.error("Set IOS_TEAM to your Apple Developer Program team ID")
     if not re.fullmatch(r"[1-9][0-9]{0,3}(?:\.[0-9]{1,2}){0,2}", args.build_number):
         parser.error("Build number must have a positive major of up to four digits and up to two components of two digits")
+    # A bad API key or identity fails here, before Rust and Godot run.
+    identity = code_sign_identity()
+    auth = provisioning_auth_args()
+    settings = archive_signing_settings(team, identity)
     run("xcodebuild", "-version")
     notes = read_what_to_test()
     print(f"{APP}: {BUNDLE}; team {team}; build {args.build_number}", flush=True)
+    print(f"code sign identity: {identity}", flush=True)
+    if any(flag == "-authenticationKeyPath" for flag in auth):
+        print("App Store Connect API key configured for xcodebuild", flush=True)
     print(f"What to Test: {WHAT_TO_TEST.relative_to(ROOT)} ({len(notes)} characters)", flush=True)
     if args.check:
         prepare_ios_template(dry_run=True)
@@ -339,11 +520,14 @@ def main():
     with info.open("wb") as f:
         plistlib.dump(metadata, f)
     archive = stage / f"{APP}.xcarchive"
-    run("xcodebuild", "-project", project / f"{APP}.xcodeproj", "-scheme", APP,
+    run(
+        "xcodebuild", "-project", project / f"{APP}.xcodeproj", "-scheme", APP,
         "-configuration", "Release", "-destination", "generic/platform=iOS",
-        "-archivePath", archive, "-allowProvisioningUpdates", f"DEVELOPMENT_TEAM={team}",
-        f"PRODUCT_BUNDLE_IDENTIFIER={BUNDLE}", "CODE_SIGN_STYLE=Automatic", "CODE_SIGN_IDENTITY=Apple Development",
-        "PROVISIONING_PROFILE_SPECIFIER=", "archive")
+        "-archivePath", archive,
+        *auth,
+        *settings,
+        "archive",
+    )
     install_dsyms(archive, dsyms)
     print(f"Archive: {archive}", flush=True)
     staged_notes = stage / "WhatToTest.en-US.txt"
@@ -362,8 +546,11 @@ def main():
             plistlib.dump(dict(method="app-store-connect", destination="upload", teamID=team,
                               signingStyle="automatic", testFlightInternalTestingOnly=not args.external,
                               manageAppVersionAndBuildNumber=False, uploadSymbols=True), f)
-        run("xcodebuild", "-exportArchive", "-archivePath", archive,
-            "-exportOptionsPlist", options, "-exportPath", stage / "upload", "-allowProvisioningUpdates")
+        run(
+            "xcodebuild", "-exportArchive", "-archivePath", archive,
+            "-exportOptionsPlist", options, "-exportPath", stage / "upload",
+            *auth,
+        )
         print("Uploaded. Wait for Apple processing, then assign the build to a TestFlight group.")
 
 if __name__ == "__main__":

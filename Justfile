@@ -235,6 +235,7 @@ screen name:
     "{{ adb }}" exec-out screencap -p > target/screens/{{ name }}.png
 
 # Signed archive; add --upload to distribute to internal TestFlight testers.
+# .github/workflows/testflight.yml runs this same command on a macOS runner.
 testflight *args:
     python3 tools/testflight.py {{ args }}
 

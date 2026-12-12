@@ -1,0 +1,261 @@
+name: testflight
+
+# Signed iOS archive for TestFlight. Manual only: a push or a pull request
+# never starts this workflow, and it does not upload unless the dispatch sets
+# upload to true. The job runs `just testflight`, which is
+# `python3 tools/testflight.py`: prepare-ios --require, the Rust iOS library,
+# the Godot iOS export, dSYMs, and xcodebuild archive / export.
+#
+# Signing material lives in Actions secrets (docs/testflight.md). A temporary
+# keychain holds the Apple Distribution certificate. xcodebuild receives the
+# App Store Connect API key via -authenticationKeyPath and
+# -allowProvisioningUpdates. The cleanup step runs even when the build fails.
+#
+# tools/test_ios_release.py locks this file to workflow_dispatch.
+
+on:
+  workflow_dispatch:
+    inputs:
+      upload:
+        description: "Upload to App Store Connect for internal TestFlight. False archives only."
+        type: boolean
+        default: false
+      external:
+        description: "Allow external testing (Beta App Review). Used only when upload is true."
+        type: boolean
+        default: false
+      build_number:
+        description: "CFBundleVersion (up to 4.2.2 digits). Empty uses the UTC default."
+        type: string
+        default: ""
+
+# One archive at a time. Build numbers are minute-resolution, and a second
+# dispatch must not cancel an upload that is already talking to Apple.
+concurrency:
+  group: testflight
+  cancel-in-progress: false
+
+# Read-only. prepare-ios downloads the attested iOS template; the job never
+# writes to the repository. Apple credentials are Actions secrets, not the
+# workflow token.
+permissions:
+  contents: read       # checkout, and gh release download of the iOS template
+  attestations: read   # gh attestation verify of that template
+
+env:
+  CARGO_TERM_COLOR: always
+  # Keep in step with GODOT_VERSION in tools/godot_template.py and with ci.yml.
+  GODOT_VERSION: "4.8"
+  GODOT_SETUP_VERSION: "4.8.0"
+  # Local `just testflight` leaves this unset and stays on Apple Development.
+  IOS_CODE_SIGN_IDENTITY: Apple Distribution
+
+jobs:
+  testflight:
+    name: testflight
+    runs-on: macos-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: install the distribution certificate
+        env:
+          APP_STORE_CONNECT_API_KEY_ID: ${{ secrets.APP_STORE_CONNECT_API_KEY_ID }}
+          APP_STORE_CONNECT_API_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_API_ISSUER_ID }}
+          APP_STORE_CONNECT_API_KEY_P8_BASE64: ${{ secrets.APP_STORE_CONNECT_API_KEY_P8_BASE64 }}
+          IOS_DISTRIBUTION_CERTIFICATE_P12_BASE64: ${{ secrets.IOS_DISTRIBUTION_CERTIFICATE_P12_BASE64 }}
+          IOS_DISTRIBUTION_CERTIFICATE_PASSWORD: ${{ secrets.IOS_DISTRIBUTION_CERTIFICATE_PASSWORD }}
+          IOS_PROVISIONING_PROFILE_BASE64: ${{ secrets.IOS_PROVISIONING_PROFILE_BASE64 }}
+        run: |
+          set -euo pipefail
+          umask 077
+          missing=()
+          for name in \
+            APP_STORE_CONNECT_API_KEY_ID \
+            APP_STORE_CONNECT_API_ISSUER_ID \
+            APP_STORE_CONNECT_API_KEY_P8_BASE64 \
+            IOS_DISTRIBUTION_CERTIFICATE_P12_BASE64 \
+            IOS_DISTRIBUTION_CERTIFICATE_PASSWORD
+          do
+            if [ -z "${!name}" ]; then
+              missing+=("$name")
+            fi
+          done
+          if [ "${#missing[@]}" -gt 0 ]; then
+            echo "error: missing GitHub Actions secrets: ${missing[*]}" >&2
+            echo "docs/testflight.md lists each secret and how to create it." >&2
+            exit 1
+          fi
+          python3 - <<'PY'
+          import os
+          import sys
+          from pathlib import Path
+
+          sys.path.insert(0, "tools")
+          import testflight as tf
+
+          temp = Path(os.environ["RUNNER_TEMP"])
+          tf.write_decoded_secret(
+              os.environ["APP_STORE_CONNECT_API_KEY_P8_BASE64"],
+              temp / "AuthKey.p8",
+              label="APP_STORE_CONNECT_API_KEY_P8_BASE64",
+          )
+          tf.write_decoded_secret(
+              os.environ["IOS_DISTRIBUTION_CERTIFICATE_P12_BASE64"],
+              temp / "distribution.p12",
+              label="IOS_DISTRIBUTION_CERTIFICATE_P12_BASE64",
+          )
+          profile_b64 = os.environ.get("IOS_PROVISIONING_PROFILE_BASE64", "")
+          if "".join(profile_b64.split()):
+              raw_path = temp / "profile.mobileprovision"
+              tf.write_decoded_secret(
+                  profile_b64,
+                  raw_path,
+                  label="IOS_PROVISIONING_PROFILE_BASE64",
+              )
+              uuid = tf.install_provisioning_profile(raw_path.read_bytes())
+              (temp / "installed-profile.uuid").write_text(uuid + "\n", encoding="utf-8")
+          else:
+              print("provisioning profile: xcodebuild will fetch or create one")
+          os.environ["APP_STORE_CONNECT_API_KEY_PATH"] = str(temp / "AuthKey.p8")
+          flags = tf.app_store_connect_auth_flags()
+          if "-authenticationKeyPath" not in flags:
+              sys.exit("error: API key flags were not produced")
+          identity = tf.code_sign_identity()
+          if identity != "Apple Distribution":
+              sys.exit("error: this runner expected Apple Distribution, got " + identity)
+          print("code sign identity:", identity)
+          PY
+          KEYCHAIN_PATH="$RUNNER_TEMP/app-signing.keychain-db"
+          # A pasted secret often picks up a trailing newline. The password itself stays quoted.
+          IOS_DISTRIBUTION_CERTIFICATE_PASSWORD=${IOS_DISTRIBUTION_CERTIFICATE_PASSWORD%$'\r'}
+          IOS_DISTRIBUTION_CERTIFICATE_PASSWORD=${IOS_DISTRIBUTION_CERTIFICATE_PASSWORD%$'\n'}
+          KEYCHAIN_PASSWORD=$(openssl rand -base64 32)
+          security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+          # Stay unlocked for the job. Same flags GitHub documents for runners.
+          security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+          # Omit -t cert: that flag can import the certificate without its private key.
+          if ! security import "$RUNNER_TEMP/distribution.p12" \
+            -k "$KEYCHAIN_PATH" \
+            -P "$IOS_DISTRIBUTION_CERTIFICATE_PASSWORD" \
+            -f pkcs12 \
+            -A \
+            -T /usr/bin/codesign \
+            -T /usr/bin/security \
+            -T /usr/bin/xcodebuild
+          then
+            echo "error: could not import the distribution certificate. Check IOS_DISTRIBUTION_CERTIFICATE_PASSWORD and that the .p12 includes the private key." >&2
+            exit 1
+          fi
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+          unset KEYCHAIN_PASSWORD
+          keychains=("$KEYCHAIN_PATH")
+          if [ -f "$HOME/Library/Keychains/login.keychain-db" ]; then
+            keychains+=("$HOME/Library/Keychains/login.keychain-db")
+          fi
+          security list-keychains -d user -s "${keychains[@]}"
+          security default-keychain -s "$KEYCHAIN_PATH"
+          identities=$(security find-identity -v -p codesigning "$KEYCHAIN_PATH" || true)
+          case "$identities" in
+            *"Apple Distribution"*) ;;
+            *)
+              echo "error: the temporary keychain has no Apple Distribution identity" >&2
+              printf '%s\n' "$identities" >&2
+              exit 1
+              ;;
+          esac
+          echo "signing identity: Apple Distribution (temporary keychain)"
+          rm -f "$RUNNER_TEMP/distribution.p12" "$RUNNER_TEMP/profile.mobileprovision"
+
+      - uses: chickensoft-games/setup-godot@669df51f7f4c210f0b1d58fde5dd0a1b0f031c63 # v2.5.0
+        with:
+          version: ${{ env.GODOT_SETUP_VERSION }}
+          use-dotnet: false
+          include-templates: true
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: stable  # the pinned channel still comes from rust-toolchain.toml
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: testflight
+      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+        with:
+          tool: just
+
+      - name: archive
+        id: build
+        env:
+          APP_STORE_CONNECT_API_KEY_ID: ${{ secrets.APP_STORE_CONNECT_API_KEY_ID }}
+          APP_STORE_CONNECT_API_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_API_ISSUER_ID }}
+          APP_STORE_CONNECT_API_KEY_PATH: ${{ runner.temp }}/AuthKey.p8
+          GH_TOKEN: ${{ github.token }}
+          UPLOAD: ${{ inputs.upload }}
+          EXTERNAL: ${{ inputs.external }}
+          BUILD_NUMBER: ${{ inputs.build_number }}
+        run: |
+          set -euo pipefail
+          # bash 3.2 on the macOS runner treats an empty array as unbound under
+          # set -u. Positional parameters stay empty safely.
+          set --
+          if [ "$UPLOAD" = "true" ]; then
+            set -- "$@" --upload
+            if [ "$EXTERNAL" = "true" ]; then
+              set -- "$@" --external
+            fi
+          fi
+          if [ -n "$BUILD_NUMBER" ]; then
+            set -- "$@" --build-number "$BUILD_NUMBER"
+          fi
+          if [ "$#" -eq 0 ]; then
+            just testflight
+          else
+            just testflight "$@"
+          fi
+
+      - name: upload the xcarchive
+        if: always() && (inputs.upload == false || steps.build.outcome == 'failure')
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: racer-xcarchive
+          path: build/testflight/**/*.xcarchive
+          if-no-files-found: ignore
+          retention-days: 14
+
+      - name: upload What to Test
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: what-to-test
+          path: build/testflight/**/WhatToTest.en-US.txt
+          if-no-files-found: ignore
+          retention-days: 14
+
+      - name: remove the temporary keychain
+        if: always()
+        run: |
+          set -uo pipefail
+          KEYCHAIN_PATH="$RUNNER_TEMP/app-signing.keychain-db"
+          LOGIN="$HOME/Library/Keychains/login.keychain-db"
+          if [ -f "$LOGIN" ]; then
+            security default-keychain -s "$LOGIN" || true
+            security list-keychains -d user -s "$LOGIN" || true
+          fi
+          if [ -f "$KEYCHAIN_PATH" ]; then
+            security delete-keychain "$KEYCHAIN_PATH" || true
+          fi
+          rm -f \
+            "$RUNNER_TEMP/distribution.p12" \
+            "$RUNNER_TEMP/AuthKey.p8" \
+            "$RUNNER_TEMP/profile.mobileprovision"
+          uuid_file="$RUNNER_TEMP/installed-profile.uuid"
+          if [ -f "$uuid_file" ]; then
+            uuid=$(tr -cd '0-9A-Fa-f-' < "$uuid_file")
+            if [[ "$uuid" =~ ^[0-9A-Fa-f]{8}-([0-9A-Fa-f]{4}-){3}[0-9A-Fa-f]{12}$ ]]; then
+              rm -f "$HOME/Library/MobileDevice/Provisioning Profiles/$uuid.mobileprovision"
+            fi
+            rm -f "$uuid_file"
+          fi
+          echo "removed the temporary signing keychain and secret files"
