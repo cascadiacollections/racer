@@ -160,7 +160,7 @@ just android release                         # release APK on it, installed
 ```
 
 `godot_template.py build` clones the pinned tag into
-`~/.cache/racer/godot-4.7.2-stable` (checking the commit it resolves to and
+`~/.cache/racer/godot-<version>-stable` (checking the commit it resolves to and
 refusing a tree with changed tracked files) and runs the pinned SCons there
 through uv (`uvx --from scons==4.11.1 scons`). It needs `ANDROID_HOME`;
 Godot wants NDK 29.0.14206865 (`platform/android/detect.py`) and installs it
@@ -232,6 +232,14 @@ only release templates are built.
 3. Build and test locally, merge, let the workflow publish, pin it. Until
    then release exports fall back to the official engine, with the warning.
 
-Trying the 4.8 beta 3 editor without moving `GODOT_VERSION` is
-[docs/godot-48-trial.md](godot-48-trial.md). That path does not rewrite this
-pin or `tools/godot_templates.lock.json`.
+The 4.8 previews were tried without moving `GODOT_VERSION` on an opt-in
+track; [docs/godot-48-trial.md](godot-48-trial.md) keeps its results. Its
+tooling was removed when 4.8-stable was pinned. That bump also had to: move
+`TEMPLATES_NAME`/`TEMPLATES_SHA512` (from godot-builds' `SHA512-SUMS.txt`),
+`GODOT_VERSION` in `ci.yml` (quoted: a two-part version is a number to
+YAML) with `GODOT_SETUP_VERSION` (`4.8.0`, because setup-godot rejects
+`4.8`), `project.godot` `config/features` and the F-Droid `srclibs` tag; drop
+`module_regex_enabled` (RegEx is core in 4.8); set `rendering_device: false`
+(4.8 defines `RD_ENABLED` from it, and the Android template does not compile
+with only `vulkan` off); and keep `rendering_device` out of the iOS copy of
+the profile, because 4.8 turns Metal off with RenderingDevice.

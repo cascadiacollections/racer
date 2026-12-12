@@ -3,7 +3,7 @@
 [![CI](https://github.com/cascadiacollections/racer/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/cascadiacollections/racer/actions/workflows/ci.yml?query=branch%3Amain)
 [![Development build: main](https://img.shields.io/badge/development_build-main-F6C632)](https://github.com/cascadiacollections/racer/releases/tag/dev)
 [![License: MIT](https://img.shields.io/badge/license-MIT-626470)](LICENSE)
-[![Godot 4.7.2](https://img.shields.io/badge/Godot-4.7.2-478CBF?logo=godotengine&logoColor=white)](project.godot)
+[![Godot 4.8](https://img.shields.io/badge/Godot-4.8-478CBF?logo=godotengine&logoColor=white)](project.godot)
 [![Rust](https://img.shields.io/badge/Rust-pinned-CE422B?logo=rust)](rust-toolchain.toml)
 
 A portrait, retro pseudo-3D roguelike racer in which every generated track is
@@ -23,7 +23,7 @@ game's 180-pixel-wide buffer. The pictures are drawn in code.
   checkpoint timer. After each, the road forks: an easier track or a harder
   one, each with an upgrade that stacks. Drift through bends to charge a
   boost; from track 3 some corners need it.
-- **Build:** a dependency-free Rust simulation owns every rule; Godot 4.7.2
+- **Build:** a dependency-free Rust simulation owns every rule; Godot 4.8
   (through gdext) only presents it, from one software-rastered buffer.
 - **Verify:** a solver drives every track with a perfect bot and a
   human-like one before it is shown; CI proves 1,800 tracks per pull request
@@ -43,10 +43,10 @@ follows `main`.
 ## Build and run
 
 Needs Rust (the toolchain is pinned in `rust-toolchain.toml`; rustup picks it
-up), Godot `4.7.2` on `PATH` as `godot`, and [`just`](https://just.systems).
-The `godot` crate is built against the `api-4-7` feature; raise it together
-with the engine. An opt-in trial of Godot 4.8 beta 3 leaves that pin where
-it is: `just godot-48-trial` ([docs/godot-48-trial.md](docs/godot-48-trial.md)).
+up), Godot `4.8` on `PATH` as `godot`, and [`just`](https://just.systems).
+The `godot` crate is built against the `api-4-7` feature, which Godot 4.8
+loads; gdext has no `api-4-8` yet. Raise it with `compatibility_minimum` in
+`racer.gdextension`, never past the engine version.
 
 ```bash
 just test      # unit, property, snapshot and golden-run tests; no Godot needed
@@ -135,7 +135,7 @@ signs the APK. This repository does not, and reproducible builds are not
 used.
 
 F-Droid builds the Godot editor and the arm64 Android release template from
-the 4.7.2 source. The stripped engine release asset
+the 4.8 source. The stripped engine release asset
 ([docs/godot-templates.md](docs/godot-templates.md)) is only for this
 repository's CI and `just android` builds.
 
@@ -274,9 +274,7 @@ records the decisions and measurements behind its numbers.
   (`gh attestation verify`).
 
 `godot-templates.yml` builds the stripped engine when its inputs change on
-`main`; `pages.yml` builds the project page (below). The Godot 4.8 beta 3
-trial is a separate dispatch-only workflow (`godot-4.8-trial.yml`). Pull
-requests and the dev release do not run it.
+`main`; `pages.yml` builds the project page (below).
 
 ## Site
 
@@ -327,7 +325,7 @@ racer is MIT ([LICENSE](LICENSE)). It ships with:
 
 | Component | License | Notice |
 |---|---|---|
-| [Godot Engine](https://godotengine.org) 4.7.2 | MIT | [third_party/godot-LICENSE.txt](third_party/godot-LICENSE.txt) |
+| [Godot Engine](https://godotengine.org) 4.8 | MIT | [third_party/godot-LICENSE.txt](third_party/godot-LICENSE.txt) |
 | [gdext](https://github.com/godot-rust/gdext) (`godot` crate) | MPL-2.0 | [third_party/gdext-LICENSE-MPL-2.0.txt](third_party/gdext-LICENSE-MPL-2.0.txt) |
 | [glam](https://github.com/bitshifter/glam-rs) | MIT or Apache-2.0 | [third_party/glam-LICENSE-MIT.txt](third_party/glam-LICENSE-MIT.txt) |
 | [libc](https://github.com/rust-lang/libc) (desktop builds) | MIT or Apache-2.0 | [third_party/libc-LICENSE-MIT.txt](third_party/libc-LICENSE-MIT.txt) |

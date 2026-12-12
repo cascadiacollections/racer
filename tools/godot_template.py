@@ -23,10 +23,11 @@ from Salt Line's tools/godot_template.py. Standard library only, Python 3.9+.
     godot_template.py build-ios [--optimize size_extra|size] [--src DIR] [--out DIR] [-j N]
         Same profile and patches, for the iOS arm64 release static library,
         packed into build/godot-templates/ios.zip by replacing
-        libgodot.a inside the official 4.7.2 ios.zip. Also copies that zip
+        libgodot.a inside the official 4.8 ios.zip. Also copies that zip
         to ios-stripped.zip and marks it local. Needs Xcode (macOS).
-        The committed profile sets metal=false; this command drops that one
-        key, because Godot 4.7.2 applies a profile after the command line
+        The committed profile sets metal=false and rendering_device=false;
+        this command drops those two keys, because Godot applies a profile
+        after the command line, 4.8 turns Metal off with RenderingDevice,
         and the pinned iOS archive keeps Metal (detect.py defaults it on).
         The project selects Compatibility; glslang stays stripped, so Mobile's
         boot blit has no shader. Not part of the Android key.
@@ -35,7 +36,7 @@ from Salt Line's tools/godot_template.py. Standard library only, Python 3.9+.
         Put a zip Godot can export at build/godot-templates/ios.zip, which
         is the iOS preset's custom_template/release. Order: the lock's
         ios.sha256 when a local file or the pinned release matches, else a
-        local `just ios-template` zip, else the official 4.7.2 ios.zip with
+        local `just ios-template` zip, else the official 4.8 ios.zip with
         a warning. --require makes the official fallback an error. --dry-run
         prints the choice and writes nothing. STRIPPED_ENGINE=off forces the
         official template, same as Android.
@@ -103,11 +104,11 @@ DEFAULT_OUT = ROOT / "build" / "godot-templates"
 ANDROID_BUILD = ROOT / "android" / "build"
 REPO = "cascadiacollections/racer"
 
-GODOT_VERSION = "4.7.2"
+GODOT_VERSION = "4.8"
 GODOT_TAG = f"{GODOT_VERSION}-stable"
 # The commit the tag points at. A moved tag fails the build instead of
 # quietly building something else.
-GODOT_COMMIT = "ed1daf0bf001b61586d9930840f2f1394092c079"
+GODOT_COMMIT = "6b1d9928daae3867beddb1110a99468b4b09cf34"
 GODOT_GIT = "https://github.com/godotengine/godot.git"
 # SCons, pinned: a different SCons can build different bytes. Run through uv.
 SCONS_VERSION = "4.11.1"
@@ -539,16 +540,17 @@ RECIPE = (scons_args, fetch_source, check_profile, patches, patch_source, build,
 
 # Official export templates for this pin. build-ios swaps one static library
 # inside ios.zip; it does not change the Android engine.
-TEMPLATES_NAME = "Godot_v4.7.2-stable_export_templates.tpz"
+TEMPLATES_NAME = "Godot_v4.8-stable_export_templates.tpz"
 TEMPLATES_URL = (
     "https://github.com/godotengine/godot/releases/download/"
     f"{GODOT_TAG}/{TEMPLATES_NAME}"
 )
+# sha512 from godot-builds' 4.8-stable SHA512-SUMS.txt.
 TEMPLATES_SHA512 = (
-    "ca4d71c4d7b81dfc15d1a98baa07534aa95b03fdda78a0075b06672e1648d2e5"
-    "f40980c9adc28d23e1b92e732ee7bf3461997aa804af74ec2fcd7a93ccb84079"
+    "1a9f118018565249d83751c9278940b08c1c00bf5c02951a55741a122cefed49"
+    "7fe7178832ec3818b3887f7adab03b0e4f07b0526080325292d2a08679f7e307"
 )
-# Inside the official ios.zip. Godot 4.7.2's Apple export looks this up by
+# Inside the official ios.zip. Godot 4.8's Apple export looks this up by
 # the xcframework name (editor/export/editor_export_platform_apple_embedded.cpp).
 IOS_LIB_SUFFIX = "libgodot.ios.release.xcframework/ios-arm64/libgodot.a"
 # What the iOS preset's custom_template/release names. build-ios also keeps
@@ -583,15 +585,22 @@ def release_flags(platform: str, arch: str, optimize: str) -> list[str]:
 
 
 def ios_profile(dest: Path) -> Path:
-    """The committed profile with `metal` removed.
+    """The committed profile with `metal` and `rendering_device` removed.
 
-    Godot 4.7.2's SConstruct copies a profile's options onto the environment
+    Godot's SConstruct copies a profile's options onto the environment
     after it has read the command line, so `metal=yes` on the scons line
     cannot override `"metal": false`. platform/ios/detect.py defaults Metal
     on, and the iOS preset ships the Mobile renderer, which is Metal.
+
+    Since 4.8, SConstruct also turns `metal` off whenever `rendering_device`
+    is off, and the Mobile renderer needs RenderingDevice. The committed
+    profile sets `rendering_device: false` for Android, so iOS drops that
+    option too and keeps 4.8's default (on).
     """
     profile = json.loads(PROFILE.read_text(encoding="utf-8"))
-    profile.setdefault("disabled_build_options", {}).pop("metal", None)
+    options = profile.setdefault("disabled_build_options", {})
+    options.pop("metal", None)
+    options.pop("rendering_device", None)
     dest.parent.mkdir(parents=True, exist_ok=True)
     dest.write_text(json.dumps(profile, indent="\t") + "\n", encoding="utf-8")
     return dest
@@ -636,7 +645,7 @@ def one_product(src: Path, pred: Callable[[str], bool]) -> Path:
 
 
 def official_ios_zip(cache: Path) -> Path:
-    """ios.zip from the official 4.7.2 export templates, sha512-checked."""
+    """ios.zip from the official 4.8 export templates, sha512-checked."""
     dest = cache / "ios.zip"
     if dest.is_file():
         return dest
@@ -706,8 +715,8 @@ def ios_release_tag(ios_k: str) -> str:
 def ios_key() -> str:
     """Hash of what the stripped iOS zip contains. Not part of the Android key.
 
-    The committed profile sets metal=false. The iOS build removes that one
-    key (the Mobile renderer is Metal) and repacks the official ios.zip, so
+    The committed profile sets metal=false and rendering_device=false. The
+    iOS build removes those keys (the Mobile renderer is Metal on RenderingDevice) and repacks the official ios.zip, so
     the official template hash is part of this key too.
     """
     h = hashlib.sha256()

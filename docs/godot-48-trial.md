@@ -1,5 +1,13 @@
 # Godot 4.8 beta 3 trial
 
+> **Retired.** racer moved its pin to Godot 4.8-stable, and the trial tooling
+> (`tools/godot_48_trial.py`, the `godot-4.8-trial` workflow and
+> `just godot-48-trial`) was removed with that change. This page is kept for
+> the preview results below. The beta-to-stable re-checks are in issue #20;
+> the 4.8-stable run is
+> [48828128023](https://github.com/cascadiacollections/racer/actions/runs/48828128023),
+> from branch `trial/godot-4.8-stable`.
+
 Godot **4.7.2** stays the editor, the CI export, and the stripped Android
 engine. This path does not change `GODOT_VERSION`, `project.godot`'s feature
 list, `racer.gdextension`'s `compatibility_minimum`, the `api-4-7` feature, or

@@ -6,7 +6,7 @@ does not send that field to App Store Connect; the text is checked, copied
 next to the archive, and printed so it can be pasted after Apple processes
 the build. The release export's custom template is resolved first
 (tools/godot_template.py prepare-ios): a pinned or locally built stripped
-ios.zip, or the official Godot 4.7.2 template with a warning.
+ios.zip, or the official Godot template of the pinned version with a warning.
 """
 import argparse
 import datetime
@@ -17,6 +17,8 @@ import re
 import shutil
 import subprocess
 import sys
+
+import godot_template
 
 ROOT = Path(__file__).resolve().parent.parent
 APP = "Racer"
@@ -165,7 +167,7 @@ def framework_binary(framework: Path) -> Path | None:
 def align_rust_framework(project: Path, minimum: str = IOS_MIN) -> str:
     """Set the gdext framework's MinimumOSVersion to the OS the binary needs.
 
-    Godot 4.7.2 stamps its platform floor (15.0) into the framework plist
+    Godot (4.7.2 and 4.8) stamps its platform floor (15.0) into the framework plist
     (`get_minimum_deployment_target`). The Rust library is built for the
     app's deployment target. App Store Connect rejects a plist minimum
     lower than the Mach-O min OS. Returns the version written.
@@ -285,8 +287,9 @@ def main():
             parser.error(f"Missing {tool}")
     godot = os.environ.get("GODOT_BIN", "godot")
     version = subprocess.check_output([godot, "--version"], text=True).strip()
-    if not version.startswith("4.7.2."):
-        parser.error(f"Godot 4.7.2 and matching export templates required; found {version}. Set GODOT_BIN.")
+    if not version.startswith(f"{godot_template.GODOT_VERSION}."):
+        parser.error(f"Godot {godot_template.GODOT_VERSION} and matching export templates required; "
+                     f"found {version}. Set GODOT_BIN.")
     preset = (ROOT / "export_presets.cfg").read_text()
     match = re.search(r'^application/app_store_team_id="([^"\n]+)"', preset, re.M)
     team = os.environ.get("IOS_TEAM") or (match.group(1) if match else "")

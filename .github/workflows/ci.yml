@@ -34,7 +34,10 @@ env:
   CARGO_TERM_COLOR: always
   # The Godot editor and export templates the android job installs; keep in
   # step with GODOT_VERSION in tools/godot_template.py.
-  GODOT_VERSION: 4.7.2
+  GODOT_VERSION: "4.8"
+  # The same release for chickensoft-games/setup-godot, which only parses
+  # three-part versions (4.8 is rejected as invalid). Move both together.
+  GODOT_SETUP_VERSION: "4.8.0"
 
 jobs:
   # The repository is public. macOS runners are still scarce, so a pull
@@ -307,10 +310,6 @@ jobs:
       # the exact version here keeps new ty releases from failing unrelated PRs.
       - name: type check the Python tools
         run: pipx run ty==1.2.0 check --output-format github tools
-      # The 4.8 trial must keep refusing to move the 4.7.2 pin, and its
-      # workflow (godot-4.8-trial.yml) must stay dispatch-only. No download.
-      - name: godot 4.8 trial pin
-        run: python3 tools/godot_48_trial.py self-test
       - name: test the simpleperf runner's reading of its output
         run: python3 -m unittest discover -s tools -p test_android_simpleperf.py -v
       - name: test the profiling runner's preset and log reading
@@ -335,7 +334,7 @@ jobs:
 
   # The Android release APK (arm64), on every pull request and push to main;
   # only main publishes it (`dev release`). A Gradle export: Godot's official
-  # 4.7.2 build template (android_source.zip, which links the device_power
+  # 4.8 build template (android_source.zip, which links the device_power
   # Kotlin AAR) with racer's stripped engine swapped into its release AAR
   # (docs/godot-templates.md). The same steps as `just android-template` and
   # `just android-apk release`, spelled out so main can insist on the
@@ -355,9 +354,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: chickensoft-games/setup-godot@ac93246ea68518a384c1c280a496e5989341f2f6 # v2.4.3
+      - uses: chickensoft-games/setup-godot@669df51f7f4c210f0b1d58fde5dd0a1b0f031c63 # v2.5.0
         with:
-          version: ${{ env.GODOT_VERSION }}
+          version: ${{ env.GODOT_SETUP_VERSION }}
           use-dotnet: false
           include-templates: true
       # The Gradle build wants JDK 17 or newer; 21 is what the Justfile uses.

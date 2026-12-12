@@ -8,7 +8,7 @@ set -euo pipefail
 #
 # Copied from Salt Line's tools/godot_headless.sh, without its step that
 # prepares Salt Line's stripped Android template: racer exports with the
-# official 4.7.2 templates.
+# official 4.8 templates.
 #
 # Works around godotengine/godot#111048 (fix pending in godotengine/godot#123658;
 # remove this once the pinned Godot has it). The editor can queue a deferred

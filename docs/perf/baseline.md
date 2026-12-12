@@ -30,9 +30,9 @@ dispatch a workflow.
 | gdext | **`godot` 0.5.6** | `Cargo.lock`. `godot-core`, `godot-ffi`, `godot-macros`, `godot-bindings`, `godot-cell`, and `godot-codegen` are 0.5.6. `gdextension-api` is **0.5.1** |
 | gdext features actually enabled | `api-4-7`, `lazy-function-tables`, and the default `__codegen-full` | `crates/racer-godot/Cargo.toml`. `safeguards-release-disengaged`, `safeguards-dev-balanced`, `experimental-threads`, and `double-precision` are off |
 
-`docs/godot-48-trial.md` still says the locked crate is `godot` 0.5.5. The
-lockfile is 0.5.6. That trial does not move the 4.7.2 pin; it is recorded
-here only because a later phase might read the stale sentence.
+This baseline was taken on 4.7.2. The pin has since moved to 4.8-stable; the
+figures here stay as recorded, and `docs/godot-48-trial.md` keeps the
+preview results.
 
 SCons for the stripped engine is pinned at 4.11.1 (`tools/godot_template.py`).
 
