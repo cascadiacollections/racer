@@ -131,7 +131,7 @@ class TemplateTests(unittest.TestCase):
         lock = json.loads((ROOT / "tools" / "godot_templates.lock.json").read_text(encoding="utf-8"))
         sha, tag = gt.ios_pin(lock)
         if lock["godot"] == gt.GODOT_TAG:
-            self.assertEqual(sha, "faf730178f2776ce3c0e98149f26d1aeb335d112bbd911af35a27f5d009ca523")
+            self.assertEqual(sha, "ddf09316f66aa89eb14f17878a6ccc5194861f8ac90621b5cc556b78ff58d51b")
             self.assertEqual(lock["ios"]["key"], gt.ios_key())
         else:
             # Engine bump: the old pin names another key, so it is ignored and

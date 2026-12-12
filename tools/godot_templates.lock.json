@@ -1,15 +1,15 @@
 {
-  "godot": "4.7.2-stable",
-  "commit": "ed1daf0bf001b61586d9930840f2f1394092c079",
-  "key": "180324282fc917f5",
-  "release": "godot-templates-4.7.2-180324282fc917f5",
+  "godot": "4.8-stable",
+  "commit": "6b1d9928daae3867beddb1110a99468b4b09cf34",
+  "key": "c948dc9b0d5439c1",
+  "release": "godot-templates-4.8-c948dc9b0d5439c1",
   "files": {
-    "libgodot.android.template_release.arm64.so": "4832f66a497c94906d02c1ad6b26e5cc3ec098951d082acf6e73228a8eda3036"
+    "libgodot.android.template_release.arm64.so": "ab5234321872dccd804dc3b43c1a9bb0ed1d81e66eb0be6eddb80bf919cf15b3"
   },
   "ios": {
     "archive": "ios.zip",
-    "key": "bbdc0bf7ff2050ba",
-    "release": "godot-templates-ios-4.7.2-bbdc0bf7ff2050ba",
-    "sha256": "faf730178f2776ce3c0e98149f26d1aeb335d112bbd911af35a27f5d009ca523"
+    "key": "57bf09220b77ffd0",
+    "release": "godot-templates-ios-4.8-57bf09220b77ffd0",
+    "sha256": "ddf09316f66aa89eb14f17878a6ccc5194861f8ac90621b5cc556b78ff58d51b"
   }
 }
