@@ -487,7 +487,7 @@ def _profile_bytes(extra: dict | None = None, *, bundle: str | None = None) -> b
 
 
 class TestFlightCITests(unittest.TestCase):
-    """CI signing flags and the manual TestFlight workflow.
+    """CI signing flags and the TestFlight workflow.
 
     Nothing here talks to Apple or writes a keychain. Local signing stays
     Apple Development when IOS_CODE_SIGN_IDENTITY is unset.
@@ -495,10 +495,10 @@ class TestFlightCITests(unittest.TestCase):
 
     required_secrets = (
         "APP_STORE_CONNECT_API_KEY_ID",
-        "APP_STORE_CONNECT_API_ISSUER_ID",
-        "APP_STORE_CONNECT_API_KEY_P8_BASE64",
-        "IOS_DISTRIBUTION_CERTIFICATE_P12_BASE64",
-        "IOS_DISTRIBUTION_CERTIFICATE_PASSWORD",
+        "APP_STORE_CONNECT_ISSUER_ID",
+        "APP_STORE_CONNECT_API_KEY_P8",
+        "APPLE_DISTRIBUTION_CERTIFICATE_P12_BASE64",
+        "APPLE_DISTRIBUTION_CERTIFICATE_PASSWORD",
     )
 
     def test_local_archive_stays_on_apple_development(self) -> None:
@@ -536,7 +536,7 @@ class TestFlightCITests(unittest.TestCase):
             key.write_text("-----BEGIN PRIVATE KEY-----\nAAAA\n-----END PRIVATE KEY-----\n", encoding="utf-8")
             env = {
                 "APP_STORE_CONNECT_API_KEY_ID": "AB12CD34EF",
-                "APP_STORE_CONNECT_API_ISSUER_ID": "00000000-0000-0000-0000-000000000000",
+                "APP_STORE_CONNECT_ISSUER_ID": "00000000-0000-0000-0000-000000000000",
                 "APP_STORE_CONNECT_API_KEY_PATH": str(key),
             }
             with mock.patch.dict(os.environ, env, clear=True):
@@ -551,11 +551,11 @@ class TestFlightCITests(unittest.TestCase):
                 ],
             )
             self.assertEqual(auth, ["-allowProvisioningUpdates", *flags])
-            env.pop("APP_STORE_CONNECT_API_ISSUER_ID")
+            env.pop("APP_STORE_CONNECT_ISSUER_ID")
             with mock.patch.dict(os.environ, env, clear=True):
                 with self.assertRaises(SystemExit) as raised:
                     tf.app_store_connect_auth_flags()
-            self.assertIn("APP_STORE_CONNECT_API_ISSUER_ID", str(raised.exception))
+            self.assertIn("APP_STORE_CONNECT_ISSUER_ID", str(raised.exception))
 
     def test_a_bad_api_key_file_is_refused_without_dumping_it(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -563,7 +563,7 @@ class TestFlightCITests(unittest.TestCase):
             key.write_bytes(b"not a private key")
             env = {
                 "APP_STORE_CONNECT_API_KEY_ID": "not-a-key-id",
-                "APP_STORE_CONNECT_API_ISSUER_ID": "00000000-0000-0000-0000-000000000000",
+                "APP_STORE_CONNECT_ISSUER_ID": "00000000-0000-0000-0000-000000000000",
                 "APP_STORE_CONNECT_API_KEY_PATH": str(key),
             }
             with mock.patch.dict(os.environ, env, clear=True):
@@ -586,14 +586,87 @@ class TestFlightCITests(unittest.TestCase):
             dest = Path(tmp) / "cert.p12"
             buf = io.StringIO()
             with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
-                tf.write_decoded_secret(wrapped, dest, label="IOS_DISTRIBUTION_CERTIFICATE_P12_BASE64")
+                tf.write_decoded_secret(wrapped, dest, label="APPLE_DISTRIBUTION_CERTIFICATE_P12_BASE64")
             self.assertNotIn("super-secret", buf.getvalue())
             self.assertEqual(dest.read_bytes(), secret)
             self.assertEqual(dest.stat().st_mode & 0o777, 0o600)
             with self.assertRaises(SystemExit) as raised:
-                tf.write_decoded_secret("!!!!", dest, label="APP_STORE_CONNECT_API_KEY_P8_BASE64")
-            self.assertIn("APP_STORE_CONNECT_API_KEY_P8_BASE64", str(raised.exception))
+                tf.write_decoded_secret("!!!!", dest, label="APPLE_DISTRIBUTION_CERTIFICATE_P12_BASE64")
+            self.assertIn("APPLE_DISTRIBUTION_CERTIFICATE_P12_BASE64", str(raised.exception))
             self.assertNotIn("!!!!", str(raised.exception))
+
+    def test_api_key_secret_accepts_pem_or_base64(self) -> None:
+        pem = "-----BEGIN PRIVATE KEY-----\nLINE\n-----END PRIVATE KEY-----\n"
+        encoded = base64.b64encode(pem.encode("utf-8")).decode("ascii")
+        wrapped = "\n".join(encoded[i:i + 4] for i in range(0, len(encoded), 4))
+        with tempfile.TemporaryDirectory() as tmp:
+            dest = Path(tmp) / "AuthKey.p8"
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
+                tf.write_api_key_secret(pem.replace("\n", "\r\n"), dest)
+            self.assertNotIn("PRIVATE KEY", buf.getvalue())
+            self.assertEqual(dest.read_text(encoding="utf-8"), pem)
+            self.assertNotIn("\r", dest.read_text(encoding="utf-8"))
+            self.assertEqual(dest.stat().st_mode & 0o777, 0o600)
+            from_b64 = Path(tmp) / "from-b64.p8"
+            tf.write_api_key_secret(wrapped, from_b64)
+            self.assertEqual(from_b64.read_bytes(), dest.read_bytes())
+            with self.assertRaises(SystemExit) as raised:
+                tf.write_api_key_secret("!!!!", dest, label="APP_STORE_CONNECT_API_KEY_P8")
+            self.assertIn("APP_STORE_CONNECT_API_KEY_P8", str(raised.exception))
+            self.assertNotIn("!!!!", str(raised.exception))
+            with self.assertRaises(SystemExit) as raised:
+                tf.write_api_key_secret("   \n", dest)
+            self.assertIn("empty", str(raised.exception))
+
+    def test_ci_exports_an_ipa_and_local_upload_stays_on_xcodebuild(self) -> None:
+        local = tf.export_options("9L45FNA7XM", external=False, via_altool=False)
+        ci = tf.export_options("9L45FNA7XM", external=False, via_altool=True)
+        external = tf.export_options("9L45FNA7XM", external=True, via_altool=True)
+        self.assertEqual(local["destination"], "upload")
+        self.assertEqual(ci["destination"], "export")
+        self.assertTrue(local["testFlightInternalTestingOnly"])
+        self.assertTrue(ci["testFlightInternalTestingOnly"])
+        self.assertFalse(external["testFlightInternalTestingOnly"])
+        self.assertEqual(ci["method"], "app-store-connect")
+        self.assertEqual(ci["signingStyle"], "automatic")
+        self.assertTrue(ci["uploadSymbols"])
+        self.assertFalse(ci["manageAppVersionAndBuildNumber"])
+        source = (ROOT / "tools" / "testflight.py").read_text(encoding="utf-8")
+        self.assertIn('any(flag == "-authenticationKeyPath" for flag in auth)', source)
+        self.assertIn('"altool"', source)
+        self.assertIn('"--upload-app"', source)
+        self.assertIn('"--type"', source)
+        self.assertIn('"ios"', source)
+        self.assertIn('"--apiKey"', source)
+        self.assertIn('"--apiIssuer"', source)
+        self.assertIn('.appstoreconnect', source)
+        self.assertIn("private_keys", source)
+
+    def test_altool_key_copies_are_mode_600_and_a_different_key_is_kept(self) -> None:
+        pem = b"-----BEGIN PRIVATE KEY-----\nAAAA\n-----END PRIVATE KEY-----\n"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            key = root / "AuthKey.p8"
+            key.write_bytes(pem)
+            home = root / "home"
+            work = root / "work"
+            created = tf.install_altool_private_key(key, "AB12CD34EF", home=home, work=work)
+            home_key = home / ".appstoreconnect" / "private_keys" / "AuthKey_AB12CD34EF.p8"
+            work_key = work / "private_keys" / "AuthKey_AB12CD34EF.p8"
+            self.assertEqual(created, [home_key, work_key])
+            for path in created:
+                self.assertEqual(path.read_bytes(), pem)
+                self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+            again = tf.install_altool_private_key(key, "AB12CD34EF", home=home, work=work)
+            self.assertEqual(again, [])
+            other = root / "other.p8"
+            other.write_bytes(pem + b"X")
+            home_key.unlink()
+            with self.assertRaises(SystemExit):
+                tf.install_altool_private_key(other, "AB12CD34EF", home=home, work=work)
+            self.assertFalse(home_key.exists())
+            self.assertEqual(work_key.read_bytes(), pem)
 
     def test_an_app_store_profile_installs_and_a_development_profile_does_not(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -626,29 +699,55 @@ class TestFlightCITests(unittest.TestCase):
         self.assertIn('DEFAULT_CODE_SIGN_IDENTITY = "Apple Development"', source)
         self.assertIn("signingStyle=\"automatic\"", source)
 
-    def test_the_testflight_workflow_is_manual_and_names_its_secrets(self) -> None:
+    def test_the_testflight_workflow_uploads_main_and_names_its_secrets(self) -> None:
         workflow = (ROOT / ".github/workflows/testflight.yml").read_text(encoding="utf-8")
         doc = (ROOT / "docs/testflight.md").read_text(encoding="utf-8")
         just = (ROOT / "Justfile").read_text(encoding="utf-8")
+        source = (ROOT / "tools" / "testflight.py").read_text(encoding="utf-8")
         self.assertIn("workflow_dispatch:", workflow)
         self.assertNotIn("pull_request", workflow)
-        self.assertNotRegex(workflow, r"(?m)^\s*push:")
         self.assertNotIn("workflow_call", workflow)
         self.assertNotIn("workflow_run", workflow)
         self.assertNotIn("schedule:", workflow)
         on_block = workflow.split("\non:", 1)[1].split("\npermissions:", 1)[0]
         self.assertIn("workflow_dispatch:", on_block)
-        self.assertNotIn("push", on_block)
+        self.assertIn("push:", on_block)
+        self.assertIn("branches: [main]", on_block)
         self.assertRegex(
             workflow,
             r"upload:\n\s+description:.*\n\s+type: boolean\n\s+default: false",
         )
+        self.assertIn("external:", on_block)
+        self.assertIn("build_number:", on_block)
+        ignore = on_block.split("paths-ignore:", 1)[1].split("\n  workflow_dispatch:", 1)[0]
+        for pattern in ("**/*.md", "docs/**", ".github/**", "LICENSE", "**/*LICENSE*", "**/licenses.html"):
+            self.assertIn(pattern, ignore)
+        for kept in (
+            "godot_templates.lock.json",
+            "export_presets.cfg",
+            "project.godot",
+            "crates/",
+            "tools/testflight.py",
+        ):
+            self.assertNotIn(kept, ignore)
+        self.assertIn("github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')", workflow)
+        self.assertIn("group: testflight-${{ github.ref }}", workflow)
+        self.assertIn("cancel-in-progress: false", workflow)
+        self.assertIn("github.event_name == 'push' || inputs.upload", workflow)
+        self.assertIn('if [ "$EVENT_NAME" = "push" ]; then', workflow)
+        self.assertIn("::notice title=TestFlight secrets not configured::", workflow)
+        self.assertIn("cascadiacollections", workflow)
+        self.assertIn("skip=true", workflow)
+        self.assertRegex(workflow, r'EVENT_NAME" = "push"[\s\S]*?exit 0')
+        self.assertIn("::error title=Missing TestFlight secrets::", workflow)
+        self.assertIn("exit 1", workflow)
+        self.assertIn("destination=export", workflow)
+        self.assertIn("altool", workflow)
         permissions = workflow.split("\npermissions:", 1)[1].split("\njobs:", 1)[0]
         self.assertIn("contents: read", permissions)
         self.assertIn("attestations: read", permissions)
         self.assertNotIn("write", permissions)
         self.assertIn("runs-on: macos-latest", workflow)
-        self.assertIn("cancel-in-progress: false", workflow)
         self.assertIn("persist-credentials: false", workflow)
         self.assertIn("IOS_CODE_SIGN_IDENTITY: Apple Distribution", workflow)
         self.assertIn("just testflight", workflow)
@@ -658,14 +757,31 @@ class TestFlightCITests(unittest.TestCase):
         self.assertIn("set-key-partition-list", workflow)
         cleanup = workflow.index("security delete-keychain")
         self.assertIn("if: always()", workflow[max(0, cleanup - 800):cleanup])
-        self.assertIn('Library" / "MobileDevice" / "Provisioning Profiles"', (ROOT / "tools" / "testflight.py").read_text(encoding="utf-8"))
+        self.assertIn('Library" / "MobileDevice" / "Provisioning Profiles"', source)
         self.assertIn("Library/MobileDevice/Provisioning Profiles", workflow)
+        check = workflow.split("for name in", 1)[1].split("\n          do", 1)[0]
         for name in self.required_secrets:
             self.assertIn(f"secrets.{name}", workflow)
+            self.assertIn(name, check)
             self.assertIn(f"`{name}`", doc)
+        self.assertNotIn("IOS_PROVISIONING_PROFILE", check)
+        self.assertNotIn("PROVISIONING_PROFILE", check)
+        for old in (
+            "APP_STORE_CONNECT_API_ISSUER_ID",
+            "APP_STORE_CONNECT_API_KEY_P8_BASE64",
+            "IOS_DISTRIBUTION_CERTIFICATE_P12_BASE64",
+            "IOS_DISTRIBUTION_CERTIFICATE_PASSWORD",
+        ):
+            self.assertNotIn(old, workflow)
+            self.assertNotIn(old, doc)
         self.assertIn("secrets.IOS_PROVISIONING_PROFILE_BASE64", workflow)
         self.assertIn("`IOS_PROVISIONING_PROFILE_BASE64`", doc)
+        self.assertIn("optional", doc.lower())
         self.assertIn("if: always()", doc)
+        self.assertIn("tools/godot_templates.lock.json", doc)
+        self.assertIn("paths-ignore", workflow)
+        self.assertIn('"altool"', source)
+        self.assertIn("destination=export", source)
 
 
 class PlatformPatches(unittest.TestCase):

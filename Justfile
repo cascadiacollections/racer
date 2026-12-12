@@ -235,7 +235,11 @@ screen name:
     "{{ adb }}" exec-out screencap -p > target/screens/{{ name }}.png
 
 # Signed archive; add --upload to distribute to internal TestFlight testers.
-# .github/workflows/testflight.yml runs this same command on a macOS runner.
+# With the App Store Connect API key in the environment, --upload exports an
+# IPA and sends it with xcrun altool. Without that key, --upload uses the
+# Apple Account already in Xcode.
+# .github/workflows/testflight.yml runs this on a push to main (upload) and
+# on workflow_dispatch.
 testflight *args:
     python3 tools/testflight.py {{ args }}
 
