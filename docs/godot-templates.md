@@ -46,7 +46,7 @@ production=yes lto=full optimize=size_extra debug_symbols=no`.
 | `disable_advanced_gui` | No `Control` nodes; every button and HUD element is rastered in Rust. |
 | `vulkan`, `d3d12`, `metal` | `rendering_method` is `gl_compatibility` everywhere (project.godot). |
 | `module_text_server_*`, `module_freetype`, `module_msdfgen`, `brotli` | No Godot text is drawn (`font.rs` is a bitmap font). Godot falls back to its built-in dummy text server. |
-| `module_webp`, `module_svg`, `jpg`, `tga`, `bmp`, `hdr`, `dds`, `ktx`, `tinyexr`, `basis_universal`, `astcenc`, `etcpak`, `bcdec`, `betsy`, `cvtt` | racer imports no image at all: its one texture is made at runtime (`Image::create_from_data`). PNG (the boot splash) is core. |
+| `module_webp`, `module_svg`, `jpg`, `tga`, `bmp`, `hdr`, `dds`, `ktx`, `tinyexr`, `basis_universal`, `astcenc`, `etcpak`, `bcdec`, `betsy`, `cvtt` | The game's one texture is made at runtime (`Image::create_from_data`). The project icon is the imported image, stored as PNG (`force_png`), and PNG (the boot splash) is core. |
 | `ogg`, `vorbis`, `mp3`, `theora`, `interactive_music` | Playback is WAV (`art/audio`, `AudioStreamWAV`), which is core. |
 | `gltf`, `fbx`, `csg`, `gridmap`, `meshoptimizer`, `xatlas_unwrap`, `vhacd`, `lightmapper_rd`, `raycast`, `noise`, `visual_shader`, `navigation_*`, `godot_physics_*`, `jolt_physics`, `openxr`, `mobile_vr`, `webxr`, `camera` | 3D, physics, XR and editor-side tooling. |
 | `enet`, `multiplayer`, `webrtc`, `websocket`, `upnp`, `jsonrpc`, `mbedtls`, `regex`, `zip`, `minizip` | No networking, no TLS, no regex, no zip packs. Core's own hashing still builds its few mbedtls files. |
@@ -58,9 +58,9 @@ on every platform), and everything in core and the 2D scene tree.
 **Differences from Salt Line's profile.** One: racer also leaves out
 `module_webp`. Salt Line keeps it because its sprites are imported lossless,
 and Godot's lossless texture import stores WebP inside the `.ctex` (unless
-`rendering/textures/lossless_compression/force_png` is set). racer imports no
-textures, so nothing decodes WebP. The first imported image (a title card, a
-sprite sheet) needs `module_webp` back, or `force_png` on.
+`rendering/textures/lossless_compression/force_png` is set). racer's imported
+image is the project icon, and `force_png` is on, so nothing decodes WebP.
+Another imported image that is not forced to PNG needs `module_webp` back.
 
 **Audio.** racer plays WAV (`art/audio/*.wav` through `AudioStreamPlayer` and
 `AudioStreamWAV`). Those types are core and stay whatever the profile says (a

@@ -315,7 +315,8 @@ jobs:
       - name: test the profiling runner's preset and log reading
         run: python3 -m unittest discover -s tools -p test_android_profile.py -v
       # iOS release exports need a template at the preset path, an opaque
-      # 1024 icon, and TestFlight notes. None of this contacts Apple.
+      # 1024 icon, and TestFlight notes. The same test checks the Android
+      # launcher icons and the fastlane icon. None of this contacts Apple.
       - name: test the iOS release template, icon, and beta notes
         run: python3 -m unittest discover -s tools -p test_ios_release.py -v
 
@@ -545,8 +546,8 @@ jobs:
           sha256sum -- * > SHA256SUMS
           ls -l
           cat SHA256SUMS
-      # The repository variable ATTEST=off skips it, should the plan ever
-      # lose attestations for private repositories.
+      # The repository is public, so build provenance can be attested.
+      # ATTEST=off skips it.
       - name: attest build provenance
         if: vars.ATTEST != 'off'
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2

@@ -56,6 +56,38 @@ def png_header(path: Path) -> tuple[int, int, int, bool]:
     return width, height, colour, trns
 
 
+def png_rgb_rows(path: Path) -> tuple[int, int, list[bytes]]:
+    """Opaque RGB rows, filter byte removed. Rejects any other PNG."""
+    import zlib
+
+    width, height, colour, trns = png_header(path)
+    if colour != 2 or trns:
+        raise AssertionError(f"{path} is not opaque RGB")
+    data = path.read_bytes()
+    i = 8
+    idat = b""
+    while i < len(data):
+        length = struct.unpack(">I", data[i : i + 4])[0]
+        tag = data[i + 4 : i + 8]
+        body = data[i + 8 : i + 8 + length]
+        if tag == b"IDAT":
+            idat += body
+        elif tag == b"IEND":
+            break
+        i += 12 + length
+    raw = zlib.decompress(idat)
+    stride = 1 + width * 3
+    if len(raw) != height * stride:
+        raise AssertionError(f"{path} is not filter-0 RGB")
+    rows: list[bytes] = []
+    for y in range(height):
+        row = raw[y * stride : (y + 1) * stride]
+        if row[0] != 0:
+            raise AssertionError(f"{path} uses a PNG filter")
+        rows.append(bytes(row[1:]))
+    return width, height, rows
+
+
 class TemplateTests(unittest.TestCase):
     def test_the_ios_preset_starts_compatibility_on_the_iphone_se(self):
         # ios/0002 reads godot_cmdline_models from Info.plist; the preset's
@@ -316,6 +348,39 @@ class IconAndNotesTests(unittest.TestCase):
         # Full-bleed square: the corners are scene pixels, not a transparent
         # rounded mask. Top-left is sky.
         self.assertEqual(tuple(raw[1:4]), (68, 116, 196))
+
+    def test_android_and_fastlane_icons_are_the_1024_scaled_nearest(self) -> None:
+        project = (ROOT / "project.godot").read_text(encoding="utf-8")
+        self.assertIn('config/icon="res://art/icon_1024.png"', project)
+        self.assertIn("textures/lossless_compression/force_png=true", project)
+        preset = (ROOT / "export_presets.cfg").read_text(encoding="utf-8")
+        self.assertEqual(preset.count('launcher_icons/main_192x192="res://art/icon_192.png"'), 3)
+        self.assertEqual(
+            preset.count('launcher_icons/adaptive_foreground_432x432="res://art/icon_432.png"'),
+            3,
+        )
+        self.assertEqual(
+            preset.count('launcher_icons/adaptive_background_432x432="res://art/icon_432.png"'),
+            3,
+        )
+        # F-Droid keeps its own id and stays unsigned. Store presets stay signed.
+        self.assertEqual(preset.count("package/signed=false"), 1)
+        self.assertEqual(preset.count('package/unique_name="com.cascadiacollections.racer.foss"'), 1)
+        self.assertIn("gradle_build/use_gradle_build=false", preset)
+        src_w, src_h, src = png_rgb_rows(ROOT / "art" / "icon_1024.png")
+        self.assertEqual((src_w, src_h), (1024, 1024))
+        derived = (
+            (192, "art/icon_192.png"),
+            (432, "art/icon_432.png"),
+            (512, "fastlane/metadata/android/en-US/images/icon.png"),
+        )
+        for size, rel in derived:
+            width, height, rows = png_rgb_rows(ROOT / rel)
+            self.assertEqual((width, height), (size, size), rel)
+            for y, row in enumerate(rows):
+                expect = src[y * src_h // size]
+                got = b"".join(expect[(x * src_w // size) * 3 : (x * src_w // size) * 3 + 3] for x in range(size))
+                self.assertEqual(row, got, f"{rel} row {y}")
 
     def test_the_ios_preset_points_at_that_icon_and_keeps_the_app_record(self) -> None:
         preset = (ROOT / "export_presets.cfg").read_text(encoding="utf-8")
