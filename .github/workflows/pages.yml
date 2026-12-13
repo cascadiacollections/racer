@@ -115,9 +115,9 @@ jobs:
       - id: pages
         if: env.DEPLOY == 'true'
         uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
-      # The repository's Pages host is not knowable from the source tree (a
-      # private repo gets a randomised *.pages.github.io origin), so the
-      # canonical and Open Graph URLs are stamped in from the live base URL.
+      # The repository is public. The Pages host is still whatever
+      # configure-pages reports (the project site, or a custom domain), so the
+      # canonical and Open Graph URLs are stamped from that live base URL.
       - name: stamp the canonical and Open Graph URLs
         if: env.DEPLOY == 'true'
         env:

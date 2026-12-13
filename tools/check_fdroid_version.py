@@ -8,14 +8,21 @@ for that version name (major*100000000 + minor*1000000 + patch*10000 + 9999):
     export_presets.cfg      the F-Droid preset's version/name and version/code
     fdroid/version.txt      versionName and versionCode
 
-The fastlane changelog for that versionCode must exist. Title and short
+The fastlane changelog for that versionCode must exist, and images/icon.png
+must be 512×512 (F-Droid's fastlane icon is at most that). Title and short
 description must fit F-Droid's limits. Store presets are not part of this
-check. Standard library only.
+check.
+
+Every tracked file the F-Droid scanner rejects (.aar, .jar, .so, .zip, …)
+must sit under a scandelete path in the recipe. prebuild is too late: the
+scan runs first. Standard library only.
 """
 
 from __future__ import annotations
 
 import re
+import struct
+import subprocess
 import sys
 from pathlib import Path
 from typing import NoReturn
@@ -31,6 +38,26 @@ RELEASE_BUILD = 9999
 TITLE_LIMIT = 50
 SHORT_LIMIT = 80
 FULL_LIMIT = 4000
+# fdroidserver scanner.py handleproblem extensions, plus .apk (the scanner
+# deletes an .apk on sight, which is still a prebuilt binary in the tree).
+# .so.N is a versioned shared object. Extensionless, .bin, .out and .exe are
+# errors only when the file is binary.
+SCAN_SUFFIXES = (
+    ".a",
+    ".aar",
+    ".apk",
+    ".class",
+    ".dex",
+    ".gz",
+    ".jar",
+    ".tgz",
+    ".wasm",
+    ".zip",
+)
+BINARY_EXTS = {"", ".bin", ".exe", ".out"}
+RECIPE = "fdroid/com.cascadiacollections.racer.foss.yml"
+# fastlane supply / F-Droid: icon.png is at most 512×512.
+ICON_PX = 512
 
 
 def fail(msg: str) -> NoReturn:
@@ -120,6 +147,16 @@ def parse_semver(version: str) -> tuple[int, int, int]:
     return int(match.group(1)), int(match.group(2)), int(match.group(3))
 
 
+def png_size(path: Path) -> tuple[int, int]:
+    data = path.read_bytes()
+    if data[:8] != b"\x89PNG\r\n\x1a\n":
+        fail(f"{path.relative_to(ROOT)} is not a PNG")
+    if data[12:16] != b"IHDR":
+        fail(f"{path.relative_to(ROOT)} has no IHDR")
+    width, height = struct.unpack(">II", data[16:24])
+    return width, height
+
+
 def check_listing(code: str) -> None:
     meta = ROOT / "fastlane/metadata/android/en-US"
     title = read("fastlane/metadata/android/en-US/title.txt").strip()
@@ -136,6 +173,83 @@ def check_listing(code: str) -> None:
     changelog = meta / "changelogs" / f"{code}.txt"
     if not changelog.is_file() or not changelog.read_text(encoding="utf-8").strip():
         fail(f"missing fastlane changelog for versionCode {code}: {changelog.relative_to(ROOT)}")
+    icon = meta / "images" / "icon.png"
+    if not icon.is_file():
+        fail(f"missing fastlane icon: {icon.relative_to(ROOT)}")
+    width, height = png_size(icon)
+    if (width, height) != (ICON_PX, ICON_PX):
+        fail(f"fastlane icon is {width}x{height}; F-Droid allows at most {ICON_PX}x{ICON_PX}")
+
+
+def scandelete_prefixes(text: str) -> list[str]:
+    """Paths listed under scandelete. prebuild is not accepted: the scan runs first."""
+    prefixes: list[str] = []
+    in_list = False
+    for raw in text.splitlines():
+        if re.match(r"^\s*scandelete:\s*$", raw):
+            in_list = True
+            continue
+        if not in_list:
+            continue
+        item = re.match(r"^\s+-\s+(\S+)\s*$", raw)
+        if item:
+            prefixes.append(item.group(1).rstrip("/"))
+            continue
+        if raw.strip() and not raw.lstrip().startswith("#"):
+            in_list = False
+    if not prefixes:
+        fail(f"{RECIPE} has no scandelete paths")
+    return prefixes
+
+
+def covered(rel: str, prefixes: list[str]) -> bool:
+    return any(rel == prefix or rel.startswith(prefix + "/") for prefix in prefixes)
+
+
+def is_binary(path: Path) -> bool:
+    data = path.read_bytes()[:1024]
+    if not data:
+        return False
+    textchars = bytearray({7, 8, 9, 10, 12, 13, 27} | set(range(0x20, 0x100)) - {0x7F})
+    return bool(data.translate(None, textchars))
+
+
+def scanner_would_reject(rel: str) -> bool:
+    """True when fdroidserver's source scan counts this path as an error."""
+    name = rel.rsplit("/", 1)[-1].lower()
+    if re.search(r"\.so(\.[^/]+)?$", name):
+        return True
+    if any(name.endswith(suffix) for suffix in SCAN_SUFFIXES):
+        return True
+    suffix = Path(name).suffix.lower()
+    if suffix in BINARY_EXTS:
+        return is_binary(ROOT / rel)
+    return False
+
+
+def tracked_files() -> list[str]:
+    proc = subprocess.run(
+        ["git", "ls-files", "-z"],
+        cwd=ROOT,
+        check=True,
+        capture_output=True,
+    )
+    stdout = proc.stdout
+    if stdout is None:
+        fail("git ls-files produced no output")
+    return [item for item in stdout.decode().split("\0") if item]
+
+
+def check_scandelete() -> None:
+    prefixes = scandelete_prefixes(read(RECIPE))
+    exposed = [rel for rel in tracked_files() if scanner_would_reject(rel) and not covered(rel, prefixes)]
+    if exposed:
+        fail(
+            "F-Droid's scanner rejects these and scandelete does not remove them "
+            "(prebuild runs after the scan): "
+            + ", ".join(exposed)
+        )
+    print("scandelete covers " + ", ".join(prefixes))
 
 
 def sanity() -> None:
@@ -172,6 +286,7 @@ def main() -> None:
     if len(set(codes.values())) != 1:
         fail("version codes disagree")
     check_listing(expected)
+    check_scandelete()
     print(f"ok: {name} ({expected})")
 
 

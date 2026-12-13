@@ -147,12 +147,16 @@ and the F-Droid preset. The store presets keep their own version codes.
 dev versioning rewrites every `version/code` and `version/name` line in its
 throwaway checkout, including this preset.
 
-Listing text and screenshots live in `fastlane/metadata/android/en-US/`.
-The three phone screenshots are the captures above, copied at 360×808. That
-is wider than 320 px and not 9:16. The recipe draft, with a commit
-placeholder, is `fdroid/com.cascadiacollections.racer.foss.yml`. Nothing here
-submits the app or makes a release. The project has no icon yet, so the
-preset sets no launcher icons and `project.godot` sets no `config/icon`.
+Listing text, the icon and screenshots live in `fastlane/metadata/android/en-US/`.
+`images/icon.png` is 512×512, the nearest-neighbor scale of `art/icon_1024.png`
+(F-Droid's fastlane icon is at most 512). The three phone screenshots are the
+captures above, copied at 360×808. That is wider than 320 px and not 9:16.
+The recipe draft, with a commit placeholder, is
+`fdroid/com.cascadiacollections.racer.foss.yml`. Nothing here submits the app
+or makes a release. `project.godot` sets `config/icon` to `art/icon_1024.png`.
+The Android presets, including F-Droid, set the 192 and 432 launcher icons
+derived from it. F-Droid still signs the APK, and the preset keeps
+`com.cascadiacollections.racer.foss`.
 
 ## Controls
 
