@@ -8,6 +8,11 @@ or an error, never a panic), and several promise a round trip. A target
 states one such rule for every input; the fuzzer looks for the input that
 breaks it.
 
+One target is not a reader: `app` plays the whole game. Its input is a
+script of taps, keys, pad buttons and whatever else a player and a platform
+can do, and the rule is that the game never panics and never writes a save
+its own reader turns down.
+
 This sits beside the property tests (`crates/racer-sim/tests/properties.rs`,
 `layout/tests.rs`), it does not replace them. Proptest draws inputs from a
 generator and runs in every `cargo test`. libFuzzer mutates inputs toward
@@ -46,9 +51,13 @@ AddressSanitizer to find that a panic does not already report.
 | `run_file` | text | Any text is a run file or an error; one that parses is written back the same, and replays (or is refused) the same way every time. |
 | `ghost_store` | text | "A damaged file loses the damaged ghosts, never the game": reading never panics, `classify` and `decode` agree, and readying any kept ghost is `Some` or `None` in bounded time. |
 | `saves` | text | `racer-godot`'s readers: the mid-race checkpoint, the daily record, the kept layouts and draft, a stored track, a layout from the command line. Each writes back what it read, and what it accepts can be resumed or raced. |
+| `app` | a script | The game core (`racer_godot::app::Game`) under a monkey: taps on the buttons each frame drew, keys, pad, stray fingers, back, long and short frames, the window resized or minimised, focus lost, the clipboard, a full disk, midnight, the process killed and launched again from its saves. Every frame is drawn. Nothing panics; every save is one its reader takes; DEMO saves nothing. |
 
-`saves` is the only target that needs `racer-godot` (the `godot` feature);
-the others build with nothing but the sim.
+`saves` and `app` need `racer-godot` (the `godot` feature); the others build
+with nothing but the sim. `app` gets its tracks from a builder that hands out
+the stock tracks by key and refuses one key in sixteen, so it plays races,
+forks and refusals without generating anything; a proof the editor asks for
+is the real `Layout::prove`.
 
 Two things in `src/lib.rs` keep the targets fast and deep:
 

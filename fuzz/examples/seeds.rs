@@ -192,6 +192,53 @@ fn main() {
 
 #[cfg(feature = "godot")]
 mod saves {
+    /// Scripts for the monkey (`fuzz_targets/app.rs`): a first byte for
+    /// the window and the day, then pairs of what to do and how.
+    fn app() {
+        const WAIT: [u8; 2] = [0, 31];
+        const ENTER: [u8; 2] = [7, 0];
+        const THROTTLE: [u8; 2] = [9, 1];
+        const RESTART: [u8; 2] = [15, 0];
+        let race = |first: u8, waits: usize| {
+            let mut s = vec![first];
+            s.extend(ENTER);
+            s.extend([0, 3]);
+            s.extend(THROTTLE);
+            s.extend(WAIT.repeat(waits));
+            s
+        };
+        // A race driven flat out to its end, a fork taken, another race.
+        let mut run = race(0, 12);
+        run.extend([ENTER, WAIT, WAIT, ENTER, WAIT, WAIT, WAIT, WAIT].concat());
+        write("app", "run", &run);
+        // Killed mid-race and launched again, then resumed.
+        let mut resumed = race(1, 2);
+        resumed.extend([[13, 0], RESTART, ENTER, THROTTLE, WAIT, WAIT].concat());
+        write("app", "resumed", &resumed);
+        // Every button of each screen in turn, on a phone and on a desktop.
+        for first in [0u8, 4, 0x80] {
+            let mut taps = vec![first];
+            for round in 0..4u8 {
+                for button in 0..12u8 {
+                    taps.extend([3, button + round, 0, 1]);
+                }
+            }
+            write("app", &format!("taps-{first}"), &taps);
+        }
+        // A course's code on the clipboard, then the editor's buttons.
+        let mut pasted = vec![0, 14, 8];
+        for button in 0..24u8 {
+            pasted.extend([4, button, 0, 0, 3, button / 2, 7, 16 + button]);
+        }
+        write("app", "pasted", &pasted);
+        // On a pad, through a day's end, a resize and a full disk.
+        let mut pad = vec![2, 8, 0, 10, 1, 250];
+        pad.extend(WAIT.repeat(4));
+        pad.extend([13, 3, 13, 1, 3, 13, 6, 13, 2, 4, 12, 0, 8, 12, 8, 1]);
+        pad.extend(WAIT.repeat(4));
+        write("app", "pad", &pad);
+    }
+
     use super::{write, Layout};
     use racer_fuzz::{stock_track, unspliced, Stock};
     use racer_godot::daily::{DailyRecord, Score};
@@ -308,6 +355,7 @@ mod saves {
             }
         }
         let _ = stock_track(0);
+        app();
         write("saves", "args", unspliced(None, "--racer-layout x.txt --racer-season halloween --racer-bench-seconds 2.5 --racer-perf"));
     }
 }

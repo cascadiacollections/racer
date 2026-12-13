@@ -32,7 +32,7 @@ if [[ "${1:-}" =~ ^[0-9]+$ ]]; then
     seconds=$1
     shift
 fi
-all=(layout_bytes layout_code codec race run_file ghost_store saves)
+all=(layout_bytes layout_code codec race run_file ghost_store saves app)
 targets=("$@")
 if [ ${#targets[@]} -eq 0 ]; then
     targets=("${all[@]}")

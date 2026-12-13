@@ -68,3 +68,11 @@ required-features = ["godot"]
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "app"
+path = "fuzz_targets/app.rs"
+required-features = ["godot"]
+test = false
+doc = false
+bench = false

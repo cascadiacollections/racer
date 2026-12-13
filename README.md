@@ -55,7 +55,7 @@ just balance   # build and prove 1,800 tracks across 200 run seeds; exit 1 on a 
 just digest    # the cross-platform determinism digest
 just trackviz 7 2 1      # a strip chart of run seed 7, track 2, branch 1 (--png out.png)
 just lint      # clippy, warnings as errors; `just fmt` checks formatting
-just fuzz      # fuzz the readers of codes, runs, ghosts and saves, a minute each (fuzz/README.md)
+just fuzz      # fuzz the readers of codes, runs, ghosts and saves, and the game itself, a minute each (fuzz/README.md)
 ```
 
 Always build before launching Godot: the editor loads the extension from
