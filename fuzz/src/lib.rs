@@ -14,7 +14,7 @@
 
 use std::sync::{Arc, OnceLock};
 
-use racer_sim::car::{Car, CarParams, BOOST_VMAX};
+use racer_sim::car::{Car, CarParams, BOOST_ACC, BOOST_VMAX, G, SPIN_DECEL, SPIN_TICKS};
 use racer_sim::codec::frame;
 use racer_sim::hash::Hasher;
 use racer_sim::input::Input;
@@ -26,6 +26,7 @@ use racer_sim::run::Tracks;
 use racer_sim::solver::Unproven;
 use racer_sim::track::{fixtures, Track, VERGE};
 use racer_sim::upgrade::{Loadout, Upgrade};
+use racer_sim::DT;
 
 /// Everything the code format's "Totality" section promises of a layout a
 /// decoder returned (`layout/code.rs`), and the round trips the game leans
@@ -190,20 +191,37 @@ pub fn held_inputs(data: &[u8]) -> impl Iterator<Item = (Input, u32)> + '_ {
     })
 }
 
+/// The fastest a car of `p` can go on `track`, m/s, with a tick's slack.
+///
+/// On the flat that is boosted top speed, the bound `tests/properties.rs`
+/// uses. A descent raises it: the car settles where the pull of the slope
+/// and the engine's fade balance (`car.rs`: `ACC·(1 − v/vmax) = G·pitch`),
+/// and a layout is anyone's text, so its steepest descent can be far past
+/// what `Layout::check` lets a proven one have. A spinning car has no
+/// engine fade, so a descent steeper than the spin's drag speeds it up for
+/// as long as the spin lasts.
+pub fn top_speed(track: &Track, p: &CarParams) -> f64 {
+    let descent = track
+        .segments()
+        .iter()
+        .map(|s| -s.pitch())
+        .fold(0.0, f64::max);
+    let pull = G * descent;
+    let settled = (p.vmax + BOOST_VMAX) * (1.0 + pull / p.accel);
+    let spin = (pull - SPIN_DECEL).max(0.0) * SPIN_TICKS as f64 * DT;
+    settled + spin + (pull + p.accel + BOOST_ACC) * DT + 1.0
+}
+
 /// What `tests/properties.rs` holds the car to on every tick: finite
-/// numbers, a speed between zero and boosted top speed, inside the
+/// numbers, a speed between zero and the track's top speed, inside the
 /// barriers.
-fn check_car(car: &Car, x0: f64, limit: f64, p: &CarParams) {
+fn check_car(car: &Car, x0: f64, limit: f64, top: f64) {
     assert!(car.z.is_finite() && car.x.is_finite(), "position {car:?}");
     assert!(
         car.v.is_finite() && car.vx.is_finite() && car.charge.is_finite(),
         "motion {car:?}"
     );
-    assert!(
-        car.v >= 0.0 && car.v < p.vmax + BOOST_VMAX + 1.0,
-        "speed {}",
-        car.v
-    );
+    assert!(car.v >= 0.0 && car.v < top, "speed {} of {top}", car.v);
     // Inside the barrier, or, where the road narrowed under a car already
     // past it, swept back in.
     assert!(
@@ -222,12 +240,13 @@ pub fn drive(
     inputs: impl Iterator<Item = (Input, u32)>,
 ) -> Race {
     let cap = race_cap(&track);
+    let top = top_speed(&track, &params);
     let mut race = Race::new(track.clone(), params);
     let step = |race: &mut Race, input: Input| {
         let x0 = race.car().x;
         let limit = track.segment_at(race.car().z).half_width() + VERGE;
         race.step(input);
-        check_car(race.car(), x0, limit, &params);
+        check_car(race.car(), x0, limit, top);
     };
     let mut last = Input::NEUTRAL;
     'inputs: for (input, held) in inputs {

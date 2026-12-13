@@ -12,7 +12,7 @@
 use libfuzzer_sys::fuzz_target;
 use racer_fuzz::{drive, spliced, Stock};
 use racer_godot::daily::{DailyRecord, DailyText};
-use racer_godot::editor::store::{DraftFile, DraftRead, Slots};
+use racer_godot::editor::store::{DraftFile, DraftRead, Slots, MAX_SLOTS};
 use racer_godot::progress::{self, Read};
 use racer_godot::{cli, custom, track_store};
 use racer_sim::layout::{Layout, LayoutFile, Standing};
@@ -95,7 +95,21 @@ fuzz_target!(|data: &[u8]| {
         assert!(!slots.taken(n));
     }
     match slots.encode() {
-        Some(written) => assert_eq!(Slots::decode(Some(&written)), slots),
+        Some(written) => {
+            let again = Slots::decode(Some(&written));
+            // A slot never changes hands by saving and loading.
+            for n in 0..=MAX_SLOTS + 1 {
+                assert_eq!(again.taken(n), slots.taken(n), "slot {n}");
+            }
+            // Under a header this build knows, the file is the slots: read
+            // back the same, and saved again the same text. (A file with
+            // no such header is kept line for line and read on the load
+            // after, so its slots are only held until then.)
+            if slots.note.is_none() {
+                assert_eq!(again, slots);
+                assert_eq!(again.encode().as_ref(), Some(&written));
+            }
+        }
         None => assert!(!slots.writable),
     }
 
