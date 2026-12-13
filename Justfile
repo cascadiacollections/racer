@@ -45,11 +45,20 @@ export-shareware platform="Linux":
 test:
     {{ cargo }} test --workspace
 
+# Fuzz the readers of share codes, run files, ghosts and saves with
+# cargo-fuzz (`cargo install cargo-fuzz --locked`): `just fuzz` runs every
+# target for a minute, `just fuzz 600 race saves` two of them for ten.
+# Exit status 1 on a finding. fuzz/README.md has the targets.
+fuzz *args:
+    bash tools/fuzz.sh {{ args }}
+
 fmt:
     {{ cargo }} fmt --all -- --check
+    {{ cargo }} fmt --manifest-path fuzz/Cargo.toml -- --check
 
 lint:
     {{ cargo }} clippy --workspace --all-targets -- -D warnings
+    {{ cargo }} clippy --manifest-path fuzz/Cargo.toml --all-targets --features godot -- -D warnings
 
 # Generate tracks across many run seeds, validate each with the bots and print
 # the solvability gate report (DESIGN §2.4). Exit status 1 if any gate fails.

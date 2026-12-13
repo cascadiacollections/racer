@@ -126,7 +126,10 @@ impl Slots {
                 ..Slots::default()
             };
         }
-        let mut lines = text.lines();
+        // `lines` takes one `\r` with the `\n`; a line kept with another
+        // would lose one more on every save and load.
+        let kept_lines = || text.lines().map(|l| l.trim_end_matches('\r'));
+        let mut lines = kept_lines();
         let mut s = Slots::default();
         match header(lines.next(), "racer-layouts") {
             Some(SLOTS_FORMAT) => {}
@@ -138,9 +141,13 @@ impl Slots {
                 };
             }
             _ => {
-                // No header we know: keep every line, read none.
-                s.kept = text.lines().map(str::to_string).collect();
+                // No header we know: keep every line, read none. The slots
+                // those lines name are still held: the next save writes
+                // them back under a header, where they are read, and a
+                // layout saved over one meanwhile would take the slot twice.
+                s.kept = kept_lines().map(str::to_string).collect();
                 s.kept.retain(|l| !l.trim().is_empty());
+                s.held = s.kept.iter().filter_map(|l| slot_number(l)).collect();
                 s.note = (!s.kept.is_empty()).then_some("SAVED LAYOUTS DAMAGED: KEPT");
                 return s;
             }
@@ -459,6 +466,44 @@ mod tests {
         assert!(s.writable && s.note.is_some());
         assert_eq!(s.encode().unwrap(), "racer-layouts 1\ngarbage\nslot 1 RL\n");
         assert_eq!(Slots::decode(Some("")), Slots::default());
+    }
+
+    #[test]
+    fn a_kept_line_is_the_same_after_any_number_of_saves() {
+        // Found by fuzzing (fuzz/fuzz_targets/saves.rs): a kept line that
+        // ended in more than one carriage return lost one per save and
+        // load, so "written and read again" was not the same file twice.
+        let text = "racer-layouts 1\r\nmap 9 something\r\r\r\nslot 99 RDX\r\r\n";
+        let once = Slots::decode(Some(text)).encode().unwrap();
+        assert_eq!(once, "racer-layouts 1\nmap 9 something\nslot 99 RDX\n");
+        assert_eq!(Slots::decode(Some(&once)).encode().unwrap(), once);
+        // And under no header at all.
+        let s = Slots::decode(Some("garbage\r\r\nslot 4 RDX\r\r\n"));
+        assert_eq!(
+            s.encode().unwrap(),
+            "racer-layouts 1\ngarbage\nslot 4 RDX\n"
+        );
+    }
+
+    #[test]
+    fn a_slot_named_in_a_file_without_our_header_is_held() {
+        // Found by fuzzing (fuzz/fuzz_targets/saves.rs). The lines were
+        // kept but their slots were offered as free: a layout saved to
+        // slot 3 was written above the kept `slot 3` line, the next load
+        // read slot 3 twice, and a slot taken twice is never saved over
+        // or deleted again.
+        let (a, b) = two();
+        let old = format!("slot 3 {}", a.to_code().unwrap());
+        let mut s = Slots::decode(Some(&format!("garbage\n{old}\n")));
+        assert!(s.taken(3) && !s.editable(3));
+        assert_eq!(s.free(), Some(1));
+        assert!(!s.put(3, &b, None), "saved over a kept line's slot");
+        assert!(s.put(1, &b, None));
+        // Saved and loaded again, the kept line is slot 3, and editable.
+        let back = Slots::decode(Some(&s.encode().unwrap()));
+        assert_eq!(back.get(3).unwrap().layout.as_ref(), Some(&a));
+        assert_eq!(back.get(1).unwrap().layout.as_ref(), Some(&b));
+        assert!(back.editable(3) && back.note.is_none());
     }
 
     #[test]

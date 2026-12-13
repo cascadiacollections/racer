@@ -1,0 +1,8 @@
+# Builds, and what a run leaves: the corpus it grew, the inputs it failed
+# on, and the seeds `examples/seeds.rs` makes. A finding is kept as a test
+# beside the code it broke (fuzz/README.md), not as a file here.
+/target
+/corpus
+/artifacts
+/coverage
+/seeds
