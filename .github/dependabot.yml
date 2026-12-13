@@ -32,3 +32,15 @@ updates:
       # decision, not a dependency bump.
       - dependency-name: godot
         update-types: ["version-update:semver-major"]
+
+  # The fuzz targets are their own workspace (fuzz/Cargo.lock): libFuzzer's
+  # bindings and nothing else. Never part of a build of the game.
+  - package-ecosystem: cargo
+    directory: /fuzz
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    groups:
+      cargo-fuzz:
+        patterns: ["*"]

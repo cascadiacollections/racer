@@ -1,0 +1,70 @@
+[package]
+name = "racer-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2021"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+racer-sim = { path = "../crates/racer-sim" }
+# Only the `saves` target reads racer-godot's files. Optional, so the sim's
+# targets build without the engine bindings.
+racer-godot = { path = "../crates/racer-godot", optional = true }
+
+[features]
+godot = ["dep:racer-godot"]
+
+[workspace]
+
+[[bin]]
+name = "layout_code"
+path = "fuzz_targets/layout_code.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "layout_bytes"
+path = "fuzz_targets/layout_bytes.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "codec"
+path = "fuzz_targets/codec.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "race"
+path = "fuzz_targets/race.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "run_file"
+path = "fuzz_targets/run_file.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "ghost_store"
+path = "fuzz_targets/ghost_store.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "saves"
+path = "fuzz_targets/saves.rs"
+required-features = ["godot"]
+test = false
+doc = false
+bench = false
