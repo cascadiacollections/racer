@@ -54,7 +54,8 @@ the bats and the low-time colour still. A timed race draws a GOLD mark
 on the road at the three-star pace. A drift throws a few yellow pixels
 off the rear tyres. A free build's results say the run is 2 tracks and a
 full run is 5. A finish names the next car, or the colour this run
-just opened. The game is still unnamed
+just opened. The fork says the same line above the two roads, so
+the next track has a reason. The game is still unnamed
 (DESIGN §7).
 Circuit tracks are a written proposal
 ([circuit-tracks.md](circuit-tracks.md)), not a build.
@@ -85,6 +86,8 @@ parent hits on a phone, and none of them need a new track format.
 | 8 | **Drift sparks** (done) | S | While the car is drifting, four yellow pixels sit at the rear tyres and step one pixel with the tick. Drawn in the same pass as the smoke. A spin still smokes and does not spark. No new sprite, no sim change. |
 | 9 | **Free-run line** (done) | S | The capped results banner says FREE RUN. One line under the seed: 2 FREE TRACKS. A FULL RUN IS 5. RETRY SEED is still the next race. The sim does not read the edition. |
 | 10 | **Next car** (done) | S | The results name the next locked colour and the stars it still needs. One star away is yellow. A colour this run opened is drawn twice as tall: NEW YELLOW CAR. Stars are not spent. The sim does not read it. |
+| 11 | **Gold ghost** (proposal) | M | A second ghost on the three-star bar, replayed by the existing ghost path and not written into `ghosts.txt`. Not built: a generated track has no saved drive, the prove step drops the log, and searching again when the race starts is the solver on the first frame. The gold mark stays the pace the player sees. See below. |
+| 12 | **Next car on the fork** (done) | S | The same sentence as the results, on the fork, above TAP A ROAD. That is the moment a kid picks another road. One star away, or a colour this track opened, is yellow. The cards stop above the line. |
 
 ## Star rules
 
@@ -142,6 +145,7 @@ Already in the tree, and worth not breaking:
 - [x] Gold mark, display only, no ghost-file change
 - [x] Free run: the capped results say 2 tracks, and a full run is 5
 - [x] Results name the next car colour, and a colour this run opened
+- [x] The fork names that colour too, above the two roads
 
 Still open for a store build. None of these are an excuse to add a
 backend.
@@ -172,8 +176,14 @@ backend.
 
 ## Next rounds
 
-1. **A recorded gold ghost**, only if the mark is not enough once it has
-   been driven. That needs a bot line. Write the proposal and stop if it
-   would change the car, the ghost file, or the digest.
-2. **A name**, and the DESIGN §7 independence list. The game is still
-   unnamed. That is a decision, not a patch, until the words are chosen.
+1. **A recorded gold ghost**, still a proposal. It would be a second
+   `GhostRun`: loadout, finishing tick, and input log, replayed by the
+   code that already drives the player's best, and not written into
+   `ghosts.txt`. That does not change the car, the ghost file, or the
+   digest. It is not built, because a generated track does not keep a
+   drive. The solver drops the perfect log after it proves the timers,
+   and that log is faster than the three-star bar. Saving it is a track
+   cache change. Searching again when the race starts repeats the solver
+   on the frame the car should already be moving. The gold mark is the
+   pace on the road until a prove-time log can be kept without that.
+2. **A name**, when the words are chosen. Not a patch before that.
