@@ -7,8 +7,8 @@ name: testflight
 # not change the iOS app. Game code, the Rust crates, Godot scenes and assets,
 # tools/godot_templates.lock.json, and build config still start a deploy.
 # workflow_dispatch keeps upload, external, and build_number. upload defaults
-# to false, so a hand run archives unless you opt in. Pull requests do not
-# start this workflow.
+# to false, so a hand run archives unless you opt in. Pull requests run
+# only `ios-sdk`, which does not sign or upload.
 #
 # The job runs `just testflight` (`python3 tools/testflight.py`): prepare-ios
 # --require, the Rust iOS library, the Godot iOS export, dSYMs, and xcodebuild
@@ -29,6 +29,14 @@ name: testflight
 # that list. Creating a profile needs an Admin team key; a 403 names that
 # and keeps Apple's detail. Automatic signing plus Apple Distribution is
 # what Xcode 26 rejects. The cleanup step runs even when the build fails.
+#
+# The iOS SDK is Xcode's. macos-latest is macOS 26 and its default Xcode is
+# 26.6, which only has the iOS 26.5 SDK (ITMS-90725). Xcode 27 is the
+# hosted image `xcode-27` (arm64), not macos-26. Both jobs select
+# Xcode 27.1, whose iPhoneOS SDK is 27.1. The signing job still runs only
+# on main and version tags, so a pull request never receives the
+# organization secrets. `ios-sdk` runs on pull requests, exports the Xcode
+# project, and builds it with signing off. It does not upload.
 #
 # The job allows only refs/heads/main and refs/tags/v*. The workflow file on
 # the selected ref is the code that receives the signing secrets.
@@ -70,6 +78,7 @@ on:
         description: "CFBundleVersion (up to 4.2.2 digits). Empty uses the UTC default."
         type: string
         default: ""
+  pull_request:
 
 # Per ref, and an in-flight upload is left to finish. Pushes to main share
 # refs/heads/main, so two of them do not build the same minute together.
@@ -98,7 +107,7 @@ jobs:
     name: testflight
     # main and version tags are the refs this file is allowed to run on.
     if: ${{ github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v') }}
-    runs-on: macos-latest
+    runs-on: xcode-27
     timeout-minutes: 90
     steps:
       - name: check org signing secrets
@@ -151,6 +160,19 @@ jobs:
         if: success() && steps.signing.outputs.skip == 'false'
         with:
           persist-credentials: false
+
+      - name: select Xcode 27
+        if: success() && steps.signing.outputs.skip == 'false'
+        run: |
+          set -euo pipefail
+          sudo xcode-select -s /Applications/Xcode_27.1.app
+          xcodebuild -version
+          sdk=$(xcrun --sdk iphoneos --show-sdk-version)
+          echo "iphoneos SDK: ${sdk}"
+          echo "${sdk}" | grep -Eq '^27[.]' || {
+            echo "error: iphoneos SDK is ${sdk}, want 27.x" >&2
+            exit 1
+          }
 
       - name: install the distribution certificate
         if: success() && steps.signing.outputs.skip == 'false'
@@ -387,3 +409,86 @@ jobs:
             rm -f "$uuid_file"
           fi
           echo "removed the temporary signing keychain and secret files"
+
+  # No organization secrets. A pull request can prove the SDK without
+  # signing or uploading. The signing job above does not run here.
+  ios-sdk:
+    name: ios sdk
+    if: github.event_name == 'pull_request'
+    runs-on: xcode-27
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: select Xcode 27
+        run: |
+          set -euo pipefail
+          sudo xcode-select -s /Applications/Xcode_27.1.app
+          xcodebuild -version
+          sdk=$(xcrun --sdk iphoneos --show-sdk-version)
+          echo "iphoneos SDK: ${sdk}"
+          {
+            echo "### Xcode"
+            echo
+            echo '```'
+            xcodebuild -version
+            echo "iphoneos SDK ${sdk}"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "${sdk}" | grep -Eq '^27[.]' || {
+            echo "error: iphoneos SDK is ${sdk}, want 27.x" >&2
+            exit 1
+          }
+
+      - uses: chickensoft-games/setup-godot@669df51f7f4c210f0b1d58fde5dd0a1b0f031c63 # v2.5.0
+        with:
+          version: ${{ env.GODOT_SETUP_VERSION }}
+          use-dotnet: false
+          include-templates: true
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: ios-sdk
+      - uses: taiki-e/install-action@b4a0145386adfac90a0e85917a881f5755a52721 # v2.90.15
+        with:
+          tool: just
+
+      - name: export and build without signing
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          just ios-project release
+          xcodebuild \
+            -project build/ios/Racer.xcodeproj \
+            -scheme Racer \
+            -configuration Release \
+            -destination "generic/platform=iOS" \
+            -derivedDataPath build/ios-derived \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            build
+          app=$(find build/ios-derived -path '*Release-iphoneos/Racer.app/Racer' -type f | head -n 1)
+          if [ -z "$app" ]; then
+            echo "error: Release-iphoneos Racer binary was not built" >&2
+            exit 1
+          fi
+          echo "binary: ${app}"
+          xcrun vtool -show-build "$app"
+          sdk=$(xcrun vtool -show-build "$app" | awk '/^[[:space:]]*sdk / { print $2; exit }')
+          echo "linked iphoneos SDK: ${sdk}"
+          echo "${sdk}" | grep -Eq '^27[.]' || {
+            echo "error: Racer was linked with SDK ${sdk}, want 27.x" >&2
+            exit 1
+          }
+          {
+            echo "### Linked binary"
+            echo
+            echo "\`${app}\` SDK ${sdk}"
+          } >> "$GITHUB_STEP_SUMMARY"
+
