@@ -146,7 +146,7 @@ backend.
   The daily's local best is the whole feature.
 - **Upgrades that can hurt** (DESIGN §4.2). Interesting later, and it
   changes what the solver must prove. Not a fun patch.
-- **A second fail state** (health, fuel, a missable gate). The timer is
+- **A second fail state** (health, fuel, a gate the car can skip). The timer is
   the game. Stars grade it; they do not add another way to lose.
 - **Anything that moves an existing replay.** If a fun idea needs a
   different car, a different timer or a different track byte, it waits
