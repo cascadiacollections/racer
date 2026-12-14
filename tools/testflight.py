@@ -406,15 +406,19 @@ def archive_signing_settings(
     team: str,
     identity: str | None = None,
     profile_name: str | None = None,
+    *,
+    xcode_managed: bool = False,
 ) -> list[str]:
     """Build settings for the archive. The export plist carries its own signing.
 
     Apple Development is passed through: it matches the exported project's
     automatic development signing. Apple Distribution is not. Xcode 26 stops
     the archive with "conflicting provisioning settings" when that identity
-    is set on an automatically signed target. Passing it as ``-`` would leave
-    the choice to automatic signing. A distribution archive is manual instead,
-    with the App Store profile's name, so the identity and the profile agree.
+    is set on an automatically signed target. A profile created in
+    Certificates, Identifiers & Profiles is archived manually. An
+    Xcode-managed profile is rejected by manual signing, so the identity is
+    left unset and the style stays automatic. ``-allowProvisioningUpdates``
+    is already on the xcodebuild command.
     """
     if identity is None:
         identity = code_sign_identity()
@@ -422,6 +426,13 @@ def archive_signing_settings(
         f"DEVELOPMENT_TEAM={team}",
         f"PRODUCT_BUNDLE_IDENTIFIER={BUNDLE}",
     ]
+    if identity == "Apple Distribution" and xcode_managed:
+        return [
+            *common,
+            "CODE_SIGN_STYLE=Automatic",
+            "CODE_SIGN_IDENTITY=",
+            "PROVISIONING_PROFILE_SPECIFIER=",
+        ]
     if identity == "Apple Distribution":
         if not profile_name:
             raise SystemExit(
@@ -456,7 +467,13 @@ def manual_signing_pbxproj(text: str, *, profile_name: str) -> str:
     _check_profile_name(profile_name)
     if "CODE_SIGN_STYLE" not in text and "ProvisioningStyle" not in text:
         raise SystemExit("error: Xcode project has no signing style to set")
-    text = re.sub(r"(CODE_SIGN_STYLE\s*=\s*)Automatic\s*;", r"\1Manual;", text)
+    # Godot 4.8 writes CODE_SIGN_STYLE = "Automatic"; the quotes are part of
+    # the template. An unquoted Automatic is the older form.
+    text = re.sub(
+        r'(CODE_SIGN_STYLE\s*=\s*)(?:"Automatic"|Automatic)\s*;',
+        r"\1Manual;",
+        text,
+    )
     text = re.sub(r"(ProvisioningStyle\s*=\s*)Automatic\s*;", r"\1Manual;", text)
     text = re.sub(
         r'(CODE_SIGN_IDENTITY(?:\[[^\]]+\])?\s*=\s*)"[^"]*"\s*;',
@@ -475,7 +492,7 @@ def manual_signing_pbxproj(text: str, *, profile_name: str) -> str:
             "CODE_SIGN_STYLE = Manual;",
             "CODE_SIGN_STYLE = Manual;\n\t\t\t\t" + specifier,
         )
-    if "CODE_SIGN_STYLE = Manual;" not in text:
+    if re.search(r'CODE_SIGN_STYLE\s*=\s*"?Manual"?\s*;', text) is None:
         raise SystemExit("error: Xcode project still has no manual signing style")
     return text
 
@@ -544,6 +561,25 @@ def write_decoded_secret(value: str, dest: Path, *, label: str) -> None:
     dest.parent.mkdir(parents=True, exist_ok=True)
     dest.write_bytes(data)
     dest.chmod(0o600)
+
+
+class InstalledProfile:
+    """The profile name Xcode matches, and whether Xcode created the profile."""
+
+    __slots__ = ("name", "xcode_managed")
+
+    def __init__(self, name: str, xcode_managed: bool) -> None:
+        self.name = name
+        self.xcode_managed = xcode_managed
+
+
+def profile_is_xcode_managed(meta: dict) -> bool:
+    """True only when the profile says Xcode created it.
+
+    Manual signing rejects that profile. A profile from Certificates,
+    Identifiers & Profiles omits the key.
+    """
+    return meta.get("IsXcodeManaged") is True
 
 
 def profile_metadata(profile: bytes) -> dict:
@@ -1047,13 +1083,13 @@ def profile_from_embedded_certificate(
     local_ders: list[bytes],
     fetch,
     now: datetime.datetime,
-) -> str | None:
+) -> InstalledProfile | None:
     """Install a profile whose certificate link was missing or disagreed.
 
     A list can omit the certificate link, and that link's id can disagree
     with the certificate resource id. Any embedded certificate that matches
     the keychain is enough. A profile whose certificates are all older is
-    left in place. Returns the profile name, or None.
+    left in place. Returns the installed profile, or None.
     """
     for profile in profiles_for_bundle(profiles, bundle_resource_id, now):
         if not isinstance(profile, dict):
@@ -1076,7 +1112,7 @@ def profile_from_embedded_certificate(
         except SystemExit:
             continue
         install_provisioning_profile(raw)
-        return name
+        return InstalledProfile(name, profile_is_xcode_managed(meta))
     return None
 
 
@@ -1115,8 +1151,8 @@ def distribution_profile_name(
     local_ders: list[bytes],
     fetch,
     now: datetime.datetime | None = None,
-) -> str:
-    """The App Store profile name for a manual distribution archive.
+) -> InstalledProfile:
+    """The App Store profile for a distribution archive.
 
     `specifier` is set when a profile was already installed (the optional
     secret). Otherwise `fetch(method, path, body)` is the App Store Connect
@@ -1130,7 +1166,7 @@ def distribution_profile_name(
     """
     if specifier:
         _check_profile_name(specifier)
-        return specifier
+        return InstalledProfile(specifier, _named_profile_is_xcode_managed(specifier))
     if not local_ders:
         raise SystemExit("error: the keychain has no Apple Distribution certificate")
     if fetch is None:
@@ -1175,7 +1211,7 @@ def distribution_profile_name(
                 raise SystemExit("error: App Store Connect did not return a provisioning profile")
             _check_profile_name(name)
             install_provisioning_profile(raw)
-            return name
+            return InstalledProfile(name, profile_is_xcode_managed(meta))
     installed = profile_from_embedded_certificate(
         profiles.get("data") or [],
         bundle_id,
@@ -1196,7 +1232,21 @@ def distribution_profile_name(
         raise SystemExit("error: App Store Connect did not return a provisioning profile")
     _check_profile_name(name)
     install_provisioning_profile(raw)
-    return name
+    return InstalledProfile(name, profile_is_xcode_managed(meta))
+
+
+def _named_profile_is_xcode_managed(name: str) -> bool:
+    """Whether an already installed profile with this name was made by Xcode."""
+    if not _PROFILES_DIR.is_dir():
+        return False
+    for path in _PROFILES_DIR.glob("*.mobileprovision"):
+        try:
+            meta = profile_metadata(path.read_bytes())
+        except SystemExit:
+            continue
+        if meta.get("Name") == name and profile_is_xcode_managed(meta):
+            return True
+    return False
 
 
 def export_options(
@@ -1214,8 +1264,9 @@ def export_options(
     upload it with the API key. A local `just testflight --upload` leaves
     the key unset, so via_altool is false and destination stays upload.
 
-    A distribution archive passes `profile_name` and the export stays on
-    that same manual App Store profile.
+    A manually created distribution profile passes `profile_name` and the
+    export stays on that profile. An Xcode-managed profile leaves
+    `profile_name` unset, so the export stays automatic.
     """
     options: dict[str, str | bool | dict[str, str]] = {
         "method": "app-store-connect",
@@ -1339,11 +1390,11 @@ def main():
     if args.check:
         prepare_ios_template(dry_run=True)
         return
-    profile_name = None
+    installed = None
     if identity == "Apple Distribution":
         specifier = os.environ.get("IOS_PROVISIONING_PROFILE_SPECIFIER", "").strip()
         if specifier:
-            profile_name = distribution_profile_name(
+            installed = distribution_profile_name(
                 specifier=specifier, local_ders=[], fetch=None,
             )
         else:
@@ -1363,13 +1414,21 @@ def main():
                 url = path if path.startswith("https://") else ASC_API + path
                 return asc_json(method, url, token, body)
 
-            profile_name = distribution_profile_name(
+            installed = distribution_profile_name(
                 specifier="",
                 local_ders=keychain_distribution_ders(),
                 fetch=fetch,
             )
-        print(f"provisioning profile: {profile_name}", flush=True)
-    settings = archive_signing_settings(team, identity, profile_name)
+        print(f"provisioning profile: {installed.name}", flush=True)
+        if installed.xcode_managed:
+            print("Xcode-managed profile: automatic signing", flush=True)
+    xcode_managed = installed is not None and installed.xcode_managed
+    # A manual profile name is passed through. An Xcode-managed profile is
+    # installed for Xcode to find, and the command stays automatic.
+    profile_name = None if installed is None or xcode_managed else installed.name
+    settings = archive_signing_settings(
+        team, identity, profile_name, xcode_managed=xcode_managed,
+    )
     # Resolve ios.zip before the Rust build so a missing template fails first.
     # Release exports name this path; without it Godot stops.
     prepare_ios_template(dry_run=False)
@@ -1431,7 +1490,7 @@ def main():
     # off still produces the App Store-signed package. altool runs only for
     # --upload. A local development archive without --upload stops at the
     # xcarchive, as before.
-    if args.upload or profile_name:
+    if args.upload or installed is not None:
         via_altool = any(flag == "-authenticationKeyPath" for flag in auth) or not args.upload
         options = stage / "ExportOptions.plist"
         with options.open("wb") as f:
