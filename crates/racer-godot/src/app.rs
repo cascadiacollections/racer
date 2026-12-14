@@ -233,6 +233,7 @@ impl Effect {
             | Effect::SaveHaptics(_)
             | Effect::SaveRun { .. }
             | Effect::SaveGhosts { .. }
+            | Effect::SaveStars { .. }
             | Effect::SaveDaily { .. }
             | Effect::Store { .. }
             | Effect::SaveProgress(_)
@@ -3821,6 +3822,10 @@ mod tests {
         }
         .survives_panic());
         assert!(!Effect::SaveGhosts {
+            text: String::new()
+        }
+        .survives_panic());
+        assert!(!Effect::SaveStars {
             text: String::new()
         }
         .survives_panic());
