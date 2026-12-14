@@ -327,6 +327,11 @@ impl Book {
         self.best.is_empty()
     }
 
+    /// Stars banked across every track. Colours read this and never spend it.
+    pub fn earned(&self) -> u32 {
+        self.best.values().map(|n| u32::from(*n)).sum()
+    }
+
     /// Keep `stars` for `key` if it is the first or higher. Returns the
     /// best after the offer, and whether this call raised it. Zero is not
     /// a score and changes nothing.

@@ -1221,3 +1221,14 @@ DEMO stays silent, and still does not pulse.
 Car colours waited. The body ramp, the unlit lamps and the wing plates
 all use red, so a recolour has to be a ramp on the model. A blit that
 rewrites every red pixel would recolour the brake lights too.
+
+## Car colours (2026-12-14)
+
+The body ramp and the wing plates take a livery. Red is the same ramp as
+before, so the default car's pixels do not move. Unlit lamps and the brake
+glow stay red. Yellow, white and ice unlock at 1, 3 and 6 lifetime stars
+(`Book::earned`, the sum of the bests). The stars are not spent. SETTINGS
+shows RED CAR, YELLOW CAR, WHITE CAR or ICE CAR; a tap takes the next
+colour the book has opened. `livery.txt` is that word. A saved colour the
+book has not earned is red. The sim does not read it. The digest stays
+`0x4e212342b9780fe7`.

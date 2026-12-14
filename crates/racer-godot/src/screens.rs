@@ -131,6 +131,16 @@ fn settings(g: &Game, c: &mut Canvas, l: &Layout) -> Vec<Button> {
         Action::ToggleSound,
         false,
     );
+    // One plate, under the switches and above DONE on the short phone.
+    // The word is the colour. A tap takes the next colour the stars have
+    // opened. Locked colours are skipped, not bought.
+    labelled_small(
+        c,
+        &mut out,
+        Rect::new(10, 254, l.w - 20, 14),
+        g.livery.label(),
+        Action::CycleCar,
+    );
     labelled(
         c,
         &mut out,
@@ -144,6 +154,13 @@ fn settings(g: &Game, c: &mut Canvas, l: &Layout) -> Vec<Button> {
 
 fn button(out: &mut Vec<Button>, rect: Rect, action: Action) {
     out.push(Button { rect, action });
+}
+
+/// A plate whose label is drawn at 1×, for a short row on the 320-tall phone.
+fn labelled_small(c: &mut Canvas, out: &mut Vec<Button>, r: Rect, label: &str, a: Action) {
+    plate(c, r, false);
+    c.text_centred(r.x + r.w / 2, r.y + 4, label, WHITE, 1);
+    button(out, r, a);
 }
 
 /// A labelled plate, and its button.
@@ -1243,6 +1260,11 @@ mod tests {
         let (c, b) = step(&mut g, vec![]);
         assert!(has(&b, Action::TogglePad) && has(&b, Action::ToggleControls));
         assert!(has(&b, Action::ToggleSound) && has(&b, Action::ToggleHaptics));
+        assert!(has(&b, Action::CycleCar));
+        let car = b.iter().find(|x| x.action == Action::CycleCar).unwrap();
+        assert!(car.rect.y + car.rect.h <= g.layout.bottom());
+        let w = crate::font::small_width("YELLOW CAR") as i32;
+        assert!(w <= car.rect.w - 8, "YELLOW CAR is {w}px in a {}px plate", car.rect.w);
         // The row is two plates. Labels are drawn at 2x, so a long word
         // spills out of the plate and into its neighbour.
         let row_w = (g.layout.w - 24) / 2;

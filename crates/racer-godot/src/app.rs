@@ -182,6 +182,8 @@ pub enum Effect {
     /// Persist whether music, the engine and the stings are heard.
     /// `true` is sound on. Never changes the sim.
     SaveSound(bool),
+    /// Persist the car colour. Never changes the sim, and never spends stars.
+    SaveLivery(crate::sprites::Livery),
     /// Set the engine and tyre loops: start, stop or retune them.
     Loops(Loops),
     /// Play a title tune (stopping any other), or stop the music.
@@ -242,6 +244,7 @@ impl Effect {
             | Effect::SaveTouchPad(_)
             | Effect::SaveHaptics(_)
             | Effect::SaveSound(_)
+            | Effect::SaveLivery(_)
             | Effect::SaveRun { .. }
             | Effect::SaveGhosts { .. }
             | Effect::SaveStars { .. }
@@ -294,6 +297,9 @@ pub struct Game {
     /// Music, the engine and the stings (SETTINGS, SOUND). Saved. Off is
     /// mute; vibration stays its own switch.
     pub sound_on: bool,
+    /// The player's car body. Saved. Red until lifetime stars unlock another.
+    /// The stars are not spent. The sim does not read this.
+    pub livery: crate::sprites::Livery,
     /// Settings overlay, accessible on the title and while paused.
     pub settings: bool,
     /// What is held, for drawing the pad.
@@ -446,6 +452,7 @@ impl Game {
             touch_pad: false,
             haptics: true,
             sound_on: true,
+            livery: crate::sprites::Livery::Red,
             settings: false,
             held: Held::default(),
             decor: Decor::default(),
@@ -797,6 +804,38 @@ impl Game {
         &self.stars
     }
 
+    pub fn livery(&self) -> crate::sprites::Livery {
+        self.livery
+    }
+
+    /// The next unlocked colour, or this one if nothing else is open.
+    /// Stars stay in the book.
+    pub fn cycle_livery(&mut self) {
+        use crate::sprites::Livery;
+        let earned = self.stars.earned();
+        let mut next = self.livery;
+        for _ in 0..Livery::ALL.len() {
+            next = next.next();
+            if next.unlocked(earned) {
+                break;
+            }
+        }
+        if next == self.livery {
+            return;
+        }
+        self.livery = next;
+        self.fx.push(Effect::SaveLivery(next));
+    }
+
+    /// A saved colour the book has not earned is red.
+    pub fn load_livery(&mut self, stored: crate::sprites::Livery) {
+        self.livery = if stored.unlocked(self.stars.earned()) {
+            stored
+        } else {
+            crate::sprites::Livery::Red
+        };
+    }
+
     /// The finish the fork screen is celebrating, if this attempt saved one.
     pub fn star_mark(&self) -> Option<stars::Mark> {
         self.star_mark
@@ -1134,6 +1173,7 @@ impl Game {
                 self.touch_pad,
                 self.haptics,
                 self.sound_on,
+                self.livery,
             );
             if self.touch.pressed(Action::ToggleControls) {
                 self.modern_touch = !self.modern_touch;
@@ -1158,6 +1198,9 @@ impl Game {
                 self.sound_on = !self.sound_on;
                 self.touch.release_all();
                 self.fx.push(Effect::SaveSound(self.sound_on));
+            } else if self.touch.pressed(Action::CycleCar) {
+                self.cycle_livery();
+                self.touch.release_all();
             } else if back || pause || confirm || self.touch.pressed(Action::CloseSettings) {
                 self.settings = false;
                 self.touch.release_all();
@@ -1169,6 +1212,7 @@ impl Game {
                         self.touch_pad,
                         self.haptics,
                         self.sound_on,
+                        self.livery,
                     )
             {
                 self.fx.push(Effect::Redraw);
@@ -3368,6 +3412,43 @@ mod tests {
         frame(g, vec![Event::Key(K::Enter)], vec![]);
         frame(g, vec![], vec![]);
         assert_eq!(g.mode, Mode::Racing, "the track is already built");
+    }
+
+    #[test]
+    fn one_star_unlocks_yellow_and_the_stars_are_not_spent() {
+        use crate::sprites::Livery;
+        use crate::stars::StarText;
+        let mut g = game(30.0);
+        g.settings = true;
+        g.set_buttons(vec![Button {
+            rect: crate::layout::Rect::new(0, 0, 180, 40),
+            action: Action::CycleCar,
+        }]);
+        let tap = Event::FingerDown {
+            index: 0,
+            x: 5.0,
+            y: 5.0,
+        };
+        let fx = frame(&mut g, vec![tap], vec![]);
+        assert_eq!(g.livery(), Livery::Red);
+        assert!(!fx.iter().any(|e| matches!(e, Effect::SaveLivery(_))));
+        let text = format!(
+            "racer-stars 1\ns {} {:#018x} 0 0 1\n",
+            racer_sim::SIM_EPOCH,
+            7u64
+        );
+        let StarText::Clean(book) = crate::stars::Book::classify(&text) else {
+            panic!("stars file");
+        };
+        assert_eq!(book.earned(), 1);
+        g.load_stars(book);
+        g.load_livery(Livery::Ice);
+        assert_eq!(g.livery(), Livery::Red, "ice costs six stars");
+        frame(&mut g, vec![Event::FingerUp { index: 0 }], vec![]);
+        let fx = frame(&mut g, vec![tap], vec![]);
+        assert_eq!(g.livery(), Livery::Yellow);
+        assert!(fx.contains(&Effect::SaveLivery(Livery::Yellow)));
+        assert_eq!(g.stars().earned(), 1);
     }
 
     #[test]
