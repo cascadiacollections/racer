@@ -156,6 +156,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "decodes every shipped course; Miri took about 75 seconds"
+    )]
     fn every_course_decodes_proven_and_without_problems() {
         assert_eq!(layouts().len(), COURSES.len());
         for (c, l) in COURSES.iter().zip(layouts()) {

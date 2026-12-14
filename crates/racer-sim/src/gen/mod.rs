@@ -140,6 +140,7 @@ mod tests {
     use crate::track::{flags, track_hash};
 
     #[test]
+    #[cfg_attr(miri, ignore = "generates several tracks; Miri took about 77 seconds")]
     fn a_draft_depends_only_on_its_key() {
         let a = generate(7, 2, 1, 0).track();
         assert_eq!(track_hash(&a), track_hash(&generate(7, 2, 1, 0).track()));

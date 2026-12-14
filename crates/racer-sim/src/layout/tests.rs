@@ -326,6 +326,10 @@ const RIDGE_RUN_BEFORE_BIOMES: &str = concat!(
 );
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "decodes a long share code for every biome; Miri had not finished after 7 minutes"
+)]
 fn a_code_from_before_biomes_reads_as_a_meadow_and_repainting_keeps_its_proof() {
     // Old codes: format 1, a meadow, the proof standing.
     let old = Layout::from_code(RIDGE_RUN_BEFORE_BIOMES).unwrap();
@@ -460,6 +464,10 @@ fn a_fork_keeps_its_tracks_biome() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "tries every one-character edit of a share code; thousands of decodes under Miri"
+)]
 fn every_single_character_typo_is_caught() {
     let code = hand_made().to_code().unwrap();
     let body = &code.as_bytes()[DRAFT_PREFIX.len()..];
@@ -870,6 +878,10 @@ proptest! {
     #![proptest_config(ProptestConfig::with_cases(256))]
 
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "builds and codes 256 random layouts; Miri cannot finish that many within 30s"
+    )]
     fn any_layout_round_trips_through_its_code(l in layout()) {
         let code = l.to_code().unwrap();
         prop_assert!(code.len() <= MAX_CODE_CHARS);
@@ -890,6 +902,10 @@ proptest! {
     }
 
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "decodes 256 random bodies; Miri cannot finish that many within 30s"
+    )]
     fn any_framed_body_is_a_layout_or_an_error(body in prop::collection::vec(any::<u8>(), 0..400)) {
         // Bodies with a valid checksum reach the bit-level decoder.
         let mut bytes = vec![LAYOUT_FORMAT];
@@ -906,6 +922,10 @@ proptest! {
     }
 
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "decodes 256 mutated codes; Miri cannot finish that many within 30s"
+    )]
     fn a_mutated_code_is_never_a_panic(l in layout(), at in any::<prop::sample::Index>(), c in 0usize..32) {
         let mut code = l.to_code().unwrap().into_bytes();
         let i = 2 + at.index(code.len() - 2);
