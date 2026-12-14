@@ -841,6 +841,23 @@ impl Game {
         self.star_mark
     }
 
+    /// Track 1 of a timed run, one-thumb, until the first star is banked.
+    /// Then never again. Drawing only: the sim does not read it.
+    pub fn show_coach(&self) -> bool {
+        if !self.modern_touch
+            || self.demo.is_some()
+            || self.paused
+            || self.celebrate.is_some()
+            || self.stars.earned() > 0
+        {
+            return false;
+        }
+        match &self.run {
+            Some(run) if run.index() == 0 => !run.race().track().allot_ticks().is_empty(),
+            _ => false,
+        }
+    }
+
     /// Stars locked in on the track being raced, when it has a timer.
     pub fn star_live(&self) -> Option<stars::Live> {
         let run = self.run.as_ref()?;
@@ -3412,6 +3429,27 @@ mod tests {
         frame(g, vec![Event::Key(K::Enter)], vec![]);
         frame(g, vec![], vec![]);
         assert_eq!(g.mode, Mode::Racing, "the track is already built");
+    }
+
+    #[test]
+    fn the_coach_is_track_one_until_the_first_star() {
+        use crate::stars::StarText;
+        let mut g = game(30.0);
+        start(&mut g);
+        assert!(g.show_coach());
+        g.modern_touch = false;
+        assert!(!g.show_coach(), "button labels are the coach");
+        g.modern_touch = true;
+        let text = format!(
+            "racer-stars 1\ns {} {:#018x} 0 0 1\n",
+            racer_sim::SIM_EPOCH,
+            7u64
+        );
+        let StarText::Clean(book) = crate::stars::Book::classify(&text) else {
+            panic!("stars file");
+        };
+        g.load_stars(book);
+        assert!(!g.show_coach(), "the first star ends the coach for good");
     }
 
     #[test]

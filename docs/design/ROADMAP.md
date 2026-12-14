@@ -2,8 +2,8 @@
 
 Living notes for making racer more fun, more replayable, and ready to ship.
 The spec is still [design/DESIGN.md](../../design/DESIGN.md). This file is
-the order of work on top of it. Stars, the finish hold, the sound switch
-and car colours are in. The rest of the table is not.
+the order of work on top of it. Stars, the finish hold, the sound switch,
+car colours and the track 1 coach are in. The rest of the table is not.
 
 The audience is kids, in short sessions, on a phone. No ads, no purchases,
 no accounts, no streaks that punish a missed day, no countdown that hides
@@ -46,8 +46,9 @@ The player already has, in the build on `main`:
 - Settings for the touch scheme, the pad, and vibration. No volume.
 
 A clear is 1, 2 or 3 stars. The finish holds them. Sound can be off.
-The car can be yellow, white or ice once the stars are banked. There is
-still no first-race coach. The game is still unnamed (DESIGN §7).
+The car can be yellow, white or ice once the stars are banked. Track 1
+says how to steer until the first star. The game is still unnamed
+(DESIGN §7).
 Circuit tracks are a written proposal
 ([circuit-tracks.md](circuit-tracks.md)), not a build.
 
@@ -71,7 +72,7 @@ parent hits on a phone, and none of them need a new track format.
 | 2 | **Finish hold** (done) | S | After a timed finish the stars stay on the road for 0.7 s, then the fork. A tap skips. Time up does not celebrate. The sim has already stopped, so this is not steering latency. The win sting, on the last track, plays over the stars. |
 | 3 | **Sound switch** (done) | S | SETTINGS shares one row: SHAKE and SOUND, saved apart. SOUND OFF silences music, the engine and the stings. Shake stays on. The word VIBRATION does not fit a half row at the label size. DEMO stays silent. |
 | 4 | **Car colours from stars** (done) | M | The body ramp and the wing plates take a livery. Unlit lamps stay red. Red is the default pixels. Yellow, white and ice unlock at 1, 3 and 6 lifetime stars and are never spent. SETTINGS says RED CAR and a tap takes the next open colour. |
-| 5 | **Track 1 coach** | S | Three lines, track 1 only, until the first star is banked: drag to steer, push up to drift, keep time for stars. Then stop. The DRIFT! banner already marks a corner. This is the missing first minute. |
+| 5 | **Track 1 coach** (done) | S | Three lines on track 1, one-thumb, until the first star is banked: drag to steer, push up to drift, keep time for stars. Then never again. The DRIFT! banner still marks a corner. |
 | 6 | **Gold-pace ghost** | M | Beside "your best", a ghost that finishes on the three-star bar, display-only like the current ghost. It must not affect the player's race or the determinism digest. Do it after colours so the star rules have been lived with. If the pace cannot be built without changing bot or car code, stop and write the proposal instead. |
 | 7 | **Drift sparks** | S | A few yellow pixels at the tyres while drifting, drawn like the smoke that is already there. Felt in a corner, not a new system. After the coach, so track 1 is readable before it gets busier. |
 
@@ -132,7 +133,7 @@ Still open for a store build. None of these are an excuse to add a
 backend.
 
 - [ ] A name, and the DESIGN §7 independence list signed off
-- [ ] A first-minute coach (item 5)
+- [x] A first-minute coach (item 5)
 - [ ] iOS screenshots and an age rating; Android already has fastlane text
 - [ ] What to Test pasted for each TestFlight build (the command prints it;
       it does not upload it)
@@ -161,10 +162,9 @@ backend.
 
 ## Next rounds
 
-1. **Track 1 coach.** Three lines, track 1 only, until the first star:
-   drag to steer, push up to drift, keep time for stars. Then stop.
-2. **Reduce motion.** Bats and the low-time flash hold still, saved next
+1. **Reduce motion.** Bats and the low-time flash hold still, saved next
    to sound.
-3. **Gold-pace ghost.** A display-only ghost on the three-star bar, after
-   the colours have been lived with. If it needs a bot or car change, write
-   the proposal and stop.
+2. **Gold-pace ghost.** A display-only ghost on the three-star bar. If it
+   needs a bot or car change, write the proposal and stop.
+3. **Drift sparks.** A few yellow pixels at the tyres while drifting,
+   drawn like the smoke that is already there.

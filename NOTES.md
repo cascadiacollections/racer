@@ -1232,3 +1232,12 @@ shows RED CAR, YELLOW CAR, WHITE CAR or ICE CAR; a tap takes the next
 colour the book has opened. `livery.txt` is that word. A saved colour the
 book has not earned is red. The sim does not read it. The digest stays
 `0x4e212342b9780fe7`.
+
+## Track 1 coach (2026-12-14)
+
+Three lines on the first track of a timed run, one-thumb only, until
+`Book::earned` is at least one: DRAG TO STEER, PUSH UP TO DRIFT, KEEP
+TIME FOR STARS. Then never again, including a later run's track 1.
+Drawn after the sim step, so it is not a frame of input delay. DEMO,
+the button scheme, a pause, and the finish hold do not show it. The
+digest stays `0x4e212342b9780fe7`.

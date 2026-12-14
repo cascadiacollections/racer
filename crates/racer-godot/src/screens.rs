@@ -394,6 +394,20 @@ fn halloween_banner(c: &mut Canvas, art: &Art, cx: i32, anim: u32) {
     }
 }
 
+/// Three lines on track 1, until the first star. Left of the road, under
+/// the star row, clear of the car and of DRIFT!.
+fn paint_coach(c: &mut Canvas) {
+    for (i, line) in ["DRAG TO STEER", "PUSH UP TO DRIFT", "KEEP TIME FOR STARS"]
+        .iter()
+        .enumerate()
+    {
+        let y = 48 + i as i32 * 10;
+        let w = crate::font::small_width(line) as i32;
+        c.rect(2, y - 1, w + 4, 9, INK);
+        c.text(4, y, line, WHITE, 1);
+    }
+}
+
 fn racing(g: &Game, c: &mut Canvas, art: &Art, l: &Layout) -> Vec<Button> {
     let Some(run) = &g.run else {
         return Vec::new();
@@ -430,6 +444,9 @@ fn racing(g: &Game, c: &mut Canvas, art: &Art, l: &Layout) -> Vec<Button> {
         // Not while paused: the settings button sits in this corner.
         if let Some(live) = g.star_live() {
             stars::paint_race(c, l.w, live.filled, live.caption.as_deref());
+        }
+        if g.show_coach() {
+            paint_coach(c);
         }
     }
     let mut out = Vec::new();
