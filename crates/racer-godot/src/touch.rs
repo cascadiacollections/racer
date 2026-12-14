@@ -56,6 +56,9 @@ pub enum Action {
     Tracks,
     /// FORK THIS TRACK (pause and results): edit the track just raced.
     ForkTrack,
+    /// The error screen, and the title when the last session left a
+    /// report: put it on the clipboard.
+    CopyReport,
     /// A button on an editor page (DESIGN §9.11).
     Edit(crate::editor::Act),
 }

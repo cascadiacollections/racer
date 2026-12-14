@@ -10,10 +10,11 @@
 //! [`raster::Canvas`], which is uploaded as one texture.
 //!
 //! ```text
-//! entry      lib            the GDExtension entry point
+//! entry      lib            the GDExtension entry point; installs the crash hook
 //!            engine_classes the engine classes the game needs, checked at startup
 //! adapter    game           the one Godot node (Racer): engine events in, effects out
 //! core       app            modes, the run, pause, DEMO (engine-free)
+//!            crash          panic report (engine-free); the hook is installed in lib
 //!            audio          which sounds play, from the sim's state
 //!            daily          the daily run: its day, seed, tracks and record
 //!            input, touch   bindings and quantisation; on-screen buttons
@@ -38,6 +39,7 @@ pub mod app;
 pub mod audio;
 pub mod builder;
 pub mod cli;
+pub mod crash;
 pub mod custom;
 pub mod daily;
 pub mod editor;
@@ -75,12 +77,27 @@ struct RacerExtension;
 #[gdextension]
 unsafe impl ExtensionLibrary for RacerExtension {
     fn on_stage_init(stage: InitStage) {
-        // Android runs on a stripped engine (docs/godot-templates.md); a
-        // class it lacks fails here, by name, rather than mid-race. Scene is
-        // the first stage every class is registered by. Not in the editor,
-        // which has every class anyway.
+        // Scene is the first stage the node's classes, and `ProjectSettings`
+        // for finding `user://`, can be relied on. gdext installed its own
+        // panic hook before this runs; `crash::install` chains it.
+        //
+        // Not in the editor: a panic there is the developer's to read in the
+        // output panel, and the editor hot-reloads this library
+        // (`reloadable = true`), which is where a hook left pointing into an
+        // unloaded library would bite. Android runs on a stripped engine
+        // (docs/godot-templates.md); a class it lacks fails here, by name,
+        // rather than mid-race.
         if stage == InitStage::Scene && !godot::classes::Engine::singleton().is_editor_hint() {
+            crash::install(Some(game::user_file(crash::REPORT_PATH)));
             engine_classes::check();
+        }
+    }
+
+    fn on_stage_deinit(stage: InitStage) {
+        // The hook is code in this library; take it out before the library
+        // goes. Does nothing if it was never installed.
+        if stage == InitStage::Scene {
+            crash::uninstall();
         }
     }
 }

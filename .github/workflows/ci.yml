@@ -107,7 +107,9 @@ jobs:
       # engine-free and tested without Godot; the golden frame digests must
       # agree on every platform.
       - name: test racer-godot (no Godot installed)
-        run: cargo test -p racer-godot
+        # nextest gives the crash-hook tests a process each; they stand
+        # down under plain `cargo test`, which would share the panic hook.
+        run: cargo nextest run -p racer-godot --profile ci
       - name: profiling build tests (the GPU check's comparison)
         run: cargo test -p racer-godot --features profiling -- 'profiling::'
       - name: determinism digest

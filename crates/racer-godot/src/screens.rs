@@ -24,6 +24,9 @@ use crate::touch::{Action, Button};
 pub fn frame(g: &mut Game, c: &mut Canvas, art: &Art) -> Vec<Button> {
     let l = g.layout;
     c.resize(l.w, l.h);
+    if g.broken() {
+        return crash_screen(g, c, &l);
+    }
     if g.settings {
         return settings(g, c, &l);
     }
@@ -152,6 +155,29 @@ fn banner(c: &mut Canvas, cx: i32, y: i32, s: &str, ink: u8, scale: i32) {
     c.text_centred(cx, y, s, ink, scale);
 }
 
+/// The screen a panic stops on (`Game::broken_tick`): what happened, that
+/// nothing was sent, and a button that puts the report on the clipboard.
+fn crash_screen(g: &Game, c: &mut Canvas, l: &Layout) -> Vec<Button> {
+    c.set_palette(&COLOURS);
+    c.fill(INK);
+    let cx = l.w / 2;
+    banner(c, cx, 28, "SOMETHING BROKE", RED, 2);
+    c.text_centred(cx, 52, "THE GAME STOPPED", WHITE, 1);
+    c.text_centred(cx, 64, "RATHER THAN CARRY ON WRONG", WHITE, 1);
+    c.text_centred(cx, 84, "A REPORT WAS SAVED HERE", ICE, 1);
+    c.text_centred(cx, 96, "NOTHING WAS SENT", ICE, 1);
+    c.text_centred(cx, 116, "PASTE IT INTO A BUG REPORT", ICE, 1);
+    if let Some(note) = g.crash_note() {
+        banner(c, cx, l.controls.y - 18, note, YELLOW, 1);
+    }
+    let mut out = Vec::new();
+    let copy = Rect::new(12, l.controls.y + 6, l.w - 24, 36);
+    let quit = Rect::new(12, copy.y + copy.h + 6, l.w - 24, 36);
+    labelled(c, &mut out, copy, "COPY REPORT", Action::CopyReport, true);
+    labelled(c, &mut out, quit, "QUIT", Action::Quit, false);
+    out
+}
+
 fn title(g: &Game, c: &mut Canvas, art: &Art, l: &Layout) -> Vec<Button> {
     // An empty road rolling behind the title.
     let t = &g.title_track;
@@ -260,6 +286,23 @@ fn title(g: &Game, c: &mut Canvas, art: &Art, l: &Layout) -> Vec<Button> {
         // when a checkpoint is waiting. The other buttons stay put.
         let resume = Rect::new(30, 112, l.w - 60, 22);
         labelled(c, &mut out, resume, "RESUME", Action::ResumeRun, true);
+    }
+    if g.has_last_crash() {
+        // Below RESUME when both are waiting, else in RESUME's place.
+        let y = if g.has_resume() { 140 } else { 112 };
+        let label = if g.crash_copied() {
+            "CRASH COPIED"
+        } else {
+            "COPY CRASH"
+        };
+        labelled(
+            c,
+            &mut out,
+            Rect::new(30, y, l.w - 60, 22),
+            label,
+            Action::CopyReport,
+            false,
+        );
     }
     let m = 6;
     // START and DAILY share the top row: a fresh run, or today's (the same
@@ -1219,6 +1262,26 @@ mod tests {
         let (c, _) = step(&mut g, vec![]);
         out.push(("editor_seed", c));
         out
+    }
+
+    #[test]
+    fn the_error_screen_offers_copy_and_quit_and_the_title_offers_a_saved_report() {
+        let mut g = game();
+        let (_, b) = step(&mut g, vec![]);
+        assert!(!has(&b, Action::CopyReport));
+        g.set_last_crash(Some("last session".into()));
+        let (_, b) = step(&mut g, vec![]);
+        assert!(has(&b, Action::CopyReport));
+        let i = Intents {
+            window: (1080, 2160),
+            ..Intents::default()
+        };
+        g.broken_tick(0.0, &i, || None);
+        let mut c = Canvas::new(1, 1);
+        let b = frame(&mut g, &mut c, Art::shared());
+        assert!(has(&b, Action::CopyReport) && has(&b, Action::Quit));
+        assert!(!has(&b, Action::Start));
+        assert!(c.palette_only());
     }
 
     #[test]

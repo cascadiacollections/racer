@@ -21,8 +21,10 @@
 //! "generator version") or another format is a miss too, and is replaced
 //! when the track is built again.
 //!
-//! Writes go to a temporary file renamed into place, so a crash leaves the
-//! old file or the new one. The directory is held to [`CAPACITY`] files:
+//! Writes go through [`crate::persist::write_atomic`]: a temporary sibling,
+//! flushed to disk, then renamed over the real file, so a crash or a power
+//! cut leaves the old file or the new one. The directory is held to
+//! [`CAPACITY`] files:
 //! past it the least recently used go (a read refreshes a file's time).
 //! Every failure is a miss or a skipped write: the store can only make a
 //! track arrive sooner, never change it. It runs on the builder threads and
@@ -156,14 +158,11 @@ impl TrackStore {
             return false;
         };
         let path = self.path(key);
-        // Two workers never write one key at once (each key is built
-        // once), but a name of their own costs nothing.
-        let tmp = path.with_extension(format!("{:?}.tmp", std::thread::current().id()));
-        let written = std::fs::create_dir_all(&self.dir)
-            .and_then(|()| std::fs::write(&tmp, text))
-            .and_then(|()| std::fs::rename(&tmp, &path));
-        if written.is_err() {
-            let _ = std::fs::remove_file(&tmp);
+        // One key is built once, so two workers never write one file. The
+        // flush is [`crate::persist::write_atomic`]'s: a rename without it
+        // can survive a power cut as an empty file under the real name.
+        if crate::persist::write_atomic(&path, &text).is_err() {
+            let _ = std::fs::remove_file(path.with_extension("tmp"));
             return false;
         }
         self.trim();
