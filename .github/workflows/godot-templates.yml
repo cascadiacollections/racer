@@ -139,19 +139,33 @@ jobs:
 
   # iOS release template. Runs on pull requests that touch the template
   # inputs, and on main, unless the lock already pins this ios key. macOS
-  # because platform=ios needs Xcode. A hand run still builds, so a new zip
-  # can be inspected, but publish-ios does not upload it over a pin.
-  # This job does not publish. The Android key is unchanged.
+  # because platform=ios needs Xcode 27 (the xcode-27 image; macos-latest
+  # is Xcode 26.6 and the iOS 26.5 SDK). A hand run still builds, so a new
+  # zip can be inspected, but publish-ios does not upload it over a pin.
+  # This job does not publish. The Android key is unchanged. The pinned
+  # ios.zip stays until its key changes; this runner is what builds the
+  # next one.
   ios:
     name: build (ios arm64)
     needs: key
     if: needs.key.result == 'success' && (needs.key.outputs.ios_pinned != 'true' || github.event_name == 'workflow_dispatch')
-    runs-on: macos-latest
+    runs-on: xcode-27
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: select Xcode 27
+        run: |
+          set -euo pipefail
+          sudo xcode-select -s /Applications/Xcode_27.1.app
+          xcodebuild -version
+          sdk=$(xcrun --sdk iphoneos --show-sdk-version)
+          echo "iphoneos SDK: ${sdk}"
+          echo "${sdk}" | grep -Eq '^27[.]' || {
+            echo "error: iphoneos SDK is ${sdk}, want 27.x" >&2
+            exit 1
+          }
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: "0.13.13"
