@@ -182,6 +182,9 @@ pub enum Effect {
     /// Persist whether music, the engine and the stings are heard.
     /// `true` is sound on. Never changes the sim.
     SaveSound(bool),
+    /// Persist whether bats and the low-time colour hold still.
+    /// `true` is calm. Never changes the sim.
+    SaveCalm(bool),
     /// Persist the car colour. Never changes the sim, and never spends stars.
     SaveLivery(crate::sprites::Livery),
     /// Set the engine and tyre loops: start, stop or retune them.
@@ -244,6 +247,7 @@ impl Effect {
             | Effect::SaveTouchPad(_)
             | Effect::SaveHaptics(_)
             | Effect::SaveSound(_)
+            | Effect::SaveCalm(_)
             | Effect::SaveLivery(_)
             | Effect::SaveRun { .. }
             | Effect::SaveGhosts { .. }
@@ -297,6 +301,8 @@ pub struct Game {
     /// Music, the engine and the stings (SETTINGS, SOUND). Saved. Off is
     /// mute; vibration stays its own switch.
     pub sound_on: bool,
+    /// Bats and the low-time colour hold still. Default off: motion on.
+    pub calm: bool,
     /// The player's car body. Saved. Red until lifetime stars unlock another.
     /// The stars are not spent. The sim does not read this.
     pub livery: crate::sprites::Livery,
@@ -452,6 +458,7 @@ impl Game {
             touch_pad: false,
             haptics: true,
             sound_on: true,
+            calm: false,
             livery: crate::sprites::Livery::Red,
             settings: false,
             held: Held::default(),
@@ -1190,6 +1197,7 @@ impl Game {
                 self.touch_pad,
                 self.haptics,
                 self.sound_on,
+                self.calm,
                 self.livery,
             );
             if self.touch.pressed(Action::ToggleControls) {
@@ -1215,6 +1223,10 @@ impl Game {
                 self.sound_on = !self.sound_on;
                 self.touch.release_all();
                 self.fx.push(Effect::SaveSound(self.sound_on));
+            } else if self.touch.pressed(Action::ToggleCalm) {
+                self.calm = !self.calm;
+                self.touch.release_all();
+                self.fx.push(Effect::SaveCalm(self.calm));
             } else if self.touch.pressed(Action::CycleCar) {
                 self.cycle_livery();
                 self.touch.release_all();
@@ -1229,6 +1241,7 @@ impl Game {
                         self.touch_pad,
                         self.haptics,
                         self.sound_on,
+                        self.calm,
                         self.livery,
                     )
             {
@@ -3548,6 +3561,29 @@ mod tests {
         assert!(fx.contains(&Effect::Music(None)));
         assert!(!g.sound_on);
         assert!(g.quiet());
+    }
+
+    #[test]
+    fn calm_is_saved_and_starts_off() {
+        let mut g = game(30.0);
+        assert!(!g.calm);
+        g.settings = true;
+        g.set_buttons(vec![Button {
+            rect: crate::layout::Rect::new(0, 0, 180, 200),
+            action: Action::ToggleCalm,
+        }]);
+        let fx = frame(
+            &mut g,
+            vec![Event::FingerDown {
+                index: 0,
+                x: 90.0,
+                y: 40.0,
+            }],
+            vec![],
+        );
+        assert!(fx.contains(&Effect::SaveCalm(true)));
+        assert!(g.calm);
+        assert!(!Effect::SaveCalm(true).survives_panic());
     }
 
     #[test]
