@@ -45,6 +45,11 @@ export-shareware platform="Linux":
 test:
     {{ cargo }} test --workspace
 
+# Sim benches (divan): one tick, track generation, the solvability proof.
+# docs/perf/benches.md records one run. Does not fail on a number.
+bench:
+    {{ cargo }} bench -p racer-sim --bench sim
+
 # Fuzz the readers of share codes, run files, ghosts and saves with
 # cargo-fuzz (`cargo install cargo-fuzz --locked`): `just fuzz` runs every
 # target for a minute, `just fuzz 600 race saves` two of them for ten.
