@@ -995,6 +995,52 @@ def list_app_store_profiles(fetch, bundle_resource_id: str) -> dict:
     )
 
 
+def _attr_dict(resource: dict) -> dict:
+    attrs = resource.get("attributes")
+    return attrs if isinstance(attrs, dict) else {}
+
+
+def decode_profile_content(content: object) -> bytes | None:
+    """Base64 profile bytes, or None when the attribute is absent."""
+    if not isinstance(content, str) or not content.strip():
+        return None
+    try:
+        raw = base64.b64decode("".join(content.split()), validate=True)
+    except ValueError as exc:
+        raise SystemExit("error: App Store Connect profile content is not base64") from exc
+    if not raw:
+        return None
+    return raw
+
+
+def listed_profile_bytes(profile: dict, fetch) -> bytes | None:
+    """Bytes from the list, or from GET /v1/profiles/{id}.
+
+    Xcode's App Store profile is on the bundle-id list with profileContent
+    already set. GET /v1/profiles/{id} answers 404 for that id, so the list
+    content is the file. A 404 with no list content skips the profile. Any
+    other GET error still fails.
+    """
+    attrs = _attr_dict(profile)
+    raw = decode_profile_content(attrs.get("profileContent"))
+    if raw is not None:
+        return raw
+    ident = profile.get("id")
+    if not isinstance(ident, str) or _ASC_RESOURCE_ID.fullmatch(ident) is None:
+        return None
+    try:
+        full = fetch("GET", f"/v1/profiles/{ident}", None)
+    except SystemExit as exc:
+        if "HTTP 404" in str(exc):
+            return None
+        raise
+    data = full.get("data") if isinstance(full, dict) else None
+    got = data.get("attributes") if isinstance(data, dict) else None
+    if not isinstance(got, dict):
+        return None
+    return decode_profile_content(got.get("profileContent"))
+
+
 def profile_from_embedded_certificate(
     profiles: list,
     bundle_resource_id: str,
@@ -1010,25 +1056,20 @@ def profile_from_embedded_certificate(
     left in place. Returns the profile name, or None.
     """
     for profile in profiles_for_bundle(profiles, bundle_resource_id, now):
-        ident = profile.get("id")
-        if not isinstance(ident, str) or _ASC_RESOURCE_ID.fullmatch(ident) is None:
+        if not isinstance(profile, dict):
             continue
-        full = fetch("GET", f"/v1/profiles/{ident}", None)
-        data = full.get("data") if isinstance(full, dict) else None
-        attrs = (data or {}).get("attributes") if isinstance(data, dict) else {}
-        content = attrs.get("profileContent") if isinstance(attrs, dict) else None
-        if not isinstance(content, str):
+        raw = listed_profile_bytes(profile, fetch)
+        if raw is None:
             continue
         try:
-            raw = base64.b64decode("".join(content.split()))
             meta = profile_metadata(raw)
-        except (SystemExit, ValueError):
+        except SystemExit:
             continue
-        if not isinstance(meta, dict) or not profile_covers(meta, local_ders):
+        if not profile_covers(meta, local_ders):
             continue
         name = meta.get("Name")
         if not isinstance(name, str):
-            api_name = attrs.get("name") if isinstance(attrs, dict) else None
+            api_name = _attr_dict(profile).get("name")
             name = api_name if isinstance(api_name, str) else ""
         try:
             _check_profile_name(name)
@@ -1081,8 +1122,11 @@ def distribution_profile_name(
     secret). Otherwise `fetch(method, path, body)` is the App Store Connect
     API and `local_ders` are the keychain's Apple Distribution certificates.
     The profile list does not use include=. A profile whose certificate
-    link is missing is installed when the embedded certificate matches.
-    Creating a profile needs an Admin team key.
+    link is missing is installed when any embedded certificate matches.
+    Xcode's profile bytes are profileContent on that list. GET
+    /v1/profiles/{id} answers 404 for the same id, so the list content is
+    the file. A 404 with no list content skips that profile. Creating a
+    profile needs an Admin team key.
     """
     if specifier:
         _check_profile_name(specifier)
@@ -1121,35 +1165,36 @@ def distribution_profile_name(
         certificate_id=certificate_id,
         now=now,
     )
-    if chosen is None:
-        installed = profile_from_embedded_certificate(
-            profiles.get("data") or [],
-            bundle_id,
-            local_ders,
-            fetch,
-            now,
-        )
-        if installed is not None:
-            return installed
-        chosen = create_distribution_profile(fetch, bundle_id, certificate_id, now)
-    if not isinstance(chosen, dict):
+    if chosen is not None:
+        raw = listed_profile_bytes(chosen, fetch)
+        if raw is not None:
+            meta = profile_metadata(raw)
+            plist_name = meta.get("Name")
+            name = plist_name if isinstance(plist_name, str) else _attr_dict(chosen).get("name")
+            if not isinstance(name, str):
+                raise SystemExit("error: App Store Connect did not return a provisioning profile")
+            _check_profile_name(name)
+            install_provisioning_profile(raw)
+            return name
+    installed = profile_from_embedded_certificate(
+        profiles.get("data") or [],
+        bundle_id,
+        local_ders,
+        fetch,
+        now,
+    )
+    if installed is not None:
+        return installed
+    chosen = create_distribution_profile(fetch, bundle_id, certificate_id, now)
+    raw = listed_profile_bytes(chosen, fetch)
+    if raw is None:
         raise SystemExit("error: App Store Connect did not return a provisioning profile")
-    attrs = chosen.get("attributes") or {}
-    content = attrs.get("profileContent")
-    name = attrs.get("name")
-    if not isinstance(content, str) or not isinstance(name, str):
-        ident = chosen.get("id")
-        if not isinstance(ident, str) or not ident:
-            raise SystemExit("error: App Store Connect did not return a provisioning profile")
-        full = fetch("GET", f"/v1/profiles/{ident}", None)
-        chosen = full.get("data") if isinstance(full, dict) else None
-        attrs = (chosen or {}).get("attributes") or {}
-        content = attrs.get("profileContent")
-        name = attrs.get("name")
-    if not isinstance(content, str) or not isinstance(name, str):
+    meta = profile_metadata(raw)
+    plist_name = meta.get("Name")
+    name = plist_name if isinstance(plist_name, str) else _attr_dict(chosen).get("name")
+    if not isinstance(name, str):
         raise SystemExit("error: App Store Connect did not return a provisioning profile")
     _check_profile_name(name)
-    raw = base64.b64decode("".join(content.split()))
     install_provisioning_profile(raw)
     return name
 

@@ -845,6 +845,7 @@ class TestFlightCITests(unittest.TestCase):
                             "name": "com.cascadiacollections.racer App Store",
                             "profileType": "IOS_APP_STORE",
                             "expirationDate": "2027-12-06T00:00:00Z",
+                            "profileContent": base64.b64encode(stale).decode("ascii"),
                         },
                         "relationships": {
                             "bundleId": {"data": {"id": "bundle-1"}},
@@ -857,6 +858,7 @@ class TestFlightCITests(unittest.TestCase):
                             "name": xcode_name,
                             "profileType": "IOS_APP_STORE",
                             "expirationDate": "2027-12-13T00:00:00Z",
+                            "profileContent": base64.b64encode(current).decode("ascii"),
                         },
                         "relationships": {
                             "bundleId": {"data": {"id": "bundle-1"}},
@@ -864,10 +866,11 @@ class TestFlightCITests(unittest.TestCase):
                         },
                     },
                 ]}
-            if path == "/v1/profiles/NEWPROF":
-                return {"data": {"id": "NEWPROF", "attributes": {"profileContent": base64.b64encode(current).decode("ascii")}}}
-            if path == "/v1/profiles/OLDPROF":
-                return {"data": {"id": "OLDPROF", "attributes": {"profileContent": base64.b64encode(stale).decode("ascii")}}}
+            if path.startswith("/v1/profiles/"):
+                raise SystemExit(
+                    "error: App Store Connect API returned HTTP 404: "
+                    "There is no resource of type 'profiles' with id 'NEWPROF'"
+                )
             raise AssertionError((method, path, body))
 
         with tempfile.TemporaryDirectory() as tmp:
@@ -883,7 +886,76 @@ class TestFlightCITests(unittest.TestCase):
             self.assertEqual([path.name for path in installed], [f"{new_uuid}.mobileprovision"])
             self.assertEqual(installed[0].read_bytes(), current)
         self.assertNotIn("POST", [method for method, _path in calls])
-        self.assertNotIn("/v1/profiles/OLDPROF", [path for _method, path in calls])
+        self.assertFalse(any(path.startswith("/v1/profiles/") for _method, path in calls))
+
+    def test_a_404_without_list_content_skips_that_profile(self) -> None:
+        """GET /v1/profiles/{id} 404s for an Xcode profile id such as F9CG3B4CYP.
+
+        With no profileContent on that list item, the id is skipped. A later
+        profile whose list content matches the keychain cert is installed.
+        """
+        now = datetime.datetime(2026, 12, 14, tzinfo=datetime.timezone.utc)
+        ci_der = b"\x30\x03\x01\x02\x03"
+        meta = tf.profile_metadata(_profile_bytes())
+        meta["DeveloperCertificates"] = [ci_der]
+        buf = io.BytesIO()
+        plistlib.dump(meta, buf, fmt=plistlib.FMT_XML)
+        current = b"CMS-junk\n" + buf.getvalue() + b"\nCMS-end"
+        calls = []
+
+        def fetch(method, path, body):
+            calls.append((method, path))
+            if path.startswith("/v1/certificates"):
+                return {"data": [{
+                    "id": "cert-ci",
+                    "attributes": {
+                        "certificateType": "DISTRIBUTION",
+                        "certificateContent": base64.b64encode(ci_der).decode("ascii"),
+                    },
+                }]}
+            if path.startswith("/v1/bundleIds?"):
+                return {"data": [{"id": "bundle-1"}]}
+            if path.startswith("/v1/bundleIds/bundle-1/profiles"):
+                return {"data": [
+                    {
+                        "id": "F9CG3B4CYP",
+                        "attributes": {
+                            "name": "missing bytes",
+                            "profileType": "IOS_APP_STORE",
+                            "expirationDate": "2028-01-01T00:00:00Z",
+                        },
+                        "relationships": {"bundleId": {"data": {"id": "bundle-1"}}},
+                    },
+                    {
+                        "id": "NEWPROF",
+                        "attributes": {
+                            "name": "Racer App Store",
+                            "profileType": "IOS_APP_STORE",
+                            "expirationDate": "2027-12-13T00:00:00Z",
+                            "profileContent": base64.b64encode(current).decode("ascii"),
+                        },
+                        "relationships": {"bundleId": {"data": {"id": "bundle-1"}}},
+                    },
+                ]}
+            if path == "/v1/profiles/F9CG3B4CYP":
+                raise SystemExit(
+                    "error: App Store Connect API returned HTTP 404: "
+                    "There is no resource of type 'profiles' with id 'F9CG3B4CYP'"
+                )
+            raise AssertionError((method, path, body))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(tf, "_PROFILES_DIR", Path(tmp)):
+                name = tf.distribution_profile_name(
+                    specifier="",
+                    local_ders=[ci_der],
+                    fetch=fetch,
+                    now=now,
+                )
+            self.assertEqual(name, "Racer App Store")
+            self.assertTrue((Path(tmp) / "AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE.mobileprovision").is_file())
+        self.assertIn("/v1/profiles/F9CG3B4CYP", [path for _method, path in calls])
+        self.assertNotIn("POST", [method for method, _path in calls])
 
     def test_a_forbidden_profile_create_names_the_admin_key(self) -> None:
         now = datetime.datetime(2026, 6, 1, tzinfo=datetime.timezone.utc)
