@@ -64,6 +64,14 @@
 //! Sound is decided here too (`audio`): one-shots from what changed between
 //! sim ticks, the engine and tyre loops from the car each frame, the title
 //! music from the mode. DEMO asks for none of it.
+//!
+//! A panic is not a place to keep playing. The hook in `crash` writes
+//! `user://crash.txt` and raises a flag; the next frame [`Game::broken_tick`]
+//! stops the run on an error screen with a button that copies the report.
+//! [`Effect::survives_panic`] is false for every effect that writes or
+//! deletes a file, and the adapter drops those after a panic, including
+//! ones the crashed frame had already queued. The report stays where the
+//! next launch looks for it.
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -179,6 +187,44 @@ pub enum Effect {
     SaveProgress(String),
     /// The in-progress race is over, or a new run replaced it.
     ClearProgress,
+    /// The player copied last session's crash report, or started a run:
+    /// rename `user://crash.txt` to `user://crash-old.txt`. The title stops
+    /// offering it. Not deleted.
+    RetireCrash,
+}
+
+impl Effect {
+    /// Whether the adapter still carries this out after a panic.
+    ///
+    /// Everything that writes, moves or deletes a file is dropped: the
+    /// in-memory state is not trusted to replace what is on disk, and
+    /// `user://crash.txt` must stay where the next launch looks for it.
+    /// What is left is what the error screen needs: sound, drawing, the
+    /// clipboard, quitting. A new variant has to choose a side here.
+    pub fn survives_panic(&self) -> bool {
+        match self {
+            Effect::Redraw
+            | Effect::Buffer { .. }
+            | Effect::KeepScreenOn(_)
+            | Effect::Quit
+            | Effect::Sound(_)
+            | Effect::Haptic(_)
+            | Effect::Loops(_)
+            | Effect::Music(_)
+            | Effect::CopyText(_)
+            | Effect::ReadClipboard => true,
+            Effect::SaveControls(_)
+            | Effect::SaveTouchPad(_)
+            | Effect::SaveHaptics(_)
+            | Effect::SaveRun { .. }
+            | Effect::SaveGhosts { .. }
+            | Effect::SaveDaily { .. }
+            | Effect::Store { .. }
+            | Effect::SaveProgress(_)
+            | Effect::ClearProgress
+            | Effect::RetireCrash => false,
+        }
+    }
 }
 
 /// The DEMO driver.
@@ -291,10 +337,30 @@ pub struct Game {
     /// A damaged save was kept aside. Drawn on the title only, so a race
     /// is unchanged. Cleared when a new run starts: the player has seen it.
     pub save_note: Option<String>,
+    /// Last session's crash report, if `user://crash.txt` held one.
+    last_crash: Option<String>,
+    /// The player has copied `last_crash` this session.
+    crash_copied: bool,
+    /// A panic has stopped the game on the error screen. See [`Game::broken_tick`].
+    broken: bool,
+    /// A line on the error screen: the copy worked, or the report is not ready.
+    crash_note: Option<&'static str>,
+    /// This run was rebuilt from a checkpoint, for the crash report.
+    resumed: bool,
 }
 
 /// Seconds the title shows each biome before the next.
 pub const TITLE_BIOME_SECS: f64 = 6.0;
+
+/// `racing`, `forking`, `won` or `lost`, as the crash report prints it.
+fn phase_name(phase: RunPhase) -> &'static str {
+    match phase {
+        RunPhase::Racing => "racing",
+        RunPhase::Forking => "forking",
+        RunPhase::Won => "won",
+        RunPhase::Lost => "lost",
+    }
+}
 
 impl Game {
     /// The biome behind the title screen now: each in turn, from the meadow.
@@ -378,9 +444,122 @@ impl Game {
             forced_season: None,
             fixed_forks: false,
             save_note: None,
+            last_crash: None,
+            crash_copied: false,
+            broken: false,
+            crash_note: None,
+            resumed: false,
         }
     }
 
+    /// Last session's crash report, found at launch, for the title to offer.
+    pub fn set_last_crash(&mut self, report: Option<String>) {
+        self.last_crash = report;
+        self.crash_copied = false;
+    }
+
+    /// Whether the title should offer last session's report.
+    pub fn has_last_crash(&self) -> bool {
+        self.last_crash.is_some()
+    }
+
+    /// Whether the player already copied last session's report.
+    pub fn crash_copied(&self) -> bool {
+        self.crash_copied
+    }
+
+    /// Whether the error screen is up.
+    pub fn broken(&self) -> bool {
+        self.broken
+    }
+
+    /// The error screen's status line, if it has one.
+    pub fn crash_note(&self) -> Option<&str> {
+        self.crash_note
+    }
+
+    /// The mode as the crash report names it. DEMO is tagged, so a report
+    /// from the bot is not read as a player's run. A paused race says so.
+    pub fn mode_name(&self) -> &'static str {
+        if self.demo.is_some() {
+            return match self.mode {
+                Mode::Title => "Demo/Title",
+                Mode::Building => "Demo/Building",
+                Mode::Racing if self.paused => "Demo/Paused",
+                Mode::Racing => "Demo/Racing",
+                Mode::Fork => "Demo/Fork",
+                Mode::Results => "Demo/Results",
+                Mode::Editor => "Demo/Editor",
+            };
+        }
+        match self.mode {
+            Mode::Title => "Title",
+            Mode::Building => "Building",
+            Mode::Racing if self.paused => "Paused",
+            Mode::Racing => "Racing",
+            Mode::Fork => "Fork",
+            Mode::Results => "Results",
+            Mode::Editor => "Editor",
+        }
+    }
+
+    /// Tell the crash hook what this frame is doing, before the frame's
+    /// input is acted on. `RunState::log` is assembled here; [`crate::crash::note`]
+    /// keeps the entries it already has and appends only the new ones.
+    pub fn note_crash(&self) {
+        let log;
+        let layout;
+        let daily;
+        let view = match &self.run {
+            Some(run) => {
+                log = run.log();
+                layout = self.custom.as_ref().and_then(|c| c.layout.to_code().ok());
+                daily = self.daily.map(crate::daily::date);
+                Some(crate::crash::RunView {
+                    seed: run.run_seed(),
+                    track: run.index(),
+                    branch: run.branch(),
+                    phase: phase_name(run.phase()),
+                    tick: run.race().tick(),
+                    log: &log,
+                    layout: layout.as_deref(),
+                    daily: daily.as_deref(),
+                    resumed: self.resumed,
+                    test: self.custom.as_ref().is_some_and(|c| c.test),
+                    loadout: run.loadout(),
+                })
+            }
+            None => None,
+        };
+        crate::crash::note(self.mode_name(), view);
+    }
+
+    /// Put last session's crash report on the clipboard. The first copy
+    /// retires the report on disk, so the next launch does not offer it.
+    fn copy_last_crash(&mut self) {
+        let Some(text) = self.last_crash.clone() else {
+            return;
+        };
+        self.fx.push(Effect::CopyText(text));
+        self.sfx.push(Sfx::Click);
+        if !self.crash_copied {
+            self.crash_copied = true;
+            self.fx.push(Effect::RetireCrash);
+        }
+        self.fx.push(Effect::Redraw);
+    }
+
+    /// The player has moved on from last session's report (a run began):
+    /// stop offering it. DEMO does not count: it comes back to the title,
+    /// and the report should still be there.
+    fn retire_last_crash(&mut self) {
+        if self.demo.is_some() {
+            return;
+        }
+        if self.last_crash.take().is_some() && !self.crash_copied {
+            self.fx.push(Effect::RetireCrash);
+        }
+    }
     /// A daily, ghost, run, editor or settings file was not trusted. The
     /// bytes were kept beside it. Play continues on an empty record. Not
     /// for the race checkpoint (`progress.txt`), which holds no record:
@@ -639,7 +818,7 @@ impl Game {
 
     /// Whether anything moves on its own this frame.
     pub fn busy(&self) -> bool {
-        if self.settings {
+        if self.broken || self.settings {
             return false;
         }
         match self.mode {
@@ -653,7 +832,7 @@ impl Game {
 
     /// Whether the engine should idle at the menu frame rate.
     pub fn on_menu(&self) -> bool {
-        self.settings || self.mode != Mode::Racing || self.paused
+        self.broken || self.settings || self.mode != Mode::Racing || self.paused
     }
 
     /// The two tracks of the coming fork, if both are built.
@@ -667,9 +846,81 @@ impl Game {
 
     /// One frame. `delta` is the frame's length in seconds.
     pub fn tick(&mut self, delta: f64, i: &Intents) -> Vec<Effect> {
+        if self.broken {
+            return self.broken_tick(delta, i, crate::crash::report);
+        }
         let delta = delta.clamp(0.0, MAX_FRAME);
         self.step(delta, i);
         self.sound(delta);
+        std::mem::take(&mut self.fx)
+    }
+
+    /// A frame of the error screen. A panic has happened somewhere in the
+    /// Rust side. gdext caught it, but the state it left is not to be
+    /// trusted, so the game stops here: no sim steps, no saves, just the
+    /// report and a way out.
+    ///
+    /// `delta` is the frame's length. The screen does not spend it: nothing
+    /// on it moves. `report` is the finished crash report, or `None` while
+    /// the hook is still writing it; it is only asked for when the player
+    /// copies it.
+    pub fn broken_tick(
+        &mut self,
+        delta: f64,
+        i: &Intents,
+        report: impl FnOnce() -> Option<String>,
+    ) -> Vec<Effect> {
+        let _ = delta;
+        if !self.broken {
+            // Whatever the crashed frame asked for is not to be done, and
+            // whatever the screen was last told may not have been carried
+            // out. Let the screen sleep and stop the loops for certain.
+            self.broken = true;
+            self.settings = false;
+            self.fx.clear();
+            self.touch.release_all();
+            self.crash_note = None;
+            if let Some(l) = self.mixer.silence() {
+                self.fx.push(Effect::Loops(l));
+            }
+            self.music = None;
+            self.fx.push(Effect::Music(None));
+            self.fx.push(Effect::KeepScreenOn(false));
+            self.fx.push(Effect::Redraw);
+        }
+        let mut back = false;
+        for e in &i.events {
+            match *e {
+                Event::FingerDown { index, x, y } => {
+                    self.touch.finger_down(index, x, y, &self.buttons)
+                }
+                Event::FingerMoved { index, x, y } => {
+                    self.touch.finger_moved(index, x, y, &self.buttons)
+                }
+                Event::FingerUp { index } => self.touch.finger_up(index),
+                Event::Back => back = true,
+                Event::Key(_) | Event::Pad(_) => {}
+            }
+        }
+        self.touch.update();
+        let any = |keys, pads| i.events.iter().any(|e| pressed(e, keys, pads));
+        let confirm = any(bind::CONFIRM, bind::PAD_CONFIRM);
+        let pause = any(bind::PAUSE, bind::PAD_PAUSE);
+        if self.touch.pressed(Action::CopyReport) || confirm {
+            // Only a finished report: a panic off the main thread can stop
+            // the game while the hook is still writing, and half a report
+            // copied looks like a whole one.
+            match report() {
+                Some(text) => {
+                    self.fx.push(Effect::CopyText(text));
+                    self.crash_note = Some("REPORT COPIED");
+                }
+                None => self.crash_note = Some("REPORT NOT READY"),
+            }
+            self.fx.push(Effect::Redraw);
+        } else if self.touch.pressed(Action::Quit) || back || pause {
+            self.fx.push(Effect::Quit);
+        }
         std::mem::take(&mut self.fx)
     }
 
@@ -846,7 +1097,10 @@ impl Game {
                 let daily = self.touch.pressed(Action::Daily)
                     || typed(b'D')
                     || i.events.iter().any(|e| pressed(e, &[], bind::PAD_DAILY));
-                if confirm || self.touch.pressed(Action::Start) {
+                if self.has_last_crash() && (self.touch.pressed(Action::CopyReport) || typed(b'C'))
+                {
+                    self.copy_last_crash();
+                } else if confirm || self.touch.pressed(Action::Start) {
                     self.sfx.push(Sfx::Click);
                     self.start(i.entropy, false);
                 } else if self.touch.pressed(Action::ResumeRun) {
@@ -1109,6 +1363,7 @@ impl Game {
         self.ghost_note = None;
         self.custom = None;
         self.daily = None;
+        self.resumed = false;
         // A refused road is a road of the run being left; whoever sends
         // the player here for a refusal sets the note afterwards.
         self.road_note = None;
@@ -1171,6 +1426,11 @@ impl Game {
     /// Put a restored run on screen. Not [`begin_race`]: the daily try was
     /// counted when the race first began, and the run is already under way.
     fn present_resumed(&mut self) {
+        if self.run.is_none() {
+            return;
+        }
+        self.resumed = true;
+        self.retire_last_crash();
         let Some(run) = &self.run else { return };
         let phase = run.phase();
         let index = run.index();
@@ -1249,6 +1509,7 @@ impl Game {
     /// already built is used at once.
     pub fn start_seed(&mut self, seed: u64, demo: bool) {
         self.save_note = None;
+        self.resumed = false;
         self.resume = None;
         self.fx.push(Effect::ClearProgress);
         self.seed = seed;
@@ -1306,6 +1567,7 @@ impl Game {
             self.fx.push(Effect::Redraw);
             return;
         }
+        self.retire_last_crash();
         // The first race of a daily is a try of it: counted and saved now,
         // and its number names the run file.
         if let (0, Some(day), None) = (index, self.daily, &self.demo) {
@@ -3197,5 +3459,150 @@ mod tests {
                 elapsed.as_nanos() / u128::from(sim_ticks)
             },
         );
+    }
+
+    #[test]
+    fn file_effects_do_not_survive_a_panic_and_the_error_screen_does() {
+        assert!(Effect::Redraw.survives_panic());
+        assert!(Effect::CopyText(String::new()).survives_panic());
+        assert!(Effect::ReadClipboard.survives_panic());
+        assert!(Effect::Quit.survives_panic());
+        assert!(Effect::KeepScreenOn(false).survives_panic());
+        assert!(Effect::Buffer { w: 1, h: 1 }.survives_panic());
+        assert!(!Effect::RetireCrash.survives_panic());
+        assert!(!Effect::ClearProgress.survives_panic());
+        assert!(!Effect::SaveProgress(String::new()).survives_panic());
+        assert!(!Effect::SaveRun {
+            name: "a.txt".into(),
+            text: String::new(),
+        }
+        .survives_panic());
+        assert!(!Effect::SaveGhosts {
+            text: String::new()
+        }
+        .survives_panic());
+        assert!(!Effect::SaveDaily {
+            text: String::new()
+        }
+        .survives_panic());
+        assert!(!Effect::SaveControls(true).survives_panic());
+        assert!(!Effect::SaveTouchPad(false).survives_panic());
+        assert!(!Effect::SaveHaptics(true).survives_panic());
+        assert!(!Effect::Store {
+            file: crate::editor::store::StoreFile::Slots,
+            text: None,
+        }
+        .survives_panic());
+    }
+
+    #[test]
+    fn a_panic_stops_on_an_error_screen_that_copies_or_quits() {
+        let mut g = game(30.0);
+        start(&mut g);
+        let fx = g.broken_tick(0.016, &Intents::default(), || None);
+        assert!(g.broken());
+        assert!(g.on_menu());
+        assert!(!g.busy());
+        assert!(fx.iter().all(Effect::survives_panic));
+        assert!(fx.iter().any(|e| matches!(e, Effect::Redraw)));
+        assert!(fx.contains(&Effect::Music(None)));
+        assert!(fx.contains(&Effect::KeepScreenOn(false)));
+
+        g.set_buttons(vec![Button {
+            rect: crate::layout::Rect::new(0, 0, 40, 40),
+            action: Action::CopyReport,
+        }]);
+        let fx = g.broken_tick(
+            0.016,
+            &Intents {
+                events: vec![Event::FingerDown {
+                    index: 0,
+                    x: 4.0,
+                    y: 4.0,
+                }],
+                ..Intents::default()
+            },
+            || None,
+        );
+        assert_eq!(g.crash_note(), Some("REPORT NOT READY"));
+        assert!(!fx.iter().any(|e| matches!(e, Effect::CopyText(_))));
+
+        let fx = g.broken_tick(
+            0.016,
+            &Intents {
+                events: vec![Event::Key(K::Enter)],
+                ..Intents::default()
+            },
+            || Some("THE REPORT".into()),
+        );
+        assert!(fx
+            .iter()
+            .any(|e| matches!(e, Effect::CopyText(t) if t == "THE REPORT")));
+        assert_eq!(g.crash_note(), Some("REPORT COPIED"));
+
+        let fx = g.broken_tick(
+            0.016,
+            &Intents {
+                events: vec![Event::Key(K::Escape)],
+                ..Intents::default()
+            },
+            || None,
+        );
+        assert!(fx.contains(&Effect::Quit));
+        // A later tick does not race on.
+        let tick = g.run.as_ref().unwrap().race().tick();
+        let fx = g.tick(0.016, &Intents::default());
+        assert!(fx.iter().all(Effect::survives_panic));
+        assert_eq!(g.run.as_ref().unwrap().race().tick(), tick);
+    }
+
+    #[test]
+    fn the_title_copies_last_sessions_report_once() {
+        let mut g = game(30.0);
+        frame(&mut g, vec![], vec![]);
+        g.set_last_crash(Some("old report".into()));
+        let fx = frame(&mut g, vec![Event::Key(K::Char(b'C'))], vec![]);
+        assert!(fx
+            .iter()
+            .any(|e| matches!(e, Effect::CopyText(t) if t == "old report")));
+        assert!(fx.contains(&Effect::RetireCrash));
+        assert!(g.crash_copied());
+        let fx = frame(&mut g, vec![Event::Key(K::Char(b'C'))], vec![]);
+        assert!(fx.iter().any(|e| matches!(e, Effect::CopyText(_))));
+        assert!(!fx.contains(&Effect::RetireCrash));
+    }
+
+    #[test]
+    fn starting_a_run_retires_the_report_and_demo_does_not() {
+        let mut g = game(30.0);
+        g.set_last_crash(Some("old report".into()));
+        let mut fx = frame(&mut g, vec![Event::Key(K::Enter)], vec![]);
+        assert_eq!(g.mode, Mode::Building);
+        assert!(g.has_last_crash());
+        fx.extend(frame(&mut g, vec![], vec![]));
+        fx.extend(frame(&mut g, vec![], vec![]));
+        assert_eq!(g.mode, Mode::Racing);
+        assert!(fx.contains(&Effect::RetireCrash));
+        assert!(!g.has_last_crash());
+
+        let mut g = game(30.0);
+        g.set_last_crash(Some("old report".into()));
+        g.set_buttons(vec![Button {
+            rect: crate::layout::Rect::new(0, 0, 180, 400),
+            action: Action::Demo,
+        }]);
+        let mut fx = frame(
+            &mut g,
+            vec![Event::FingerDown {
+                index: 0,
+                x: 5.0,
+                y: 5.0,
+            }],
+            vec![],
+        );
+        fx.extend(frame(&mut g, vec![Event::FingerUp { index: 0 }], vec![]));
+        assert!(g.demo());
+        assert!(!fx.contains(&Effect::RetireCrash), "{fx:?}");
+        assert!(g.has_last_crash());
     }
 }

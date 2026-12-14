@@ -6,8 +6,11 @@
 //!             finger       ──► Event        focus out / paused ──► Game::focus_lost
 //!   back gesture           ──► Event::Back
 //!   process(delta)
+//!     ├─ crash::panicked()? ──yes──► Game::broken_tick, file effects dropped,
+//!     │                               error screen
 //!     ├─ gather   queued events + keys/pads held + stick ──► Intents
-//!     ├─ Game::tick(delta, Intents) ──► effects applied in order
+//!     ├─ crash::note (for the report) then Game::tick(delta, Intents)
+//!     │                               ──► effects applied in order
 //!     │    (sounds: one AudioStreamPlayer per one-shot, the engine and
 //!     │    tyre loops, the title music; all from art/audio, see audio.rs)
 //!     ├─ frame cap: menus idle at frame::IDLE_FPS
@@ -33,6 +36,7 @@ use godot::prelude::*;
 use crate::app::{Effect, Game, Mode};
 use crate::audio::{Loops, Sfx, Tune, AMBIENT_FILE, DRIFT_FILE, ENGINE_FILE};
 use crate::builder::{generate, worker_count, Worker};
+use crate::crash;
 use crate::daily::DailyRecord;
 use crate::frame::{frame_cap, tighter_cap, Redraw};
 use crate::haptics::Haptic;
@@ -262,6 +266,9 @@ impl INode2D for Racer {
     }
 
     fn ready(&mut self) {
+        // Before anything else that might panic: the report the last
+        // session left, for the title to offer.
+        find_last_crash(&mut self.g);
         self.project_cap = Engine::singleton().get_max_fps();
         self.palette_material();
         self.direct_to_screen();
@@ -316,15 +323,28 @@ impl INode2D for Racer {
             .frame_started
             .replace(started)
             .map(|then| (started - then).as_secs_f64() * 1000.0);
-        if self.bench.is_some() && matches!(self.g.mode, Mode::Title | Mode::Results) {
-            // The benchmark drives the same seed again whenever a run ends.
-            self.g.start_seed(perf::BENCH_SEED, true);
-        }
-        self.gather();
-        let sim_at = std::time::Instant::now();
-        let fx = self.g.tick(delta, &self.intents);
-        let sim_tick_ms = sim_at.elapsed().as_secs_f64() * 1000.0;
-        self.apply(fx);
+        let sim_tick_ms = if crash::panicked() {
+            // gdext caught a panic. Stop on the error screen: no sim step,
+            // and `apply` drops every file effect of the half-updated state.
+            self.gather();
+            let fx = self.g.broken_tick(delta, &self.intents, crash::report);
+            self.apply(fx);
+            0.0
+        } else {
+            if self.bench.is_some() && matches!(self.g.mode, Mode::Title | Mode::Results) {
+                // The benchmark drives the same seed again whenever a run ends.
+                self.g.start_seed(perf::BENCH_SEED, true);
+            }
+            self.gather();
+            // Before this frame's input is acted on, so a panic inside
+            // `tick` still reports the run as it was.
+            self.g.note_crash();
+            let sim_at = std::time::Instant::now();
+            let fx = self.g.tick(delta, &self.intents);
+            let sim_tick_ms = sim_at.elapsed().as_secs_f64() * 1000.0;
+            self.apply(fx);
+            sim_tick_ms
+        };
         let on_menu = self.g.on_menu();
         let cap = frame_cap(on_menu, tighter_cap(self.project_cap, self.platform_cap));
         if cap != self.cap {
@@ -676,6 +696,42 @@ fn user_path(name: &str) -> std::path::PathBuf {
         .globalize_path("user://")
         .to_string();
     std::path::Path::new(&dir).join(name)
+}
+
+/// `user://…` as a filesystem path. `user_url` is a `user://` path such as
+/// [`crash::REPORT_PATH`].
+pub(crate) fn user_file(user_url: &str) -> std::path::PathBuf {
+    let name = user_url.strip_prefix("user://").unwrap_or(user_url);
+    user_path(name)
+}
+
+/// Pick up a report the last session left, for the title to offer.
+fn find_last_crash(g: &mut Game) {
+    if crash::report_file().is_none() {
+        crash::set_report_file(user_file(crash::REPORT_PATH));
+    }
+    let Some(path) = crash::report_file() else {
+        return;
+    };
+    let report = std::fs::read_to_string(path)
+        .ok()
+        .filter(|t| !t.trim().is_empty());
+    g.set_last_crash(report);
+}
+
+/// The player copied last session's report, or started a run: keep it as
+/// the old report, beside the one the hook writes, and stop offering it.
+fn retire_crash_file() {
+    let Some(from) = crash::report_file() else {
+        return;
+    };
+    let name = crash::OLD_REPORT_PATH
+        .strip_prefix("user://")
+        .unwrap_or(crash::OLD_REPORT_PATH);
+    let to = from.with_file_name(name);
+    if let Err(e) = std::fs::rename(from, &to) {
+        godot_warn!("racer: could not move {}: {e}", crash::REPORT_PATH);
+    }
 }
 
 /// Write `text` to a temporary file beside `path`, then rename it over
@@ -1248,7 +1304,13 @@ impl Racer {
     }
 
     fn apply(&mut self, fx: Vec<Effect>) {
+        // A panic can land between an effect being queued and being
+        // applied. Nothing that touches a file is trusted after that.
+        let panicked = crash::panicked();
         for e in fx {
+            if panicked && !e.survives_panic() {
+                continue;
+            }
             match e {
                 Effect::SaveControls(modern) => {
                     self.write_pref(
@@ -1288,6 +1350,7 @@ impl Racer {
                     DisplayServer::singleton().screen_set_keep_on(on);
                 }
                 Effect::Quit => self.leave(),
+                Effect::RetireCrash => retire_crash_file(),
                 Effect::SaveRun { name, text } => self.save_run(&name, &text),
                 Effect::SaveGhosts { text } => {
                     if self.hold_saves {
