@@ -586,7 +586,11 @@ class TestFlightCITests(unittest.TestCase):
         with mock.patch.dict(os.environ, {"IOS_CODE_SIGN_IDENTITY": "  Apple Distribution  "}, clear=True):
             self.assertEqual(tf.code_sign_identity(), "Apple Distribution")
             settings = tf.archive_signing_settings("9L45FNA7XM")
-        self.assertIn("CODE_SIGN_IDENTITY=Apple Distribution", settings)
+        # Xcode 26 rejects Automatic plus a distribution identity. "-" keeps
+        # automatic signing, which then selects that certificate.
+        self.assertIn("CODE_SIGN_STYLE=Automatic", settings)
+        self.assertIn("CODE_SIGN_IDENTITY=-", settings)
+        self.assertNotIn("CODE_SIGN_IDENTITY=Apple Distribution", settings)
 
     def test_an_unknown_identity_is_refused(self) -> None:
         with mock.patch.dict(os.environ, {"IOS_CODE_SIGN_IDENTITY": "iPhone Distribution"}, clear=True):

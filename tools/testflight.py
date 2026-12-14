@@ -294,7 +294,10 @@ def default_build_number():
 
 # Local archives use the development certificate Xcode already has. CI imports
 # an Apple Distribution certificate and sets IOS_CODE_SIGN_IDENTITY. Export
-# re-signs for App Store Connect in either case.
+# re-signs for App Store Connect in either case. Xcode 26 rejects an automatic
+# archive whose CODE_SIGN_IDENTITY is Apple Distribution (the exported target
+# is "automatically signed for development"). That identity is passed as "-"
+# so automatic signing picks the distribution certificate in the keychain.
 CODE_SIGN_IDENTITIES = ("Apple Development", "Apple Distribution")
 DEFAULT_CODE_SIGN_IDENTITY = "Apple Development"
 _API_KEY_ID = re.compile(r"[A-Za-z0-9]{10}")
@@ -370,14 +373,23 @@ def provisioning_auth_args() -> list[str]:
 
 
 def archive_signing_settings(team: str, identity: str | None = None) -> list[str]:
-    """Build settings for the archive. The export plist carries its own signing."""
+    """Build settings for the archive. The export plist carries its own signing.
+
+    Apple Development is passed through: it matches the exported project's
+    automatic development signing. Apple Distribution is not. Xcode 26 stops
+    the archive with "conflicting provisioning settings" when that identity
+    is set on an automatically signed target. ``-`` leaves the choice to
+    automatic signing, which uses the distribution certificate CI imported
+    and still creates the profile via ``-allowProvisioningUpdates``.
+    """
     if identity is None:
         identity = code_sign_identity()
+    signed_as = "-" if identity == "Apple Distribution" else identity
     return [
         f"DEVELOPMENT_TEAM={team}",
         f"PRODUCT_BUNDLE_IDENTIFIER={BUNDLE}",
         "CODE_SIGN_STYLE=Automatic",
-        f"CODE_SIGN_IDENTITY={identity}",
+        f"CODE_SIGN_IDENTITY={signed_as}",
         "PROVISIONING_PROFILE_SPECIFIER=",
     ]
 
