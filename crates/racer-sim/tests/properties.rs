@@ -153,6 +153,10 @@ proptest! {
 
     /// The text form round-trips any log, legal or not.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "proptest calls getcwd, which Miri isolation rejects"
+    )]
     fn the_log_codec_round_trips(log in prop::collection::vec(event(), 0..80)) {
         let text = encode_log(&log);
         prop_assert_eq!(decode_log(&text), Ok(log));

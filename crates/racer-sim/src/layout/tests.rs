@@ -895,6 +895,10 @@ proptest! {
     }
 
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "proptest calls getcwd, which Miri isolation rejects"
+    )]
     fn any_text_is_a_layout_or_an_error(text in ".{0,300}") {
         let _ = Layout::from_code(&text);
         let _ = Layout::from_code(&format!("RD{text}"));
