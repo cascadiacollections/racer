@@ -14,6 +14,7 @@ use racer_fuzz::{drive, spliced, Stock};
 use racer_godot::daily::{DailyRecord, DailyText};
 use racer_godot::editor::store::{DraftFile, DraftRead, Slots, MAX_SLOTS};
 use racer_godot::progress::{self, Read};
+use racer_godot::stars::{Book, StarText};
 use racer_godot::{cli, custom, track_store};
 use racer_sim::layout::{Layout, LayoutFile, Standing};
 use racer_sim::run::{state_hash, RunPhase};
@@ -139,6 +140,15 @@ fuzz_target!(|data: &[u8]| {
             let (custom, _note) = custom::load(&text, false).expect("a layout that stands loads");
             assert_eq!(custom.origin, file.origin);
         }
+    }
+
+    // stars.txt: a readable file writes back the same book, and a bad
+    // line does not panic or keep a star it could not read.
+    match Book::classify(&text) {
+        StarText::Clean(book) | StarText::Recovered(book) => {
+            assert_eq!(Book::classify(&book.encode()), StarText::Clean(book));
+        }
+        StarText::Damaged => {}
     }
 
     // The developer flags: any arguments at all.

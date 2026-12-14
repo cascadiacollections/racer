@@ -33,6 +33,7 @@ use racer_godot::progress::{self, Read};
 use racer_godot::raster::Canvas;
 use racer_godot::screens;
 use racer_godot::sprites::Art;
+use racer_godot::stars::{Book, StarText};
 use racer_godot::touch::Button;
 use racer_sim::ghost::{GhostStore, GhostText};
 use racer_sim::layout::Layout;
@@ -136,6 +137,7 @@ impl Build for Shop {
 #[derive(Default)]
 struct Disk {
     ghosts: Option<String>,
+    stars: Option<String>,
     daily: Option<String>,
     progress: Option<String>,
     slots: Option<String>,
@@ -160,6 +162,12 @@ fn launch(disk: &Disk) -> Game {
         match GhostStore::classify(text, SIM_EPOCH) {
             GhostText::Clean(store) => g.load_ghost_store(store),
             other => panic!("the game's own ghosts read as {other:?}"),
+        }
+    }
+    if let Some(text) = &disk.stars {
+        match Book::classify(text) {
+            StarText::Clean(book) => g.load_stars(book),
+            other => panic!("the game's own stars read as {other:?}"),
         }
     }
     if let Some(text) = &disk.daily {
@@ -231,6 +239,13 @@ impl Session {
                     );
                     self.disk.ghosts = Some(text);
                 }
+                Effect::SaveStars { text } => {
+                    assert!(
+                        matches!(Book::classify(&text), StarText::Clean(_)),
+                        "stars written damaged: {text:?}"
+                    );
+                    self.disk.stars = Some(text);
+                }
                 Effect::SaveDaily { text } => {
                     assert!(
                         matches!(DailyRecord::classify(&text), DailyText::Record(_)),
@@ -282,6 +297,7 @@ impl Session {
                         effect,
                         Effect::SaveRun { .. }
                             | Effect::SaveGhosts { .. }
+                            | Effect::SaveStars { .. }
                             | Effect::SaveDaily { .. }
                             | Effect::Store { .. }
                     ),

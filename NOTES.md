@@ -1183,3 +1183,20 @@ The owner decided on 2026-12-05 to keep a ghost per mode.
   version 2 file, or the reverse, does not parse and is dropped like any
   bad line (`classify` reports it `Recovered` or `Damaged`). In practice
   epoch 3 drops every epoch 2 ghost anyway; the migration is for the rule.
+
+## Star targets (2026-12-14)
+
+A clear and a scrape used to look the same apart from the seconds left at
+the tightest gate. That margin is now 1, 2 or 3 stars, drawn and saved in
+`racer-godot` (`stars.rs`, `docs/design/ROADMAP.md`). The sim does not read
+it.
+
+- 1 star is any finish, including a photo finish (margin 0, phase
+  finished). 2 stars is `required_margin` for that track (2.0 s down to
+  1.0 s). 3 stars is that plus 3.0 s. Time up is 0. A free drive is not
+  scored.
+- The best per track key is `user://stars.txt` (`racer-stars 1`), higher
+  only, this sim epoch only. A tie does not rewrite the file. DEMO draws
+  the row and does not save. A damaged line is kept aside and the lines
+  that parsed are written back, the same rule as the ghost file.
+- No epoch bump. The 200-run digest stays `0x4e212342b9780fe7`.

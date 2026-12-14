@@ -18,6 +18,7 @@ use crate::raster::Canvas;
 use crate::render::{self, plate, secs, Held, RaceScene};
 use crate::season::Season;
 use crate::sprites::Art;
+use crate::stars;
 use crate::touch::{Action, Button};
 
 /// Paint the frame for `g` and return its buttons.
@@ -398,6 +399,12 @@ fn racing(g: &Game, c: &mut Canvas, art: &Art, l: &Layout) -> Vec<Button> {
     } else {
         render::race_frame(c, l, art, &g.decor, &scene, held);
     }
+    // Not while paused: the settings button sits in this corner.
+    if !g.paused {
+        if let Some(live) = g.star_live() {
+            stars::paint_race(c, l.w, live.filled, live.caption.as_deref());
+        }
+    }
     let mut out = Vec::new();
     if g.demo() {
         let w = crate::font::small_width("DEMO  TAP TO PLAY") as i32;
@@ -557,20 +564,23 @@ fn fork(g: &mut Game, c: &mut Canvas, l: &Layout) -> Vec<Button> {
     banner(
         c,
         l.w / 2,
-        6,
+        4,
         &format!("TRACK {} CLEAR", index + 1),
         YELLOW,
         2,
     );
+    let copy = stars::fork_copy(index, margin, g.star_mark());
+    stars::draw_centered(c, l.w / 2, stars::FORK_Y, copy.filled, stars::FORK_SCALE);
+    c.text_centred(l.w / 2, 34, &copy.line, WHITE, 1);
     c.text_centred(
         l.w / 2,
-        22,
-        &format!("CLOSEST GATE {}S LEFT", secs(margin)),
-        WHITE,
+        44,
+        &copy.sub,
+        if copy.hot { YELLOW } else { WHITE },
         1,
     );
-    c.text_centred(l.w / 2, 32, "CHOOSE YOUR ROAD", ASPHALT_LT, 1);
-    let top = 44;
+    c.text_centred(l.w / 2, 54, "CHOOSE YOUR ROAD", ASPHALT_LT, 1);
+    let top = 64;
     let card_h = (l.bottom() - top - 30).min(250);
     for b in 0..2u8 {
         let r = Rect::new(4 + b as i32 * 88, top, 84, card_h);
@@ -693,17 +703,38 @@ fn results(g: &Game, c: &mut Canvas, l: &Layout) -> Vec<Button> {
     // race's cap instead, which is not a gate margin to show.
     let timed = !run.race().track().allot_ticks().is_empty();
     let mut total = 0;
+    let mut star_total = 0u32;
+    let n = run.results().len();
+    let failed_last = run.phase() == RunPhase::Lost;
     for (k, r) in run.results().iter().enumerate() {
         total += r.ticks;
+        let y = 60 + k as i32 * 10;
         c.text(
             10,
-            60 + k as i32 * 10,
+            y,
             &result_row(r, timed),
             if timed && r.margin == 0 { RED } else { WHITE },
             1,
         );
+        if timed {
+            // The last row of a lost run is the track the timer ended. A
+            // photo finish is also margin 0, and it is not that row.
+            let finished = !(failed_last && k + 1 == n);
+            let stars = if finished {
+                stars::rate(r.index, r.margin)
+            } else {
+                0
+            };
+            star_total += u32::from(stars);
+            stars::draw_at(c, stars::result_x(l.w), y, stars, 1);
+        }
     }
     c.text(10, 118, &format!("TOTAL {}S", secs(total)), YELLOW, 1);
+    if timed {
+        let label = format!("STARS {star_total}");
+        let w = crate::font::small_width(&label) as i32;
+        c.text(l.w - 10 - w, 118, &label, YELLOW, 1);
+    }
     c.text(10, 130, &run.loadout().describe().to_uppercase(), WHITE, 1);
     if let Some(cu) = &g.custom {
         let what = if cu.timed { "PROVEN" } else { "FREE DRIVE" };
@@ -1079,6 +1110,16 @@ mod tests {
         let (c, b) = step(&mut g, vec![]);
         assert_eq!(g.mode, Mode::Racing);
         assert!(has(&b, Action::Drive) && has(&b, Action::Pause));
+        let live = g.star_live().expect("a timed race shows its star bar");
+        assert_eq!(live.filled, 0, "no gate crossed yet");
+        let spot = stars::race_spot(g.layout.w, live.caption.as_deref());
+        let (sx, sy) = stars::hot_at(spot.x, spot.y, 1, 1);
+        assert_eq!(
+            c.get(sx, sy),
+            c.palette()[ASPHALT_LT as usize],
+            "the stars start open"
+        );
+        assert_eq!(c.get(spot.x - 1, spot.y - 1), c.palette()[INK as usize]);
         out.push(("racing_start", c));
         out.extend(racing_variants());
         let (c, b) = step(&mut g, vec![Event::Back]);
@@ -1091,6 +1132,12 @@ mod tests {
         let (c, b) = step(&mut g, vec![]);
         assert_eq!(g.mode, Mode::Fork);
         assert!(has(&b, Action::PickEasy) && has(&b, Action::PickHard));
+        let (sx, sy) = stars::hot_centered(g.layout.w / 2, stars::FORK_Y, stars::FORK_SCALE, 1);
+        assert_eq!(
+            c.get(sx, sy),
+            c.palette()[YELLOW as usize],
+            "track 1's clear fills the stars"
+        );
         out.push(("fork", c));
         assert_eq!(g.biome, Biome::Meadow, "the first track is a meadow");
         step(&mut g, vec![Event::Key(Key::Right)]);
@@ -1102,6 +1149,20 @@ mod tests {
         let (c, b) = step(&mut g, vec![]);
         assert_eq!(g.mode, Mode::Results);
         assert!(has(&b, Action::Continue) && has(&b, Action::Retry));
+        let rows = g.run.as_ref().unwrap().results().len();
+        let x = stars::result_x(g.layout.w);
+        let (sx, sy) = stars::hot_at(x, 60, 1, 0);
+        assert_eq!(
+            c.get(sx, sy),
+            c.palette()[YELLOW as usize],
+            "the track that cleared keeps its stars"
+        );
+        let (sx, sy) = stars::hot_at(x, 60 + (rows as i32 - 1) * 10, 1, 0);
+        assert_eq!(
+            c.get(sx, sy),
+            c.palette()[ASPHALT_LT as usize],
+            "running out of time earns none"
+        );
         out.push(("time_up", c));
         out.extend(editor_screens());
         out

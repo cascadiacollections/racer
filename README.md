@@ -350,8 +350,8 @@ publishes the same notices.
 
 ## Links
 
-- [Design spec](design/DESIGN.md) · [Build notes](NOTES.md) ·
-  [Stripped engine](docs/godot-templates.md)
+- [Design spec](design/DESIGN.md) · [Roadmap](docs/design/ROADMAP.md) ·
+  [Build notes](NOTES.md) · [Stripped engine](docs/godot-templates.md)
 - [Development build](https://github.com/cascadiacollections/racer/releases/tag/dev)
 - [godot-device-power](https://github.com/KevinTCoughlin/godot-device-power)
 - [Salt Line](https://github.com/cascadiacollections/saltline), whose

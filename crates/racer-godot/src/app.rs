@@ -33,6 +33,10 @@
 //! `ghosts.txt` by the adapter through [`Effect::SaveGhosts`]), and a race on
 //! a track with a stored best drives a [`GhostRun`] one tick per player
 //! tick. It only ever reads the player's race, never steps or changes it.
+//! Stars ([`stars`]) are the same kind of record: a count read off the
+//! finish margin, kept as `stars.txt` through [`Effect::SaveStars`], never
+//! fed back into the race.
+//!
 //! RETRY SEED on the results screen starts the same seed again: the same
 //! tracks, so the ghosts of the last attempt are there to race.
 //!
@@ -99,6 +103,7 @@ use crate::input::{bind, pressed, Controls, Event, Intents, SteerRamp};
 use crate::layout::{buffer_size, inset_rows, Layout, H_MIN};
 use crate::render::{Decor, Held};
 use crate::season::{Look, Season};
+use crate::stars;
 use crate::touch::{Action, Button, TouchPad};
 
 /// The longest frame the clock accepts, seconds. A longer gap (a hitch, a
@@ -169,6 +174,10 @@ pub enum Effect {
     /// ([`GhostStore::encode`]) as [`GHOSTS_FILE`] in the user data
     /// directory. Never for DEMO.
     SaveGhosts { text: String },
+    /// The best star count on a track went up: write `text`
+    /// ([`stars::Book::encode`]) as [`stars::FILE`]. Never for DEMO.
+    /// A tie or a worse finish writes nothing.
+    SaveStars { text: String },
     /// Write a layouts file (`user://layouts/<file>`) atomically, or delete
     /// it (`None`), then report with [`Game::stored`]. Never for DEMO.
     Store {
@@ -304,6 +313,11 @@ pub struct Game {
     music: Option<Tune>,
     /// The fastest finish per track.
     ghosts: GhostStore,
+    /// The best star count per track. Not part of the sim.
+    stars: stars::Book,
+    /// The finish just scored, for the fork screen. Cleared on a loss and
+    /// on DEMO, which draws stars from the margin alone.
+    star_mark: Option<stars::Mark>,
     /// The ghost on the track being raced, if it has a stored best.
     ghost: Option<GhostRun>,
     /// The last gate's time against the ghost, ticks, and the race tick it
@@ -430,6 +444,8 @@ impl Game {
             music: None,
             results_sel: 0,
             ghosts: GhostStore::new(),
+            stars: stars::Book::default(),
+            star_mark: None,
             ghost: None,
             ghost_note: None,
             gates_seen: 0,
@@ -742,6 +758,31 @@ impl Game {
     /// The stored ghosts.
     pub fn ghosts(&self) -> &GhostStore {
         &self.ghosts
+    }
+
+    /// Replace the star book with one already decoded.
+    pub fn load_stars(&mut self, book: stars::Book) {
+        self.stars = book;
+    }
+
+    /// The stored star counts.
+    pub fn stars(&self) -> &stars::Book {
+        &self.stars
+    }
+
+    /// The finish the fork screen is celebrating, if this attempt saved one.
+    pub fn star_mark(&self) -> Option<stars::Mark> {
+        self.star_mark
+    }
+
+    /// Stars locked in on the track being raced, when it has a timer.
+    pub fn star_live(&self) -> Option<stars::Live> {
+        let run = self.run.as_ref()?;
+        let race = run.race();
+        if race.track().allot_ticks().is_empty() {
+            return None;
+        }
+        Some(stars::live(run.index(), race.margins()))
     }
 
     /// The ghost to draw: on this track, and still driving.
@@ -1648,6 +1689,34 @@ impl Game {
         }
     }
 
+    /// The player finished a timed track: keep the star count if it is the
+    /// best there. Never for DEMO, and never for a free drive.
+    fn record_stars(&mut self) {
+        if self.demo.is_some() {
+            self.star_mark = None;
+            return;
+        }
+        let Some((key, racer_sim::ghost::Mode::Timed)) = self.track_key() else {
+            self.star_mark = None;
+            return;
+        };
+        let Some(run) = &self.run else {
+            return;
+        };
+        let earned = stars::rate(run.index(), run.race().min_margin());
+        let (best, improved) = self.stars.offer(key, earned);
+        self.star_mark = Some(stars::Mark {
+            earned,
+            best,
+            improved,
+        });
+        if improved {
+            self.fx.push(Effect::SaveStars {
+                text: self.stars.encode(),
+            });
+        }
+    }
+
     /// Touch and every other device, combined.
     fn controls(&self, i: &Intents) -> Controls {
         let t = &self.touch;
@@ -1740,6 +1809,9 @@ impl Game {
         };
         if matches!(run.phase(), RunPhase::Forking | RunPhase::Won) {
             self.record_best();
+            self.record_stars();
+        } else if run.phase() == RunPhase::Lost {
+            self.star_mark = None;
         }
         let Some(run) = &self.run else { return };
         match run.phase() {
@@ -2988,6 +3060,55 @@ mod tests {
         frame(g, vec![Event::Key(K::Enter)], vec![]);
         frame(g, vec![], vec![]);
         assert_eq!(g.mode, Mode::Racing, "the track is already built");
+    }
+
+    #[test]
+    fn a_finish_keeps_its_stars_and_a_repeat_does_not_lower_them() {
+        let mut g = one_finish();
+        start(&mut g);
+        let fx = finish_then_lose(&mut g, |_| vec![]);
+        let text = fx
+            .iter()
+            .find_map(|e| match e {
+                Effect::SaveStars { text } => Some(text.clone()),
+                _ => None,
+            })
+            .expect("the clear was scored");
+        let book = match stars::Book::classify(&text) {
+            stars::StarText::Clean(book) => book,
+            other => panic!("stars written damaged: {other:?}"),
+        };
+        let key = (g.seed, 0, 0);
+        assert_eq!(book.get(key), Some(3), "a clear with time in hand is three");
+        assert_eq!(
+            book.get((g.seed, 1, 0)),
+            None,
+            "running out of time scores nothing"
+        );
+        assert_eq!(g.stars().get(key), Some(3));
+        assert!(g.star_mark().is_none(), "the loss cleared the fork's mark");
+        retry(&mut g);
+        let fx = finish_then_lose(&mut g, |_| vec![]);
+        assert!(
+            !fx.iter().any(|e| matches!(e, Effect::SaveStars { .. })),
+            "tying three stars does not rewrite the file"
+        );
+        assert_eq!(g.stars().get(key), Some(3));
+
+        let mut g = one_finish();
+        g.start(1, true);
+        let mut fx = Vec::new();
+        for _ in 0..20_000 {
+            fx.extend(frame(&mut g, vec![], vec![]));
+            if g.mode == Mode::Results {
+                break;
+            }
+        }
+        assert_eq!(g.mode, Mode::Results, "DEMO finishes the short run");
+        assert!(
+            !fx.iter().any(|e| matches!(e, Effect::SaveStars { .. })),
+            "DEMO draws stars and does not save them"
+        );
     }
 
     #[test]

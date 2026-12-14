@@ -1,0 +1,558 @@
+//! Star targets: how clean a timed finish was, drawn and saved here.
+//!
+//! The sim already records the tightest checkpoint margin ([`Race::min_margin`]).
+//! A star count is that number, read after the race, never an input to it.
+//! Nothing here is hashed, replayed or written into a run file, so the
+//! determinism digest does not move.
+//!
+//! One star is a finish, including a photo finish (the gate crossed as the
+//! timer hit zero). Two stars means the tightest gate kept the cushion the
+//! track was built for ([`required_margin`]: 2 s on track 1, down to 1 s on
+//! track 5). Three stars means that cushion plus [`GOLD_EXTRA`]. A time-up
+//! is no stars. A free drive has no timer, so it has no stars.
+//!
+//! The best count per track is `stars.txt`, one sim epoch, higher only.
+//! DEMO draws the stars and does not write the file.
+
+use std::collections::BTreeMap;
+
+use racer_sim::gen::difficulty::required_margin;
+use racer_sim::ghost::TrackKey;
+use racer_sim::TICKS_PER_SEC;
+
+use crate::font;
+use crate::palette::{ASPHALT_LT, INK, WHITE, YELLOW};
+use crate::raster::Canvas;
+
+/// Ticks past the track's designed cushion that earn the third star:
+/// three seconds.
+pub const GOLD_EXTRA: u32 = 3 * TICKS_PER_SEC;
+
+/// Where the in-race row sits: under the gate plate and the ghost note.
+pub const RACE_Y: i32 = 23;
+
+/// The in-race stars, in buffer pixels.
+pub const RACE_SCALE: i32 = 1;
+
+/// The fork's stars, under the clear banner.
+pub const FORK_Y: i32 = 20;
+
+/// The fork's stars are twice the in-race size: this is the reward.
+pub const FORK_SCALE: i32 = 2;
+
+/// The file's name, in the user data directory.
+pub const FILE: &str = "stars.txt";
+
+const HEADER: &str = "racer-stars 1";
+
+/// A 5×5 star. The middle row is solid, which is the pixel tests sample.
+const STAR: [&str; 5] = ["..#..", ".###.", "#####", ".#.#.", "#...#"];
+
+const STAR_W: i32 = 5;
+const STAR_H: i32 = 5;
+
+/// The cushion the track was built so a human-like driver keeps it, ticks.
+pub fn silver_ticks(index: u32) -> u32 {
+    required_margin(index)
+}
+
+/// The hot-lap bar: [`silver_ticks`] plus [`GOLD_EXTRA`].
+pub fn gold_ticks(index: u32) -> u32 {
+    silver_ticks(index).saturating_add(GOLD_EXTRA)
+}
+
+/// Stars for a finish whose tightest gate kept `margin` ticks.
+///
+/// A finish is at least one. Callers pass a time-up as no finish, not as
+/// a margin of zero: a photo finish is also zero, and it did clear.
+pub fn rate(index: u32, margin: u32) -> u8 {
+    if margin >= gold_ticks(index) {
+        3
+    } else if margin >= silver_ticks(index) {
+        2
+    } else {
+        1
+    }
+}
+
+/// `n` as a kid can read it.
+pub fn words(n: u8) -> &'static str {
+    match n {
+        0 => "0 STARS",
+        1 => "1 STAR",
+        2 => "2 STARS",
+        _ => "3 STARS",
+    }
+}
+
+/// Ticks as `12.3S`, rounded up to the tenth, matching the HUD.
+pub fn secs(ticks: u32) -> String {
+    let tenths = (u64::from(ticks) * 10).div_ceil(u64::from(TICKS_PER_SEC));
+    format!("{}.{}S", tenths / 10, tenths % 10)
+}
+
+/// What the in-race row shows from the gates crossed so far.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Live {
+    /// Stars locked in. Zero before the first gate: nothing has been judged.
+    pub filled: u8,
+    /// The time to hold for the next star, under the row. Absent at three.
+    pub caption: Option<String>,
+}
+
+/// The row for track `index` given the margins of the gates crossed so far.
+pub fn live(index: u32, margins: &[u32]) -> Live {
+    if margins.is_empty() {
+        return Live {
+            filled: 0,
+            caption: Some(secs(gold_ticks(index))),
+        };
+    }
+    let margin = margins.iter().copied().min().unwrap_or(0);
+    let filled = rate(index, margin);
+    let caption = match filled {
+        3 => None,
+        1 => Some(secs(silver_ticks(index))),
+        _ => Some(secs(gold_ticks(index))),
+    };
+    Live { filled, caption }
+}
+
+/// The finish just scored, for the fork screen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Mark {
+    /// Stars this finish earned.
+    pub earned: u8,
+    /// Best on this track after the finish, this one included.
+    pub best: u8,
+    /// This finish raised the best, including the first one stored.
+    pub improved: bool,
+}
+
+/// The fork's two lines under the stars.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ForkCopy {
+    /// Stars to draw.
+    pub filled: u8,
+    /// `3 STARS  GATE 12.4S LEFT`.
+    pub line: String,
+    /// The next bar, or the news about the best.
+    pub sub: String,
+    /// Draw [`ForkCopy::sub`] in yellow: it is about the best, not the next bar.
+    pub hot: bool,
+}
+
+/// Copy for a finish of track `index` that kept `margin`. `mark` is absent
+/// for DEMO, which shows the stars and the next bar and claims no best.
+pub fn fork_copy(index: u32, margin: u32, mark: Option<Mark>) -> ForkCopy {
+    let filled = rate(index, margin);
+    let line = format!("{}  GATE {} LEFT", words(filled), secs(margin));
+    let (sub, hot) = if mark.is_some_and(|m| m.improved) {
+        ("NEW BEST".to_string(), true)
+    } else if let Some(best) = mark.map(|m| m.best).filter(|best| *best > filled) {
+        (format!("BEST {}", words(best)), true)
+    } else if filled < 3 {
+        (chase(index, filled), false)
+    } else if mark.is_some() {
+        ("YOUR BEST".to_string(), true)
+    } else {
+        ("3 STARS".to_string(), true)
+    };
+    ForkCopy {
+        filled,
+        line,
+        sub,
+        hot,
+    }
+}
+
+fn chase(index: u32, filled: u8) -> String {
+    if filled <= 1 {
+        format!("KEEP {} FOR 2", secs(silver_ticks(index)))
+    } else {
+        format!("KEEP {} FOR 3", secs(gold_ticks(index)))
+    }
+}
+
+/// Where a right-aligned in-race row starts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RaceSpot {
+    /// Left of the first star.
+    pub x: i32,
+    /// Top of the stars.
+    pub y: i32,
+}
+
+/// The spot [`paint_race`] uses, so a test can sample the same pixel.
+pub fn race_spot(road_w: i32, caption: Option<&str>) -> RaceSpot {
+    let cap = caption.map(font::small_width).unwrap_or(0) as i32;
+    let gap = if cap > 0 { 3 } else { 0 };
+    let total = row_width(RACE_SCALE) + gap + cap;
+    RaceSpot {
+        x: road_w - 4 - total,
+        y: RACE_Y,
+    }
+}
+
+/// Width of three stars at `scale`, gaps included.
+pub fn row_width(scale: i32) -> i32 {
+    let scale = scale.max(1);
+    3 * STAR_W * scale + 2 * scale
+}
+
+/// Left of a row centred on `cx`.
+pub fn row_left(cx: i32, scale: i32) -> i32 {
+    cx - row_width(scale) / 2
+}
+
+/// Left of the results-row stars in a buffer `width` wide.
+pub fn result_x(width: i32) -> i32 {
+    width - 4 - row_width(1)
+}
+
+/// A pixel of star `star` (0, 1 or 2) that is ink when the star is filled:
+/// the middle of its solid middle row.
+pub fn hot_at(x: i32, y: i32, scale: i32, star: u8) -> (i32, i32) {
+    let scale = scale.max(1);
+    let x = x + i32::from(star) * (STAR_W * scale + scale) + 2 * scale;
+    (x, y + 2 * scale)
+}
+
+/// [`hot_at`] for a centred row.
+pub fn hot_centered(cx: i32, y: i32, scale: i32, star: u8) -> (i32, i32) {
+    hot_at(row_left(cx, scale), y, scale, star)
+}
+
+/// The in-race row, right-aligned, on an ink plate so it reads on the sky.
+pub fn paint_race(c: &mut Canvas, road_w: i32, filled: u8, caption: Option<&str>) {
+    let spot = race_spot(road_w, caption);
+    let cap = caption.map(font::small_width).unwrap_or(0) as i32;
+    let gap = if cap > 0 { 3 } else { 0 };
+    let total = row_width(RACE_SCALE) + gap + cap;
+    c.rect(spot.x - 2, spot.y - 1, total + 4, STAR_H + 2, INK);
+    draw_at(c, spot.x, spot.y, filled, RACE_SCALE);
+    if let Some(text) = caption {
+        c.text(spot.x + row_width(RACE_SCALE) + gap, spot.y, text, WHITE, 1);
+    }
+}
+
+/// Three stars centred on `cx`, on an ink plate. The fork's reward.
+pub fn draw_centered(c: &mut Canvas, cx: i32, y: i32, filled: u8, scale: i32) {
+    let scale = scale.max(1);
+    let w = row_width(scale);
+    let h = STAR_H * scale;
+    let x = cx - w / 2;
+    c.rect(x - 3, y - 2, w + 6, h + 4, INK);
+    draw_at(c, x, y, filled, scale);
+}
+
+/// Three stars, top-left at `(x, y)`, no plate. Filled stars are yellow.
+pub fn draw_at(c: &mut Canvas, x: i32, y: i32, filled: u8, scale: i32) {
+    let scale = scale.max(1);
+    let gap = scale;
+    for i in 0..3u8 {
+        let ink = if i < filled { YELLOW } else { ASPHALT_LT };
+        blit(c, x + i32::from(i) * (STAR_W * scale + gap), y, scale, ink);
+    }
+}
+
+fn blit(c: &mut Canvas, x: i32, y: i32, scale: i32, ink: u8) {
+    for (ry, row) in STAR.iter().enumerate() {
+        for (rx, ch) in row.chars().enumerate() {
+            if ch == '#' {
+                c.rect(
+                    x + rx as i32 * scale,
+                    y + ry as i32 * scale,
+                    scale,
+                    scale,
+                    ink,
+                );
+            }
+        }
+    }
+}
+
+/// What [`Book::classify`] made of a file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum StarText {
+    /// A file this build wrote, or an empty one.
+    Clean(Book),
+    /// A good header and at least one line that did not parse. The book is
+    /// the lines that did. Keep the original, then write the book.
+    Recovered(Book),
+    /// Not a star file. Keep the bytes.
+    Damaged,
+}
+
+/// The best star count per track, for one sim epoch. A higher count
+/// replaces a lower one. A tie keeps the older one.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Book {
+    best: BTreeMap<TrackKey, u8>,
+}
+
+impl Book {
+    /// The best on `key`, if one is stored.
+    pub fn get(&self, key: TrackKey) -> Option<u8> {
+        self.best.get(&key).copied()
+    }
+
+    /// How many tracks have a best.
+    pub fn len(&self) -> usize {
+        self.best.len()
+    }
+
+    /// Whether no track has a best.
+    pub fn is_empty(&self) -> bool {
+        self.best.is_empty()
+    }
+
+    /// Keep `stars` for `key` if it is the first or higher. Returns the
+    /// best after the offer, and whether this call raised it. Zero is not
+    /// a score and changes nothing.
+    pub fn offer(&mut self, key: TrackKey, stars: u8) -> (u8, bool) {
+        if !(1..=3).contains(&stars) {
+            return (self.best.get(&key).copied().unwrap_or(0), false);
+        }
+        match self.best.get(&key).copied() {
+            Some(old) if old >= stars => (old, false),
+            _ => {
+                self.best.insert(key, stars);
+                (stars, true)
+            }
+        }
+    }
+
+    /// The text form. Ordered by key, so the same book always writes the
+    /// same bytes.
+    pub fn encode(&self) -> String {
+        let mut out = format!("{HEADER}\n");
+        for (&(seed, index, branch), &stars) in &self.best {
+            out.push_str(&format!(
+                "s {} {seed:#018x} {index} {branch} {stars}\n",
+                racer_sim::SIM_EPOCH
+            ));
+        }
+        out
+    }
+
+    /// Tell a file this build can replace from one it must keep.
+    pub fn classify(text: &str) -> StarText {
+        if text.trim().is_empty() {
+            return StarText::Clean(Book::default());
+        }
+        let mut lines = text.lines();
+        if lines.next() != Some(HEADER) {
+            return StarText::Damaged;
+        }
+        let mut book = Book::default();
+        let mut bad = 0u32;
+        for line in lines {
+            if line.trim().is_empty() {
+                continue;
+            }
+            match parse_line(line) {
+                Parsed::Keep(key, stars) => {
+                    book.offer(key, stars);
+                }
+                Parsed::OtherEpoch => {}
+                Parsed::Bad => bad += 1,
+            }
+        }
+        if bad > 0 {
+            StarText::Recovered(book)
+        } else {
+            StarText::Clean(book)
+        }
+    }
+}
+
+enum Parsed {
+    Keep(TrackKey, u8),
+    OtherEpoch,
+    Bad,
+}
+
+fn parse_line(line: &str) -> Parsed {
+    let mut p = line.split_whitespace();
+    let Some("s") = p.next() else {
+        return Parsed::Bad;
+    };
+    let Some(epoch) = p.next().and_then(|s| s.parse::<u32>().ok()) else {
+        return Parsed::Bad;
+    };
+    let Some(seed) = p.next().and_then(parse_seed) else {
+        return Parsed::Bad;
+    };
+    let Some(index) = p.next().and_then(|s| s.parse().ok()) else {
+        return Parsed::Bad;
+    };
+    let Some(branch) = p.next().and_then(|s| s.parse().ok()) else {
+        return Parsed::Bad;
+    };
+    let Some(stars) = p.next().and_then(|s| s.parse::<u8>().ok()) else {
+        return Parsed::Bad;
+    };
+    if p.next().is_some() || !(1..=3).contains(&stars) {
+        return Parsed::Bad;
+    }
+    if epoch != racer_sim::SIM_EPOCH {
+        return Parsed::OtherEpoch;
+    }
+    Parsed::Keep((seed, index, branch), stars)
+}
+
+fn parse_seed(s: &str) -> Option<u64> {
+    let hex = s.strip_prefix("0x")?;
+    if hex.len() != 16 {
+        return None;
+    }
+    u64::from_str_radix(hex, 16).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::palette::COLOURS;
+    use racer_sim::ticks;
+
+    #[test]
+    fn silver_is_the_tracks_cushion_and_gold_is_three_seconds_more() {
+        assert_eq!(silver_ticks(0), ticks(2.0));
+        assert_eq!(gold_ticks(0), ticks(5.0));
+        assert_eq!(silver_ticks(4), ticks(1.0));
+        assert_eq!(gold_ticks(4), ticks(4.0));
+        assert_eq!(silver_ticks(9), silver_ticks(4));
+    }
+
+    #[test]
+    fn a_finish_is_one_star_a_clean_clear_two_and_a_hot_lap_three() {
+        let gold = gold_ticks(0);
+        let silver = silver_ticks(0);
+        assert_eq!(rate(0, 0), 1, "a photo finish still cleared");
+        assert_eq!(rate(0, silver - 1), 1);
+        assert_eq!(rate(0, silver), 2);
+        assert_eq!(rate(0, gold - 1), 2);
+        assert_eq!(rate(0, gold), 3);
+        assert_eq!(rate(4, ticks(1.0)), 2);
+        assert_eq!(rate(4, ticks(4.0)), 3);
+        assert_eq!(words(1), "1 STAR");
+        assert_eq!(words(3), "3 STARS");
+    }
+
+    #[test]
+    fn the_row_names_the_next_bar_until_three_stars_are_held() {
+        let open = live(0, &[]);
+        assert_eq!(open.filled, 0);
+        assert_eq!(open.caption.as_deref(), Some("5.0S"));
+        let scraped = live(0, &[ticks(0.4), ticks(3.0)]);
+        assert_eq!(scraped.filled, 1, "the tight gate decides");
+        assert_eq!(scraped.caption.as_deref(), Some("2.0S"));
+        let clean = live(0, &[ticks(2.0), ticks(9.0)]);
+        assert_eq!(clean.filled, 2);
+        assert_eq!(clean.caption.as_deref(), Some("5.0S"));
+        let hot = live(4, &[ticks(4.0), ticks(6.0)]);
+        assert_eq!(hot.filled, 3);
+        assert_eq!(hot.caption, None);
+    }
+
+    #[test]
+    fn the_fork_says_when_the_best_moved_and_what_the_next_star_costs() {
+        let first = fork_copy(
+            0,
+            ticks(2.5),
+            Some(Mark {
+                earned: 2,
+                best: 2,
+                improved: true,
+            }),
+        );
+        assert_eq!(first.filled, 2);
+        assert_eq!(first.line, "2 STARS  GATE 2.5S LEFT");
+        assert_eq!(first.sub, "NEW BEST");
+        assert!(first.hot);
+        let short = fork_copy(
+            0,
+            ticks(0.4),
+            Some(Mark {
+                earned: 1,
+                best: 3,
+                improved: false,
+            }),
+        );
+        assert_eq!(short.sub, "BEST 3 STARS");
+        let tied = fork_copy(
+            0,
+            ticks(2.0),
+            Some(Mark {
+                earned: 2,
+                best: 2,
+                improved: false,
+            }),
+        );
+        assert_eq!(tied.sub, "KEEP 5.0S FOR 3");
+        assert!(!tied.hot);
+        let demo = fork_copy(0, ticks(6.0), None);
+        assert_eq!(demo.filled, 3);
+        assert_eq!(demo.sub, "3 STARS");
+    }
+
+    #[test]
+    fn a_filled_star_is_yellow_and_an_open_one_is_not() {
+        let mut c = Canvas::new(180, 40);
+        c.set_palette(&COLOURS);
+        paint_race(&mut c, 180, 2, Some("5.0S"));
+        assert!(c.palette_only());
+        let spot = race_spot(180, Some("5.0S"));
+        let (x, y) = hot_at(spot.x, spot.y, 1, 0);
+        assert_eq!(c.get(x, y), c.palette()[YELLOW as usize]);
+        let (x, y) = hot_at(spot.x, spot.y, 1, 2);
+        assert_eq!(c.get(x, y), c.palette()[ASPHALT_LT as usize]);
+        assert_eq!(c.get(spot.x - 1, spot.y - 1), c.palette()[INK as usize]);
+    }
+
+    #[test]
+    fn the_book_keeps_the_higher_count_and_writes_a_stable_file() {
+        let mut book = Book::default();
+        let a = (7, 0, 0);
+        let b = (7, 1, 1);
+        assert_eq!(book.offer(a, 0), (0, false));
+        assert_eq!(book.offer(a, 2), (2, true));
+        assert_eq!(book.offer(a, 2), (2, false), "a tie keeps the older");
+        assert_eq!(book.offer(a, 1), (2, false));
+        assert_eq!(book.offer(b, 3), (3, true));
+        let text = book.encode();
+        assert_eq!(Book::classify(&text), StarText::Clean(book.clone()));
+        let again = book.encode();
+        assert_eq!(again, text);
+        assert!(text.find(&format!("{:#018x}", a.0)).unwrap() < text.find(" 1 1 3").unwrap());
+    }
+
+    #[test]
+    fn a_bad_line_is_recovered_and_another_epoch_is_not_this_books() {
+        assert_eq!(Book::classify(""), StarText::Clean(Book::default()));
+        assert_eq!(Book::classify("nope\n"), StarText::Damaged);
+        let epoch = racer_sim::SIM_EPOCH;
+        let mixed = format!(
+            "{HEADER}\ns {epoch} 0x0000000000000007 0 0 2\nnot a star\ns {} 0x0000000000000007 0 0 3\n",
+            epoch + 1
+        );
+        match Book::classify(&mixed) {
+            StarText::Recovered(book) => {
+                assert_eq!(book.get((7, 0, 0)), Some(2));
+                assert_eq!(book.len(), 1);
+                assert_eq!(
+                    Book::classify(&book.encode()),
+                    StarText::Clean(book),
+                    "the rewrite drops the bad line"
+                );
+            }
+            other => panic!("{other:?}"),
+        }
+        let old = format!(
+            "{HEADER}\ns {} 0x0000000000000001 0 0 3\n",
+            epoch.wrapping_add(9)
+        );
+        assert_eq!(Book::classify(&old), StarText::Clean(Book::default()));
+    }
+}

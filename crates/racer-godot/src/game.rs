@@ -273,6 +273,7 @@ impl INode2D for Racer {
         self.palette_material();
         self.direct_to_screen();
         self.load_saved_ghosts();
+        self.load_saved_stars();
         self.load_saved_daily();
         if crate::persist::keep_aside_damaged_runs(&self.runs_directory()) > 0 {
             self.g.note_damaged_save();
@@ -1198,6 +1199,38 @@ impl Racer {
         let _ = std::fs::remove_file(path.with_extension("tmp"));
     }
 
+    fn load_saved_stars(&mut self) {
+        use crate::stars::StarText;
+        let Some((path, text)) = self.take_save(&user_path(crate::stars::FILE)) else {
+            return;
+        };
+        match crate::stars::Book::classify(&text) {
+            StarText::Clean(book) => {
+                let n = book.len();
+                self.g.load_stars(book);
+                if n > 0 {
+                    godot_print!("racer: {n} star records loaded");
+                }
+            }
+            StarText::Recovered(book) => {
+                if !self.keep_aside(&path) {
+                    return;
+                }
+                let clean = book.encode();
+                let live = user_path(crate::stars::FILE);
+                if let Err(e) = crate::persist::write_atomic(&live, &clean) {
+                    godot_warn!("racer: could not rewrite {}: {e}", live.display());
+                }
+                let n = book.len();
+                self.g.load_stars(book);
+                godot_print!("racer: {n} star records kept from a damaged file");
+            }
+            StarText::Damaged => {
+                self.keep_aside(&path);
+            }
+        }
+    }
+
     fn load_saved_daily(&mut self) {
         use crate::daily::DailyText;
         let Some((path, text)) = self.take_save(&user_path(crate::daily::DAILY_FILE)) else {
@@ -1357,6 +1390,16 @@ impl Racer {
                         godot_warn!("racer: not writing ghosts, a damaged save is still in place");
                     } else {
                         save_ghosts(&text);
+                    }
+                }
+                Effect::SaveStars { text } => {
+                    if self.hold_saves {
+                        godot_warn!("racer: not writing stars, a damaged save is still in place");
+                    } else {
+                        let path = user_path(crate::stars::FILE);
+                        if let Err(e) = write_atomic(&path, &text) {
+                            godot_warn!("racer: could not save {}: {e}", path.display());
+                        }
                     }
                 }
                 Effect::SaveDaily { text } => {
