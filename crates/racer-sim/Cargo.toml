@@ -11,9 +11,17 @@ license.workspace = true
 
 [dev-dependencies]
 insta = "1"
+# Benchmarks (benches/sim.rs, `cargo bench -p racer-sim`). A dev-dependency
+# only: the sim the game links still depends on nothing, and this crate does
+# not reach a release build.
+divan = "0.1"
 # Test-only: property tests (tests/properties.rs). The sim itself still has no
 # dependencies, so nothing here reaches a build of the game.
 proptest = { version = "1", default-features = false, features = ["std"] }
+
+[[bench]]
+name = "sim"
+harness = false
 
 [lints]
 workspace = true

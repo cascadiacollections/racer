@@ -272,6 +272,11 @@ jobs:
             exit 1
           fi
           echo "racer-sim has no dependencies"
+      # profile.bench inherits release (fat LTO, codegen-units 1). Compile
+      # only: the numbers are recorded by hand in docs/perf/benches.md.
+      # Linux only. The macOS sim job is unchanged.
+      - name: compile racer-sim benches
+        run: cargo bench -p racer-sim --locked --no-run
 
   hygiene:
     name: typos + zizmor + machete

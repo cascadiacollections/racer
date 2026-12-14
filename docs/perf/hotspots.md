@@ -49,7 +49,8 @@ added in this phase):
 3. **`Game::tick`.** 0.0036 ms a frame on this run. The release harness in
    [opt-level.md](opt-level.md) timed a fixed fixture at 169 ns a call; a
    generated track with the demo bot is slower than that fixture and still
-   far under the frame.
+   far under the frame. [benches.md](benches.md) times that step on both
+   roads.
 4. **Godot physics.** 0.006 ms. There is no physics body in the project.
    The monitor is the engine's physics tick, which this profile still runs
    because `disable_physics_*` is a template flag and this desktop binary is

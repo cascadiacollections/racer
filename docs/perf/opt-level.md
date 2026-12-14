@@ -38,6 +38,11 @@ SIM_TICK_OPT=3 cargo test --release -p racer-godot --lib sim_tick_bench -- --ign
 Determinism: `cargo run --release -p racer-sim --bin determinism` at each
 opt-level. All three digests match.
 
+The same road, seed and 120-frame warmup are the `FixedWarm` case of
+`crates/racer-sim/benches/sim.rs` (`just bench`). That bench times the sim
+steps `Game::tick` takes, not the frame around them.
+[benches.md](benches.md) records one run.
+
 ## Numbers
 
 | opt-level | `.text` | `.rodata` | `.eh_frame` | file, unstripped | file, `strip --strip-all` | ns / `Game::tick` | ns / sim step | determinism digest |

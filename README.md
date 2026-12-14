@@ -50,6 +50,7 @@ loads; gdext has no `api-4-8` yet. Raise it with `compatibility_minimum` in
 
 ```bash
 just test      # unit, property, snapshot and golden-run tests; no Godot needed
+just bench     # sim tick, track generation and the solver (divan); docs/perf/benches.md
 just run       # build the GDExtension (debug), import, and play in a portrait window
 just balance   # build and prove 1,800 tracks across 200 run seeds; exit 1 on a failed gate
 just digest    # the cross-platform determinism digest
@@ -270,8 +271,10 @@ records the decisions and measurements behind its numbers.
 - **batch solvability**: the 1,800-track gate.
 - **fmt + clippy** (workspace lints in `Cargo.toml`: documented unsafe,
   no `dbg!`/`todo!`; `racer-sim` forbids unsafe and library `unwrap`), a
-  check that `racer-sim` stays dependency-free, **typos + zizmor +
-  machete** (unused dependencies), and **cargo-deny** (`deny.toml`).
+  check that `racer-sim` stays dependency-free, a compile of the sim
+  benches (`cargo bench -p racer-sim --no-run`, Linux only), **typos +
+  zizmor + machete** (unused dependencies), and **cargo-deny**
+  (`deny.toml`).
 - **android**: exports the release APK with the stripped engine and uploads
   it; on `main`, **dev release** replaces the rolling
   [`dev`](https://github.com/cascadiacollections/racer/releases/tag/dev)
