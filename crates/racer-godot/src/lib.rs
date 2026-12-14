@@ -22,6 +22,7 @@
 //! drawing    project        the pseudo-3D road projection, pinned in metres
 //!            render         a race painted: road, sprites, car, HUD, pad
 //!            screens        title, fork cards, results, pause; their buttons
+//!            stars          star targets from a finish's margin; not the sim
 //!            raster, font,  the canvas, the bitmap fonts, the 16 colours,
 //!            palette,       procedural placeholder sprites at fixed sizes
 //!            sprites
@@ -61,6 +62,7 @@ pub mod scenery;
 pub mod screens;
 pub mod season;
 pub mod sprites;
+pub mod stars;
 pub mod tier;
 pub mod touch;
 pub mod track_store;
