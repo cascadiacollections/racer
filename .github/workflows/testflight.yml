@@ -23,10 +23,11 @@ name: testflight
 # names ShoutKit and Saltline use (docs/testflight.md). A push with any of
 # them empty logs a notice and exits 0, so main stays green until the secrets
 # exist. workflow_dispatch fails if one is missing. A temporary keychain holds
-# the Apple Distribution certificate. xcodebuild receives the API key via
-# -authenticationKeyPath and -allowProvisioningUpdates, which creates the
-# provisioning profile. An optional profile secret is not required. The
-# cleanup step runs even when the build fails.
+# the Apple Distribution certificate. The archive is signed manually with an
+# App Store profile: the optional profile secret when it is set, otherwise
+# tools/testflight.py fetches or creates one with the API key. Automatic
+# signing plus Apple Distribution is what Xcode 26 rejects. The cleanup step
+# runs even when the build fails.
 #
 # The job allows only refs/heads/main and refs/tags/v*. The workflow file on
 # the selected ref is the code that receives the signing secrets.
@@ -190,10 +191,15 @@ jobs:
                   raw_path,
                   label="IOS_PROVISIONING_PROFILE_BASE64",
               )
-              uuid = tf.install_provisioning_profile(raw_path.read_bytes())
+              raw = raw_path.read_bytes()
+              uuid = tf.install_provisioning_profile(raw)
+              name = tf.profile_metadata(raw).get("Name")
+              if not isinstance(name, str) or not name:
+                  sys.exit("error: provisioning profile has no name")
               (temp / "installed-profile.uuid").write_text(uuid + "\n", encoding="utf-8")
+              (temp / "installed-profile.name").write_text(name + "\n", encoding="utf-8")
           else:
-              print("provisioning profile: xcodebuild will fetch or create one (-allowProvisioningUpdates)")
+              print("provisioning profile: the archive step will fetch or create an App Store profile")
           os.environ["APP_STORE_CONNECT_API_KEY_PATH"] = str(temp / "AuthKey.p8")
           flags = tf.app_store_connect_auth_flags()
           if "-authenticationKeyPath" not in flags:
@@ -244,6 +250,17 @@ jobs:
           esac
           echo "signing identity: Apple Distribution (temporary keychain)"
           rm -f "$RUNNER_TEMP/distribution.p12" "$RUNNER_TEMP/profile.mobileprovision"
+          if [ -f "$RUNNER_TEMP/installed-profile.name" ]; then
+            name=$(tr -d '\r\n' < "$RUNNER_TEMP/installed-profile.name")
+            case "$name" in
+              *'"'*|*';'*|'')
+                echo "error: provisioning profile name cannot be used as a build setting" >&2
+                exit 1
+                ;;
+            esac
+            echo "IOS_PROVISIONING_PROFILE_SPECIFIER=${name}" >> "$GITHUB_ENV"
+            echo "installed App Store profile will be used for the archive"
+          fi
 
       - uses: chickensoft-games/setup-godot@669df51f7f4c210f0b1d58fde5dd0a1b0f031c63 # v2.5.0
         if: success() && steps.signing.outputs.skip == 'false'
@@ -308,6 +325,19 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
+      - name: upload the ipa
+        if: >-
+          always() &&
+          steps.signing.outputs.skip == 'false' &&
+          github.event_name != 'push' &&
+          inputs.upload != true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: racer-ipa
+          path: build/testflight/**/*.ipa
+          if-no-files-found: ignore
+          retention-days: 14
+
       - name: upload What to Test
         if: always() && steps.signing.outputs.skip == 'false'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -335,7 +365,8 @@ jobs:
           rm -f \
             "$RUNNER_TEMP/distribution.p12" \
             "$RUNNER_TEMP/AuthKey.p8" \
-            "$RUNNER_TEMP/profile.mobileprovision"
+            "$RUNNER_TEMP/profile.mobileprovision" \
+            "$RUNNER_TEMP/installed-profile.name"
           if [[ "${APP_STORE_CONNECT_API_KEY_ID:-}" =~ ^[A-Za-z0-9]{10}$ ]]; then
             rm -f \
               "$HOME/.appstoreconnect/private_keys/AuthKey_${APP_STORE_CONNECT_API_KEY_ID}.p8" \

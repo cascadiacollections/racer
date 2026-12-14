@@ -6,6 +6,7 @@ Godot exports. These tests never download a template or talk to Apple.
 
 import base64
 import contextlib
+import datetime
 import io
 import json
 import re
@@ -585,12 +586,157 @@ class TestFlightCITests(unittest.TestCase):
     def test_distribution_identity_is_opt_in(self) -> None:
         with mock.patch.dict(os.environ, {"IOS_CODE_SIGN_IDENTITY": "  Apple Distribution  "}, clear=True):
             self.assertEqual(tf.code_sign_identity(), "Apple Distribution")
-            settings = tf.archive_signing_settings("9L45FNA7XM")
-        # Xcode 26 rejects Automatic plus a distribution identity. "-" keeps
-        # automatic signing, which then selects that certificate.
+            with self.assertRaises(SystemExit) as raised:
+                tf.archive_signing_settings("9L45FNA7XM", "Apple Distribution")
+        self.assertIn("provisioning profile", str(raised.exception))
+        settings = tf.archive_signing_settings("9L45FNA7XM", "Apple Distribution", "Racer App Store")
+        self.assertEqual(
+            settings,
+            [
+                "DEVELOPMENT_TEAM=9L45FNA7XM",
+                "PRODUCT_BUNDLE_IDENTIFIER=com.cascadiacollections.racer",
+                "CODE_SIGN_STYLE=Manual",
+                "CODE_SIGN_IDENTITY=Apple Distribution",
+                "PROVISIONING_PROFILE_SPECIFIER=Racer App Store",
+            ],
+        )
+        self.assertNotIn("CODE_SIGN_STYLE=Automatic", settings)
+        # "-" would keep automatic signing. Manual signing names the identity.
+        self.assertNotIn("CODE_SIGN_IDENTITY=-", settings)
+
+    def test_distribution_archive_does_not_mix_automatic_and_distribution(self) -> None:
+        """Xcode 26: automatic signing is development, and rejects Apple Distribution."""
+        settings = tf.archive_signing_settings("9L45FNA7XM", "Apple Development")
         self.assertIn("CODE_SIGN_STYLE=Automatic", settings)
-        self.assertIn("CODE_SIGN_IDENTITY=-", settings)
-        self.assertNotIn("CODE_SIGN_IDENTITY=Apple Distribution", settings)
+        self.assertIn("CODE_SIGN_IDENTITY=Apple Development", settings)
+        manual = tf.export_options(
+            "9L45FNA7XM",
+            external=False,
+            via_altool=True,
+            profile_name="Racer App Store",
+        )
+        self.assertEqual(manual["signingStyle"], "manual")
+        self.assertEqual(manual["signingCertificate"], "Apple Distribution")
+        self.assertEqual(
+            manual["provisioningProfiles"],
+            {"com.cascadiacollections.racer": "Racer App Store"},
+        )
+        self.assertEqual(manual["destination"], "export")
+
+    def test_a_godot_project_becomes_manual_distribution_signing(self) -> None:
+        project = "\n".join([
+            "CODE_SIGN_STYLE = Automatic;",
+            'CODE_SIGN_IDENTITY = "iPhone Developer";',
+            'CODE_SIGN_IDENTITY[sdk=iphoneos*] = "Apple Development";',
+            'PROVISIONING_PROFILE_SPECIFIER = "";',
+            "ProvisioningStyle = Automatic;",
+        ])
+        signed = tf.manual_signing_pbxproj(project, profile_name="Racer App Store")
+        self.assertNotIn("Automatic", signed)
+        self.assertEqual(signed.count('CODE_SIGN_IDENTITY = "Apple Distribution";'), 1)
+        self.assertIn('CODE_SIGN_IDENTITY[sdk=iphoneos*] = "Apple Distribution";', signed)
+        self.assertIn('PROVISIONING_PROFILE_SPECIFIER = "Racer App Store";', signed)
+        with self.assertRaises(SystemExit):
+            tf.manual_signing_pbxproj(project, profile_name='bad "name')
+
+    def test_es256_der_signatures_become_raw_jwt_pairs(self) -> None:
+        r = b"\x01" * 32
+        s = b"\x02" * 32
+        der = bytes([0x30, 0x44, 0x02, 0x20]) + r + bytes([0x02, 0x20]) + s
+        self.assertEqual(tf.ecdsa_der_to_raw(der), r + s)
+        high = b"\x80" + b"\x11" * 31
+        der_high = bytes([0x30, 0x45, 0x02, 0x21, 0x00]) + high + bytes([0x02, 0x20]) + s
+        self.assertEqual(tf.ecdsa_der_to_raw(der_high), high + s)
+
+    def test_a_valid_app_store_profile_is_reused_and_an_expired_one_is_not(self) -> None:
+        now = datetime.datetime(2026, 6, 1, tzinfo=datetime.timezone.utc)
+        later = "2027-01-01T00:00:00Z"
+        earlier = "2020-01-01T00:00:00Z"
+        payload = {
+            "data": [
+                {
+                    "id": "old",
+                    "attributes": {
+                        "name": "old",
+                        "profileType": "IOS_APP_STORE",
+                        "expirationDate": earlier,
+                        "profileContent": "aaaa",
+                    },
+                    "relationships": {
+                        "bundleId": {"data": {"id": "bundle-1"}},
+                        "certificates": {"data": [{"id": "cert-1"}]},
+                    },
+                },
+                {
+                    "id": "live",
+                    "attributes": {
+                        "name": "Racer App Store",
+                        "profileType": "IOS_APP_STORE",
+                        "expirationDate": later,
+                        "profileContent": base64.b64encode(_profile_bytes()).decode("ascii"),
+                    },
+                    "relationships": {
+                        "bundleId": {"data": {"id": "bundle-1"}},
+                        "certificates": {"data": [{"id": "cert-1"}]},
+                    },
+                },
+            ]
+        }
+        chosen = tf.usable_app_store_profile(
+            payload, bundle_id="bundle-1", certificate_id="cert-1", now=now,
+        )
+        self.assertEqual(chosen["id"], "live")
+        calls = []
+
+        def fetch(method, path, body):
+            calls.append((method, path))
+            if path.startswith("/v1/bundleIds"):
+                return {"data": [{"id": "bundle-1"}]}
+            if path.startswith("/v1/certificates"):
+                der = b"\x30\x03\x01\x02\x03"
+                return {"data": [{
+                    "id": "cert-1",
+                    "attributes": {
+                        "certificateType": "DISTRIBUTION",
+                        "certificateContent": base64.b64encode(der).decode("ascii"),
+                    },
+                }]}
+            if method == "GET" and path.startswith("/v1/profiles"):
+                return payload
+            raise AssertionError((method, path, body))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(tf, "_PROFILES_DIR", Path(tmp)):
+                name = tf.distribution_profile_name(
+                    specifier="",
+                    local_ders=[b"\x30\x03\x01\x02\x03"],
+                    fetch=fetch,
+                    now=now,
+                )
+        self.assertEqual(name, "Racer App Store")
+        self.assertNotIn("POST", [method for method, _path in calls])
+        self.assertEqual(
+            tf.matching_certificate_id(
+                fetch("GET", "/v1/certificates?x", None)["data"],
+                [b"\x30\x03\x01\x02\x03"],
+            ),
+            "cert-1",
+        )
+
+    def test_jwt_signing_does_not_print_the_key(self) -> None:
+        der = bytes([0x30, 0x44, 0x02, 0x20]) + (b"\x11" * 32) + bytes([0x02, 0x20]) + (b"\x22" * 32)
+        with tempfile.TemporaryDirectory() as tmp:
+            key = Path(tmp) / "AuthKey.p8"
+            key.write_text("-----BEGIN PRIVATE KEY-----\nSECRET\n-----END PRIVATE KEY-----\n", encoding="utf-8")
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
+                token = tf.asc_jwt(
+                    key, "AB12CD34EF", "00000000-0000-0000-0000-000000000000",
+                    now=1_700_000_000, sign=lambda _data: der,
+                )
+        self.assertNotIn("SECRET", token)
+        self.assertNotIn("SECRET", buf.getvalue())
+        self.assertEqual(token.count("."), 2)
 
     def test_an_unknown_identity_is_refused(self) -> None:
         with mock.patch.dict(os.environ, {"IOS_CODE_SIGN_IDENTITY": "iPhone Distribution"}, clear=True):

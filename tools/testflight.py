@@ -9,12 +9,14 @@ the build. The release export's custom template is resolved first
 ios.zip, or the official Godot template of the pinned version with a warning.
 
 A Mac signs with the Apple Account already in Xcode. The archive identity
-is Apple Development unless IOS_CODE_SIGN_IDENTITY is set. GitHub Actions
-sets it to Apple Distribution and sets APP_STORE_CONNECT_API_KEY_ID,
-APP_STORE_CONNECT_ISSUER_ID, and APP_STORE_CONNECT_API_KEY_PATH.
-xcodebuild then receives -authenticationKeyPath, -authenticationKeyID,
-and -authenticationKeyIssuerID next to the -allowProvisioningUpdates a
-local upload already passes. With those variables unset, signing is unchanged.
+is Apple Development unless IOS_CODE_SIGN_IDENTITY is set, and that archive
+stays automatically signed. GitHub Actions sets the identity to Apple
+Distribution. Xcode 26 rejects automatic signing combined with that
+identity, so a distribution archive is signed manually with an App Store
+profile: the optional IOS_PROVISIONING_PROFILE_SPECIFIER when a profile is
+already installed, otherwise one fetched or created with the App Store
+Connect API key. Export re-signs with that same profile. With the identity
+unset, signing is unchanged.
 
 `just testflight --upload` with those variables unset keeps
 destination=upload, and xcodebuild sends the archive with the Apple Account
@@ -26,6 +28,8 @@ reads AuthKey_<id>.p8 from ~/.appstoreconnect/private_keys or ./private_keys.
 import argparse
 import base64
 import datetime
+import hashlib
+import json
 import os
 from pathlib import Path
 import plistlib
@@ -33,6 +37,9 @@ import re
 import shutil
 import subprocess
 import sys
+import urllib.error
+import urllib.parse
+import urllib.request
 
 import godot_template
 
@@ -296,8 +303,10 @@ def default_build_number():
 # an Apple Distribution certificate and sets IOS_CODE_SIGN_IDENTITY. Export
 # re-signs for App Store Connect in either case. Xcode 26 rejects an automatic
 # archive whose CODE_SIGN_IDENTITY is Apple Distribution (the exported target
-# is "automatically signed for development"). That identity is passed as "-"
-# so automatic signing picks the distribution certificate in the keychain.
+# is "automatically signed for development"). Passing that identity as "-"
+# would leave the choice to automatic signing. A distribution archive does
+# not: it is manual, with an App Store profile, so the identity and the
+# profile agree.
 CODE_SIGN_IDENTITIES = ("Apple Development", "Apple Distribution")
 DEFAULT_CODE_SIGN_IDENTITY = "Apple Development"
 _API_KEY_ID = re.compile(r"[A-Za-z0-9]{10}")
@@ -372,26 +381,104 @@ def provisioning_auth_args() -> list[str]:
     return ["-allowProvisioningUpdates", *app_store_connect_auth_flags()]
 
 
-def archive_signing_settings(team: str, identity: str | None = None) -> list[str]:
+def _check_profile_name(name: str) -> None:
+    """A profile name that can sit in a build setting and a pbxproj string."""
+    if (
+        not name
+        or len(name) > 180
+        or any(ch in name for ch in '"\n\r;')
+    ):
+        raise SystemExit("error: provisioning profile name cannot be used as a build setting")
+
+
+def archive_signing_settings(
+    team: str,
+    identity: str | None = None,
+    profile_name: str | None = None,
+) -> list[str]:
     """Build settings for the archive. The export plist carries its own signing.
 
     Apple Development is passed through: it matches the exported project's
     automatic development signing. Apple Distribution is not. Xcode 26 stops
     the archive with "conflicting provisioning settings" when that identity
-    is set on an automatically signed target. ``-`` leaves the choice to
-    automatic signing, which uses the distribution certificate CI imported
-    and still creates the profile via ``-allowProvisioningUpdates``.
+    is set on an automatically signed target. Passing it as ``-`` would leave
+    the choice to automatic signing. A distribution archive is manual instead,
+    with the App Store profile's name, so the identity and the profile agree.
     """
     if identity is None:
         identity = code_sign_identity()
-    signed_as = "-" if identity == "Apple Distribution" else identity
-    return [
+    common = [
         f"DEVELOPMENT_TEAM={team}",
         f"PRODUCT_BUNDLE_IDENTIFIER={BUNDLE}",
+    ]
+    if identity == "Apple Distribution":
+        if not profile_name:
+            raise SystemExit(
+                "error: Apple Distribution archive needs an App Store provisioning profile"
+            )
+        _check_profile_name(profile_name)
+        return [
+            *common,
+            "CODE_SIGN_STYLE=Manual",
+            f"CODE_SIGN_IDENTITY={identity}",
+            f"PROVISIONING_PROFILE_SPECIFIER={profile_name}",
+        ]
+    if profile_name:
+        raise SystemExit(
+            "error: a provisioning profile name is only used with Apple Distribution"
+        )
+    return [
+        *common,
         "CODE_SIGN_STYLE=Automatic",
-        f"CODE_SIGN_IDENTITY={signed_as}",
+        f"CODE_SIGN_IDENTITY={identity}",
         "PROVISIONING_PROFILE_SPECIFIER=",
     ]
+
+
+def manual_signing_pbxproj(text: str, *, profile_name: str) -> str:
+    """Turn an automatically signed Godot export into a manual distribution archive.
+
+    Command-line build settings are not enough on their own: Xcode still
+    reads ProvisioningStyle = Automatic from the project and reports a
+    conflict with Apple Distribution.
+    """
+    _check_profile_name(profile_name)
+    if "CODE_SIGN_STYLE" not in text and "ProvisioningStyle" not in text:
+        raise SystemExit("error: Xcode project has no signing style to set")
+    text = re.sub(r"(CODE_SIGN_STYLE\s*=\s*)Automatic\s*;", r"\1Manual;", text)
+    text = re.sub(r"(ProvisioningStyle\s*=\s*)Automatic\s*;", r"\1Manual;", text)
+    text = re.sub(
+        r'(CODE_SIGN_IDENTITY(?:\[[^\]]+\])?\s*=\s*)"[^"]*"\s*;',
+        r'\1"Apple Distribution";',
+        text,
+    )
+    specifier = f'PROVISIONING_PROFILE_SPECIFIER = "{profile_name}";'
+    if re.search(r"PROVISIONING_PROFILE_SPECIFIER\s*=", text):
+        text = re.sub(
+            r'PROVISIONING_PROFILE_SPECIFIER\s*=\s*(?:"[^"]*"|[^;]*);',
+            specifier,
+            text,
+        )
+    else:
+        text = text.replace(
+            "CODE_SIGN_STYLE = Manual;",
+            "CODE_SIGN_STYLE = Manual;\n\t\t\t\t" + specifier,
+        )
+    if "CODE_SIGN_STYLE = Manual;" not in text:
+        raise SystemExit("error: Xcode project still has no manual signing style")
+    return text
+
+
+def apply_manual_signing(project: Path, profile_name: str) -> None:
+    """Rewrite the exported project's signing, in place."""
+    pbx = project / f"{APP}.xcodeproj" / "project.pbxproj"
+    if not pbx.is_file():
+        raise SystemExit(f"error: exported Xcode project has no {pbx.name}")
+    pbx.write_text(
+        manual_signing_pbxproj(pbx.read_text(encoding="utf-8"), profile_name=profile_name),
+        encoding="utf-8",
+    )
+    print("xcode project signing: manual, Apple Distribution", flush=True)
 
 
 def write_api_key_secret(value: str, dest: Path, *, label: str = "APP_STORE_CONNECT_API_KEY_P8") -> None:
@@ -505,7 +592,340 @@ def install_provisioning_profile(profile: bytes, dest_dir: Path | None = None) -
     return uuid
 
 
-def export_options(team: str, *, external: bool, via_altool: bool) -> dict:
+ASC_API = "https://api.appstoreconnect.apple.com"
+
+
+def _b64url(data: bytes) -> str:
+    return base64.urlsafe_b64encode(data).rstrip(b"=").decode("ascii")
+
+
+def _redact(text: str) -> str:
+    """Drop key material and long tokens before an error is printed."""
+    text = re.sub(
+        r"-----BEGIN [^-]+-----.*?-----END [^-]+-----",
+        "[redacted]",
+        text,
+        flags=re.S,
+    )
+    text = re.sub(r"\bBearer\s+\S+", "Bearer [redacted]", text)
+    text = re.sub(r"[A-Za-z0-9+/]{60,}={0,2}", "[redacted]", text)
+    text = re.sub(r"[A-Za-z0-9_-]{60,}", "[redacted]", text)
+    return text[:400]
+
+
+def ecdsa_der_to_raw(der: bytes) -> bytes:
+    """JWT ES256 wants R and S concatenated, 32 bytes each. openssl emits DER."""
+    def fail() -> None:
+        raise SystemExit("error: could not sign the App Store Connect request")
+
+    if len(der) < 8 or der[0] != 0x30:
+        fail()
+    index = 2 if der[1] < 0x80 else 2 + (der[1] & 0x7F)
+
+    def read_int(at: int) -> tuple[bytes, int]:
+        if at >= len(der) or der[at] != 0x02:
+            fail()
+        size = der[at + 1]
+        raw = der[at + 2:at + 2 + size].lstrip(b"\x00") or b"\x00"
+        if len(raw) > 32:
+            fail()
+        return raw.rjust(32, b"\x00"), at + 2 + size
+
+    try:
+        r, index = read_int(index)
+        s, _ = read_int(index)
+    except SystemExit:
+        raise
+    except Exception:
+        fail()
+    return r + s
+
+
+def asc_jwt(key_path: Path, key_id: str, issuer: str, *, now: int | None = None, sign=None) -> str:
+    """An App Store Connect bearer token. The private key is not printed."""
+    if now is None:
+        now = int(datetime.datetime.now(datetime.timezone.utc).timestamp())
+    header = {"alg": "ES256", "kid": key_id, "typ": "JWT"}
+    payload = {
+        "iss": issuer,
+        "iat": now - 30,
+        "exp": now + 20 * 60,
+        "aud": "appstoreconnect-v1",
+    }
+
+    def enc(obj: dict) -> str:
+        return _b64url(json.dumps(obj, separators=(",", ":")).encode("utf-8"))
+
+    signing = f"{enc(header)}.{enc(payload)}".encode("ascii")
+    if sign is None:
+        proc = subprocess.run(
+            ["openssl", "dgst", "-sha256", "-sign", str(key_path)],
+            input=signing,
+            capture_output=True,
+            check=False,
+        )
+        if proc.returncode != 0:
+            raise SystemExit("error: could not sign the App Store Connect request")
+        signature = proc.stdout
+    else:
+        signature = sign(signing)
+    return signing.decode("ascii") + "." + _b64url(ecdsa_der_to_raw(signature))
+
+
+def asc_json(method: str, url: str, token: str, body: dict | None = None) -> dict:
+    """One App Store Connect API call. The bearer token is not printed."""
+    data = None
+    headers = {"Authorization": f"Bearer {token}", "Accept": "application/json"}
+    if body is not None:
+        data = json.dumps(body).encode("utf-8")
+        headers["Content-Type"] = "application/json"
+    req = urllib.request.Request(url, data=data, headers=headers, method=method)
+    try:
+        with urllib.request.urlopen(req, timeout=60) as resp:
+            raw = resp.read()
+    except urllib.error.HTTPError as exc:
+        detail = exc.read().decode("utf-8", "replace")
+        raise SystemExit(
+            f"error: App Store Connect API returned HTTP {exc.code}: {_redact(detail)}"
+        ) from None
+    except urllib.error.URLError:
+        raise SystemExit("error: could not reach the App Store Connect API") from None
+    try:
+        parsed = json.loads(raw.decode("utf-8"))
+    except (UnicodeError, json.JSONDecodeError):
+        raise SystemExit("error: App Store Connect API returned a response that is not JSON") from None
+    if not isinstance(parsed, dict):
+        raise SystemExit("error: App Store Connect API returned an unexpected response")
+    return parsed
+
+
+def pem_certificates(text: str) -> list[bytes]:
+    """DER certificates from a PEM bundle. The text is not logged."""
+    ders = []
+    for match in re.finditer(
+        r"-----BEGIN CERTIFICATE-----\s*(.*?)\s*-----END CERTIFICATE-----",
+        text,
+        re.S,
+    ):
+        ders.append(base64.b64decode("".join(match.group(1).split())))
+    return ders
+
+
+def keychain_distribution_ders() -> list[bytes]:
+    """Public Apple Distribution certificates in the default keychain."""
+    proc = subprocess.run(
+        ["security", "find-certificate", "-a", "-c", "Apple Distribution", "-p"],
+        capture_output=True,
+        check=False,
+    )
+    if proc.returncode != 0 or not proc.stdout:
+        raise SystemExit("error: the keychain has no Apple Distribution certificate")
+    ders = pem_certificates(proc.stdout.decode("utf-8", "replace"))
+    if not ders:
+        raise SystemExit("error: the keychain has no Apple Distribution certificate")
+    return ders
+
+
+def matching_certificate_id(resources: list, local_ders: list[bytes]) -> str:
+    """The App Store Connect id of a certificate whose bytes are in the keychain."""
+    wanted = {hashlib.sha256(der).digest() for der in local_ders}
+    types = {"DISTRIBUTION", "IOS_DISTRIBUTION"}
+    for item in resources:
+        if not isinstance(item, dict):
+            continue
+        attrs = item.get("attributes") or {}
+        if attrs.get("certificateType") not in types:
+            continue
+        content = attrs.get("certificateContent")
+        if not isinstance(content, str):
+            continue
+        try:
+            der = base64.b64decode("".join(content.split()))
+        except Exception:
+            continue
+        ident = item.get("id")
+        if hashlib.sha256(der).digest() in wanted and isinstance(ident, str) and ident:
+            return ident
+    raise SystemExit(
+        "error: the keychain Apple Distribution certificate is not in App Store Connect"
+    )
+
+
+def _parse_expiration(value: object) -> datetime.datetime | None:
+    if not isinstance(value, str) or not value:
+        return None
+    try:
+        when = datetime.datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if when.tzinfo is None:
+        when = when.replace(tzinfo=datetime.timezone.utc)
+    return when
+
+
+def usable_app_store_profile(
+    payload: dict,
+    *,
+    bundle_id: str,
+    certificate_id: str,
+    now: datetime.datetime,
+) -> dict | None:
+    """The unexpired IOS_APP_STORE profile for this bundle id and certificate, if any."""
+    chosen = None
+    chosen_exp = None
+    for item in payload.get("data") or []:
+        if not isinstance(item, dict):
+            continue
+        attrs = item.get("attributes") or {}
+        if attrs.get("profileType") != "IOS_APP_STORE":
+            continue
+        rel = item.get("relationships") or {}
+        bid = ((rel.get("bundleId") or {}).get("data") or {}).get("id")
+        if bid != bundle_id:
+            continue
+        certs = ((rel.get("certificates") or {}).get("data") or [])
+        if not any(isinstance(cert, dict) and cert.get("id") == certificate_id for cert in certs):
+            continue
+        exp = _parse_expiration(attrs.get("expirationDate"))
+        if exp is None or exp <= now:
+            continue
+        if not isinstance(attrs.get("name"), str):
+            continue
+        if chosen_exp is None or exp > chosen_exp:
+            chosen = item
+            chosen_exp = exp
+    return chosen
+
+
+def new_profile_body(*, name: str, bundle_id: str, certificate_id: str) -> dict:
+    _check_profile_name(name)
+    return {
+        "data": {
+            "type": "profiles",
+            "attributes": {"name": name, "profileType": "IOS_APP_STORE"},
+            "relationships": {
+                "bundleId": {"data": {"type": "bundleIds", "id": bundle_id}},
+                "certificates": {"data": [{"type": "certificates", "id": certificate_id}]},
+            },
+        }
+    }
+
+
+def fetch_collection(fetch, path: str) -> dict:
+    """Follow a few pages of an App Store Connect list."""
+    data: list = []
+    included: list = []
+    url = path
+    for _ in range(5):
+        page = fetch("GET", url, None)
+        data.extend(page.get("data") or [])
+        included.extend(page.get("included") or [])
+        nxt = (page.get("links") or {}).get("next")
+        if not isinstance(nxt, str) or not nxt:
+            break
+        url = nxt
+    return {"data": data, "included": included}
+
+
+def distribution_profile_name(
+    *,
+    specifier: str,
+    local_ders: list[bytes],
+    fetch,
+    now: datetime.datetime | None = None,
+) -> str:
+    """The App Store profile name for a manual distribution archive.
+
+    `specifier` is set when a profile was already installed (the optional
+    secret). Otherwise `fetch(method, path, body)` is the App Store Connect
+    API and `local_ders` are the keychain's Apple Distribution certificates.
+    """
+    if specifier:
+        _check_profile_name(specifier)
+        return specifier
+    if not local_ders:
+        raise SystemExit("error: the keychain has no Apple Distribution certificate")
+    if fetch is None:
+        raise SystemExit(
+            "error: Apple Distribution signing needs an installed App Store profile "
+            "or an App Store Connect API key"
+        )
+    if now is None:
+        now = datetime.datetime.now(datetime.timezone.utc)
+    bundles = fetch(
+        "GET",
+        f"/v1/bundleIds?filter[identifier]={urllib.parse.quote(BUNDLE)}",
+        None,
+    )
+    rows = bundles.get("data") or []
+    if not rows or not isinstance(rows[0], dict) or not rows[0].get("id"):
+        raise SystemExit(f"error: App Store Connect has no bundle id {BUNDLE}")
+    bundle_id = rows[0]["id"]
+    certs: list = []
+    for kind in ("DISTRIBUTION", "IOS_DISTRIBUTION"):
+        page = fetch("GET", f"/v1/certificates?filter[certificateType]={kind}&limit=200", None)
+        certs.extend(page.get("data") or [])
+    certificate_id = matching_certificate_id(certs, local_ders)
+    profiles = fetch_collection(
+        fetch,
+        "/v1/profiles?filter[profileType]=IOS_APP_STORE"
+        "&include=bundleId,certificates&limit=200",
+    )
+    chosen = usable_app_store_profile(
+        profiles,
+        bundle_id=bundle_id,
+        certificate_id=certificate_id,
+        now=now,
+    )
+    if chosen is None:
+        stamp = now.astimezone(datetime.timezone.utc).strftime("%Y%m%d%H")
+        names = (f"{BUNDLE} App Store", f"{BUNDLE} App Store {stamp}")
+        created = None
+        for index, name in enumerate(names):
+            try:
+                created = fetch(
+                    "POST",
+                    "/v1/profiles",
+                    new_profile_body(
+                        name=name,
+                        bundle_id=bundle_id,
+                        certificate_id=certificate_id,
+                    ),
+                )
+                break
+            except SystemExit as exc:
+                if index + 1 == len(names) or "HTTP 409" not in str(exc):
+                    raise
+        chosen = created.get("data") if isinstance(created, dict) else None
+    if not isinstance(chosen, dict):
+        raise SystemExit("error: App Store Connect did not return a provisioning profile")
+    attrs = chosen.get("attributes") or {}
+    content = attrs.get("profileContent")
+    name = attrs.get("name")
+    if not isinstance(content, str) or not isinstance(name, str):
+        ident = chosen.get("id")
+        if not isinstance(ident, str) or not ident:
+            raise SystemExit("error: App Store Connect did not return a provisioning profile")
+        full = fetch("GET", f"/v1/profiles/{ident}", None)
+        chosen = full.get("data") if isinstance(full, dict) else None
+        attrs = (chosen or {}).get("attributes") or {}
+        content = attrs.get("profileContent")
+        name = attrs.get("name")
+    if not isinstance(content, str) or not isinstance(name, str):
+        raise SystemExit("error: App Store Connect did not return a provisioning profile")
+    _check_profile_name(name)
+    raw = base64.b64decode("".join(content.split()))
+    install_provisioning_profile(raw)
+    return name
+
+
+def export_options(
+    team: str,
+    *,
+    external: bool,
+    via_altool: bool,
+    profile_name: str | None = None,
+) -> dict:
     """ExportOptions.plist values for a TestFlight upload.
 
     destination=upload makes xcodebuild talk to App Store Connect. On a CI
@@ -513,8 +933,11 @@ def export_options(team: str, *, external: bool, via_altool: bool) -> dict:
     Apple ID. via_altool exports an IPA (destination=export) so altool can
     upload it with the API key. A local `just testflight --upload` leaves
     the key unset, so via_altool is false and destination stays upload.
+
+    A distribution archive passes `profile_name` and the export stays on
+    that same manual App Store profile.
     """
-    return dict(
+    options = dict(
         method="app-store-connect",
         destination="export" if via_altool else "upload",
         teamID=team,
@@ -523,6 +946,12 @@ def export_options(team: str, *, external: bool, via_altool: bool) -> dict:
         manageAppVersionAndBuildNumber=False,
         uploadSymbols=True,
     )
+    if profile_name:
+        _check_profile_name(profile_name)
+        options["signingStyle"] = "manual"
+        options["signingCertificate"] = "Apple Distribution"
+        options["provisioningProfiles"] = {BUNDLE: profile_name}
+    return options
 
 
 def exported_ipa(export_dir: Path) -> Path:
@@ -617,9 +1046,9 @@ def main():
     if not re.fullmatch(r"[1-9][0-9]{0,3}(?:\.[0-9]{1,2}){0,2}", args.build_number):
         parser.error("Build number must have a positive major of up to four digits and up to two components of two digits")
     # A bad API key or identity fails here, before Rust and Godot run.
+    # --check does not contact Apple, so the profile is resolved after it.
     identity = code_sign_identity()
     auth = provisioning_auth_args()
-    settings = archive_signing_settings(team, identity)
     run("xcodebuild", "-version")
     notes = read_what_to_test()
     print(f"{APP}: {BUNDLE}; team {team}; build {args.build_number}", flush=True)
@@ -630,6 +1059,37 @@ def main():
     if args.check:
         prepare_ios_template(dry_run=True)
         return
+    profile_name = None
+    if identity == "Apple Distribution":
+        specifier = os.environ.get("IOS_PROVISIONING_PROFILE_SPECIFIER", "").strip()
+        if specifier:
+            profile_name = distribution_profile_name(
+                specifier=specifier, local_ders=[], fetch=None,
+            )
+        else:
+            if not any(flag == "-authenticationKeyPath" for flag in auth):
+                raise SystemExit(
+                    "error: Apple Distribution signing needs an installed App Store "
+                    "profile or an App Store Connect API key"
+                )
+            key_path = Path(os.environ["APP_STORE_CONNECT_API_KEY_PATH"].strip())
+            token = asc_jwt(
+                key_path,
+                os.environ["APP_STORE_CONNECT_API_KEY_ID"].strip(),
+                os.environ["APP_STORE_CONNECT_ISSUER_ID"].strip(),
+            )
+
+            def fetch(method: str, path: str, body: dict | None) -> dict:
+                url = path if path.startswith("https://") else ASC_API + path
+                return asc_json(method, url, token, body)
+
+            profile_name = distribution_profile_name(
+                specifier="",
+                local_ders=keychain_distribution_ders(),
+                fetch=fetch,
+            )
+        print(f"provisioning profile: {profile_name}", flush=True)
+    settings = archive_signing_settings(team, identity, profile_name)
     # Resolve ios.zip before the Rust build so a missing template fails first.
     # Release exports name this path; without it Godot stops.
     prepare_ios_template(dry_run=False)
@@ -651,6 +1111,8 @@ def main():
     run("bash", "tools/godot_headless.sh", "--export-release", "iOS", project / f"{APP}.ipa")
     if not list(project.rglob(f"{LIB}.framework")):
         raise RuntimeError("Export is missing the iOS GDExtension framework")
+    if profile_name:
+        apply_manual_signing(project, profile_name)
     # Godot writes MinimumOSVersion 15.0 into the framework. The binary is 16.0.
     align_rust_framework(project)
     dsyms = symbolicate_export(project, stage / "dSYMs")
@@ -685,14 +1147,21 @@ def main():
         "before submitting it for Beta App Review.",
         flush=True,
     )
-    if args.upload:
-        # An API key means this is CI (or a local upload that passed the same
-        # variables). destination=upload would ignore the key there.
-        via_altool = any(flag == "-authenticationKeyPath" for flag in auth)
+    # A distribution archive always exports an IPA, so a run with upload left
+    # off still produces the App Store-signed package. altool runs only for
+    # --upload. A local development archive without --upload stops at the
+    # xcarchive, as before.
+    if args.upload or profile_name:
+        via_altool = any(flag == "-authenticationKeyPath" for flag in auth) or not args.upload
         options = stage / "ExportOptions.plist"
         with options.open("wb") as f:
             plistlib.dump(
-                export_options(team, external=args.external, via_altool=via_altool),
+                export_options(
+                    team,
+                    external=args.external,
+                    via_altool=via_altool,
+                    profile_name=profile_name,
+                ),
                 f,
             )
         export_dir = stage / "ipa" if via_altool else stage / "upload"
@@ -701,7 +1170,7 @@ def main():
             "-exportOptionsPlist", options, "-exportPath", export_dir,
             *auth,
         )
-        if via_altool:
+        if args.upload and via_altool:
             ipa = exported_ipa(export_dir)
             upload_ipa(
                 ipa,
@@ -709,7 +1178,10 @@ def main():
                 issuer=os.environ["APP_STORE_CONNECT_ISSUER_ID"].strip(),
                 key_path=Path(os.environ["APP_STORE_CONNECT_API_KEY_PATH"].strip()),
             )
-        print("Uploaded. Wait for Apple processing, then assign the build to a TestFlight group.")
+        if args.upload:
+            print("Uploaded. Wait for Apple processing, then assign the build to a TestFlight group.")
+        else:
+            print(f"Exported {exported_ipa(export_dir)} (not uploaded)", flush=True)
 
 if __name__ == "__main__":
     main()
