@@ -744,14 +744,14 @@ fn results(g: &Game, c: &mut Canvas, l: &Layout) -> Vec<Button> {
         l.w / 2,
         16,
         match (won, &g.custom) {
-            _ if capped => "SHAREWARE END",
+            _ if capped => "FREE RUN",
             (true, None) => "RUN CLEAR",
             (true, Some(c)) if c.timed => "COURSE CLEAR",
             (true, Some(_)) => "FINISHED",
             (false, _) => "TIME UP",
         },
         if won || capped { YELLOW } else { RED },
-        if capped { 2 } else { 3 },
+        3,
     );
     c.text(10, 48, "TRACK  ROAD    TIME   GATE", ASPHALT_LT, 1);
     // A free drive (DESIGN §9.6) has no timer: its race counts down the
@@ -817,6 +817,12 @@ fn results(g: &Game, c: &mut Canvas, l: &Layout) -> Vec<Button> {
         // The seed, to fork any of its tracks FROM SEED.
         c.text(10, 142, &format!("SEED {}", run.run_seed()), ASPHALT_LT, 1);
     }
+    if capped {
+        // One line, under the seed and clear of RETRY. It says the free
+        // run stopped on purpose, and how long a full run is.
+        let line = shareware_line();
+        c.text_centred(l.w / 2, 164, &line, WHITE, 1);
+    }
     let r = Rect::new(6, l.bottom() - 52, l.w - 12, 46);
     if !g.demo() {
         // The same seed again: the same roads, with this run's best on each
@@ -859,6 +865,16 @@ fn results(g: &Game, c: &mut Canvas, l: &Layout) -> Vec<Button> {
     out
 }
 
+/// Why a free build stopped, in one line a child can read. The numbers
+/// are the edition's cap and a full run's length.
+fn shareware_line() -> String {
+    format!(
+        "{} FREE TRACKS. A FULL RUN IS {}.",
+        crate::tier::SHAREWARE_TRACKS,
+        TRACKS
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -866,6 +882,14 @@ mod tests {
     use crate::builder::Inline;
     use crate::input::{Event, Intents, Key};
     use racer_sim::track::fixtures;
+
+    #[test]
+    fn the_shareware_line_fits_one_row() {
+        let line = shareware_line();
+        assert_eq!(line, "2 FREE TRACKS. A FULL RUN IS 5.");
+        let w = crate::font::small_width(&line);
+        assert!(w + 16 <= 180, "{line} is {w}px");
+    }
 
     fn game() -> Game {
         Game::new(Box::new(Inline::new(|k: crate::builder::Key| {

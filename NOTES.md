@@ -1272,3 +1272,10 @@ still smokes and does not spark. They are painted in the same pass as
 the car, after the sim step, so they are not a frame of input delay.
 No new sprite. The sim does not read them. The digest stays
 `0x4e212342b9780fe7`.
+
+## Free run (2026-12-14)
+
+A shareware run that stops at its cap says FREE RUN, not SHAREWARE END.
+One line under the seed: `2 FREE TRACKS. A FULL RUN IS 5.` RETRY SEED
+stays, so the two tracks can be raced again for stars. The edition is
+not in the sim. The digest stays `0x4e212342b9780fe7`.

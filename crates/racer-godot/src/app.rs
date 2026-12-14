@@ -3237,6 +3237,15 @@ mod tests {
             g.run.as_ref().unwrap().results().len(),
             crate::tier::SHAREWARE_TRACKS
         );
+        let art = crate::sprites::Art::shared();
+        let mut c = crate::raster::Canvas::new(1, 1);
+        let buttons = crate::screens::frame(&mut g, &mut c, art);
+        let retry = buttons.iter().find(|b| b.action == Action::Retry).unwrap();
+        assert!(164 + 5 < retry.rect.y, "the line sits above RETRY");
+        let white = (0..c.w)
+            .filter(|&x| c.get(x, 166) == c.palette()[crate::palette::WHITE as usize])
+            .count();
+        assert!(white > 8, "the cap is written in one line");
         assert!(!g.can_fork(), "no FORK TRACK without the editor");
         assert_eq!(
             fx.iter()
