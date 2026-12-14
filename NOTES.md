@@ -1241,3 +1241,14 @@ TIME FOR STARS. Then never again, including a later run's track 1.
 Drawn after the sim step, so it is not a frame of input delay. DEMO,
 the button scheme, a pause, and the finish hold do not show it. The
 digest stays `0x4e212342b9780fe7`.
+
+## Calm (2026-12-14)
+
+SETTINGS has CALM next to the car colour. Off is the default, so the
+bats still flap and a low timer still flips red. On holds both still:
+the presentation clock passed to the bats and the jack-o'-lanterns is
+0, and the time colour, DRIFT! and the boost bar stop flashing. The
+number still counts down. `calm.txt` is `on` or `off`.
+A missing file is off. The sim does not read it. Input is still sampled
+in the same pass that steps the race. The digest stays
+`0x4e212342b9780fe7`.

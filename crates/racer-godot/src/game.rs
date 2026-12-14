@@ -84,6 +84,7 @@ const TRIGGER_PULL: f32 = 0.5;
 const HAPTICS_FILE: &str = "haptics.txt";
 /// Music, the engine and the stings. `off` is mute; missing is on.
 const SOUND_FILE: &str = "sound.txt";
+const CALM_FILE: &str = "calm.txt";
 const LIVERY_FILE: &str = "livery.txt";
 
 /// The title music sits under the effects.
@@ -317,6 +318,17 @@ impl INode2D for Racer {
         self.g.sound_on = if let Some(bad) = bad {
             if self.keep_aside(&bad) {
                 read_haptics(&sound_path).0
+            } else {
+                on
+            }
+        } else {
+            on
+        };
+        let calm_path = user_path(CALM_FILE);
+        let (on, bad) = read_calm(&calm_path);
+        self.g.calm = if let Some(bad) = bad {
+            if self.keep_aside(&bad) {
+                read_calm(&calm_path).0
             } else {
                 on
             }
@@ -779,6 +791,16 @@ fn may_replace_pref(hold_saves: bool, path: &std::path::Path) -> bool {
 /// is a crash between writing it and the rename. A file that is not text
 /// is not a setting: the path comes back so the caller can keep those
 /// bytes aside, and the switch stays on.
+/// `calm.txt`: `on` holds the bats and the low-time colour. Missing is
+/// motion on, the same default as a new install.
+fn read_calm(path: &std::path::Path) -> (bool, Option<std::path::PathBuf>) {
+    match crate::persist::opened_save(path) {
+        crate::persist::Opened::Text { text, .. } => (text.trim() == "on", None),
+        crate::persist::Opened::Missing => (false, None),
+        crate::persist::Opened::Unreadable { path } => (false, Some(path)),
+    }
+}
+
 fn read_haptics(path: &std::path::Path) -> (bool, Option<std::path::PathBuf>) {
     match crate::persist::opened_save(path) {
         crate::persist::Opened::Text { text, .. } => (text.trim() != "off", None),
@@ -1400,6 +1422,13 @@ impl Racer {
                         &user_path(SOUND_FILE),
                         if on { "on\n" } else { "off\n" },
                         "sound",
+                    );
+                }
+                Effect::SaveCalm(on) => {
+                    self.write_pref(
+                        &user_path(CALM_FILE),
+                        if on { "on\n" } else { "off\n" },
+                        "calm",
                     );
                 }
                 Effect::SaveLivery(livery) => {

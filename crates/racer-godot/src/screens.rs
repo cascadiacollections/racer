@@ -131,15 +131,22 @@ fn settings(g: &Game, c: &mut Canvas, l: &Layout) -> Vec<Button> {
         Action::ToggleSound,
         false,
     );
-    // One plate, under the switches and above DONE on the short phone.
-    // The word is the colour. A tap takes the next colour the stars have
-    // opened. Locked colours are skipped, not bought.
+    // Two short plates under the switches, above DONE on the short phone.
+    // The colour word, then CALM: bats and the low-time colour hold still.
+    let plate = (l.w - 24) / 2;
     labelled_small(
         c,
         &mut out,
-        Rect::new(10, 254, l.w - 20, 14),
+        Rect::new(10, 254, plate, 14),
         g.livery.label(),
         Action::CycleCar,
+    );
+    labelled_small(
+        c,
+        &mut out,
+        Rect::new(14 + plate, 254, plate, 14),
+        if g.calm { "CALM ON" } else { "CALM OFF" },
+        Action::ToggleCalm,
     );
     labelled(
         c,
@@ -226,12 +233,13 @@ fn title(g: &Game, c: &mut Canvas, art: &Art, l: &Layout) -> Vec<Button> {
         ghost_note: None,
         biome: g.title_biome(),
         season: g.season(),
-        anim: g.anim(),
+        anim: if g.calm { 0 } else { g.anim() },
+        calm: g.calm,
     };
     render::road(c, l, art, &g.title_decor[scene.biome as usize], &scene);
     let cx = l.w / 2;
     if scene.season == Season::Halloween {
-        halloween_banner(c, art, cx, g.anim());
+        halloween_banner(c, art, cx, if g.calm { 0 } else { g.anim() });
     }
     banner(c, cx, 30, "RACER", YELLOW, 5);
     banner(c, cx, 62, "EVERY ROAD PROVEN", WHITE, 1);
@@ -415,7 +423,8 @@ fn racing(g: &Game, c: &mut Canvas, art: &Art, l: &Layout) -> Vec<Button> {
     let mut scene = RaceScene::of(run.race(), run.index(), run.tracks(), g.bg.round() as i32);
     scene.biome = g.biome;
     scene.season = g.season();
-    scene.anim = g.anim();
+    scene.anim = if g.calm { 0 } else { g.anim() };
+    scene.calm = g.calm;
     scene.ghost = g.ghost().map(|gh| (gh.car().z, gh.car().x));
     scene.ghost_note = g.ghost_note();
     let held = if g.paused { Held::default() } else { g.held };
@@ -1278,13 +1287,23 @@ mod tests {
         assert!(has(&b, Action::TogglePad) && has(&b, Action::ToggleControls));
         assert!(has(&b, Action::ToggleSound) && has(&b, Action::ToggleHaptics));
         assert!(has(&b, Action::CycleCar));
+        assert!(has(&b, Action::ToggleCalm));
         let car = b.iter().find(|x| x.action == Action::CycleCar).unwrap();
+        let calm = b.iter().find(|x| x.action == Action::ToggleCalm).unwrap();
         assert!(car.rect.y + car.rect.h <= g.layout.bottom());
+        assert!(calm.rect.y + calm.rect.h <= g.layout.bottom());
+        assert!(car.rect.x + car.rect.w <= calm.rect.x);
         let w = crate::font::small_width("YELLOW CAR") as i32;
         assert!(
             w <= car.rect.w - 8,
             "YELLOW CAR is {w}px in a {}px plate",
             car.rect.w
+        );
+        let calm_w = crate::font::small_width("CALM OFF") as i32;
+        assert!(
+            calm_w <= calm.rect.w - 8,
+            "CALM OFF is {calm_w}px in a {}px plate",
+            calm.rect.w
         );
         // The row is two plates. Labels are drawn at 2x, so a long word
         // spills out of the plate and into its neighbour.

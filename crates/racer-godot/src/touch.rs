@@ -36,6 +36,8 @@ pub enum Action {
     ToggleHaptics,
     /// SETTINGS: music, the engine and the stings.
     ToggleSound,
+    /// SETTINGS: hold the bats and the low-time colour still.
+    ToggleCalm,
     /// SETTINGS: the next unlocked car colour. Stars are not spent.
     CycleCar,
     CloseSettings,

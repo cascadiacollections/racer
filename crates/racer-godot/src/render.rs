@@ -70,8 +70,10 @@ pub struct RaceScene<'a> {
     /// Presentation only; [`Season::None`] unless the game says otherwise.
     pub season: Season,
     /// The presentation clock (30 steps a second) the scenery animates by:
-    /// the twins' bats. Never the sim's tick.
+    /// the twins' bats. Never the sim's tick. Zero when motion is held.
     pub anim: u32,
+    /// Bats and the low-time colour hold still. Presentation only.
+    pub calm: bool,
 }
 
 impl<'a> RaceScene<'a> {
@@ -94,6 +96,7 @@ impl<'a> RaceScene<'a> {
             biome: Biome::of_track(index),
             season: Season::None,
             anim: 0,
+            calm: false,
         }
     }
 
@@ -895,7 +898,9 @@ pub fn hud(c: &mut Canvas, l: &Layout, s: &RaceScene) {
     let r = l.hud;
     c.rect(r.x, r.y, r.w, r.h, INK);
     let low = s.timed && s.timer < 5 * racer_sim::TICKS_PER_SEC;
-    let flash = s.tick % 30 < 15;
+    // Calm holds the flashes: the time colour, DRIFT!, and the boost bar.
+    // The number still counts down.
+    let flash = !s.calm && s.tick % 30 < 15;
     c.text(r.x + 3, r.y + 2, "TIME", WHITE, 1);
     let tc = if low && flash { RED } else { YELLOW };
     if s.timed {
@@ -1119,7 +1124,35 @@ pub(crate) mod tests {
             biome: Biome::Meadow,
             season: Season::None,
             anim: 0,
+            calm: false,
         }
+    }
+
+    #[test]
+    fn calm_holds_the_bats_and_the_low_timer() {
+        let show = showcase();
+        let mut still = twin_scene(&show, Biome::Meadow);
+        still.anim = 0;
+        let flapping = twin_scene(&show, Biome::Meadow);
+        assert_ne!(
+            draw(&still, 360).digest(),
+            draw(&flapping, 360).digest(),
+            "the bats move"
+        );
+
+        let t = fixtures::drag_strip();
+        let l = Layout::new(320);
+        let time = |tick: u32, calm: bool| {
+            let mut s = scene(&t, 40.0, 0.0, 0);
+            s.timer = 10;
+            s.tick = tick;
+            s.calm = calm;
+            let mut c = Canvas::new(l.w, l.h);
+            hud(&mut c, &l, &s);
+            c.digest()
+        };
+        assert_ne!(time(0, false), time(20, false), "a low timer flashes");
+        assert_eq!(time(0, true), time(20, true), "calm holds the colour");
     }
 
     fn draw(s: &RaceScene, h: i32) -> Canvas {
