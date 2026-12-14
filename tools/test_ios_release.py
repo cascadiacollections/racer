@@ -533,7 +533,7 @@ class FrameworkMinimumTests(unittest.TestCase):
     def test_release_cargo_keeps_debug_info_for_the_dsym(self) -> None:
         source = (ROOT / "tools" / "testflight.py").read_text(encoding="utf-8")
         self.assertIn('"profile.release.debug=true"', source)
-        self.assertIn("uploadSymbols=True", source)
+        self.assertIn('"uploadSymbols": True', source)
         self.assertIn("install_dsyms", source)
 
 
@@ -685,6 +685,8 @@ class TestFlightCITests(unittest.TestCase):
         chosen = tf.usable_app_store_profile(
             payload, bundle_id="bundle-1", certificate_id="cert-1", now=now,
         )
+        self.assertIsNotNone(chosen)
+        assert chosen is not None
         self.assertEqual(chosen["id"], "live")
         calls = []
 
@@ -912,7 +914,7 @@ class TestFlightCITests(unittest.TestCase):
         self.assertIn('"-authenticationKeyID"', source)
         self.assertIn('"-authenticationKeyIssuerID"', source)
         self.assertIn('DEFAULT_CODE_SIGN_IDENTITY = "Apple Development"', source)
-        self.assertIn("signingStyle=\"automatic\"", source)
+        self.assertIn('"signingStyle": "automatic"', source)
 
     def test_the_testflight_workflow_uploads_main_and_names_its_secrets(self) -> None:
         workflow = (ROOT / ".github/workflows/testflight.yml").read_text(encoding="utf-8")

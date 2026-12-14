@@ -937,15 +937,15 @@ def export_options(
     A distribution archive passes `profile_name` and the export stays on
     that same manual App Store profile.
     """
-    options = dict(
-        method="app-store-connect",
-        destination="export" if via_altool else "upload",
-        teamID=team,
-        signingStyle="automatic",
-        testFlightInternalTestingOnly=not external,
-        manageAppVersionAndBuildNumber=False,
-        uploadSymbols=True,
-    )
+    options: dict[str, str | bool | dict[str, str]] = {
+        "method": "app-store-connect",
+        "destination": "export" if via_altool else "upload",
+        "teamID": team,
+        "signingStyle": "automatic",
+        "testFlightInternalTestingOnly": not external,
+        "manageAppVersionAndBuildNumber": False,
+        "uploadSymbols": True,
+    }
     if profile_name:
         _check_profile_name(profile_name)
         options["signingStyle"] = "manual"
