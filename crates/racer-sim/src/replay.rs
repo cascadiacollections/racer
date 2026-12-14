@@ -668,6 +668,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "drives whole tracks; Miri cannot finish those laps in CI"
+    )]
     fn a_run_replays_from_its_seed_and_log() {
         let mut tracks = crate::run::TrackCache::new();
         let live = crate::run::autoplay(11, 3, &mut tracks).expect("seed 11 proves");
@@ -682,6 +686,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "drives whole tracks; Miri cannot finish those laps in CI"
+    )]
     fn observing_a_reconstruction_sees_every_tick_and_changes_nothing() {
         let mut tracks = crate::run::TrackCache::new();
         let live = crate::run::autoplay(11, 3, &mut tracks).expect("seed 11 proves");
@@ -696,6 +704,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "drives whole tracks; Miri cannot finish those laps in CI"
+    )]
     fn a_run_file_round_trips_and_rejects_what_it_would_not_write() {
         let mut tracks = crate::run::TrackCache::new();
         let live = crate::run::autoplay(5, 1, &mut tracks).expect("seed 5 proves");
@@ -744,6 +756,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "drives whole tracks; Miri cannot finish those laps in CI"
+    )]
     fn a_fork_out_of_place_is_an_error() {
         let mut tracks = crate::run::TrackCache::new();
         // Braking the whole first race loses it: no fork follows a loss.

@@ -275,6 +275,13 @@ records the decisions and measurements behind its numbers.
   benches (`cargo bench -p racer-sim --no-run`, Linux only), **typos +
   zizmor + machete** (unused dependencies), and **cargo-deny**
   (`deny.toml`).
+- **miri** (`cargo +nightly-2026-12-13 miri test -p racer-sim`; tests that
+  spawn a process, touch the filesystem, open insta's socket, or drive a
+  whole generated track are ignored under Miri) and **coverage**
+  (`cargo llvm-cov` on `racer-sim`, lcov uploaded as an artifact, summary
+  on the job). Linux only. The Godot crate is not interpreted or
+  instrumented. On `main`, **sbom** uploads a CycloneDX bill of materials
+  (`cargo-cyclonedx`) as an artifact.
 - **android**: exports the release APK with the stripped engine and uploads
   it; on `main`, **dev release** replaces the rolling
   [`dev`](https://github.com/cascadiacollections/racer/releases/tag/dev)

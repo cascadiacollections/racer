@@ -355,6 +355,10 @@ mod tests {
     use crate::track::{fixtures, Builder};
 
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "drives whole tracks; Miri cannot finish those laps in CI"
+    )]
     fn it_finishes_the_fixtures_cleanly() {
         for t in [
             fixtures::sweep_and_hairpin(),
@@ -368,6 +372,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "drives whole tracks; Miri cannot finish those laps in CI"
+    )]
     fn it_passes_the_slow_car_without_touching_it() {
         let run = perfect_run(&Arc::new(fixtures::hazards()), &CarParams::BASE, false);
         let car = run.race.track().traffic()[0];
@@ -381,6 +389,10 @@ mod tests {
     /// sound if, whenever it fits, the timed search would have chosen the
     /// same plan and so driven the same race.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "drives whole tracks; Miri cannot finish those laps in CI"
+    )]
     fn a_search_whose_envelope_fits_the_timer_need_not_be_repeated() {
         use crate::upgrade::reachable;
         let (mut fit, mut unfit) = (0, 0);
@@ -428,6 +440,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "drives whole tracks; Miri cannot finish those laps in CI"
+    )]
     fn a_long_tight_corner_is_drifted_and_drifting_it_pays() {
         let mut b = Builder::new();
         b.straight(60)

@@ -438,6 +438,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "drives whole tracks; Miri cannot finish those laps in CI"
+    )]
     fn a_run_forks_and_stacks_upgrades() {
         let mut tracks = TrackCache::new();
         let mut run = RunState::new(5, &mut tracks).expect("seed 5 proves");
@@ -458,6 +462,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "drives whole tracks; Miri cannot finish those laps in CI"
+    )]
     fn a_run_that_runs_out_of_time_is_lost() {
         let mut tracks = TrackCache::new();
         let mut run = RunState::new(5, &mut tracks).expect("seed 5 proves");
@@ -494,6 +502,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "drives whole tracks; Miri cannot finish those laps in CI"
+    )]
     fn generate_redraws_when_the_fallback_fails_the_floor() {
         let normal = crate::track::track_hash(&Generate::proven(1, 0, 0).expect("seed 1 proves"));
         // 8 draws, 2 repairs, then the fallback. The next candidate is a

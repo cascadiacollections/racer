@@ -155,6 +155,10 @@ mod tests {
     use crate::track::fixtures;
 
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "drives whole tracks; Miri cannot finish those laps in CI"
+    )]
     fn allotments_are_quarter_seconds_that_cover_the_typical_human() {
         let t = Arc::new(fixtures::sweep_and_hairpin());
         let c = calibrate(&t, Loadout::BASE, 1, 240, 8).expect("drivable");
@@ -166,6 +170,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "drives whole tracks; Miri cannot finish those laps in CI"
+    )]
     fn the_weakest_loadout_is_the_slowest_one() {
         let t = Arc::new(fixtures::sweep_and_hairpin());
         let fast = Loadout::BASE.with(crate::upgrade::Upgrade::Engine);

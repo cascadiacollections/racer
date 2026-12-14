@@ -156,6 +156,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "decodes every shipped course; Miri took about 75 seconds"
+    )]
     fn every_course_decodes_proven_and_without_problems() {
         assert_eq!(layouts().len(), COURSES.len());
         for (c, l) in COURSES.iter().zip(layouts()) {
@@ -181,6 +185,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "drives whole tracks; Miri cannot finish those laps in CI"
+    )]
     fn every_course_proves_to_the_timers_it_carries() {
         for l in layouts() {
             assert_eq!(l.verify(), Verified::Confirmed, "{}", l.name);

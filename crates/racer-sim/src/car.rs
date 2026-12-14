@@ -651,6 +651,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "drives whole tracks; Miri cannot finish those laps in CI"
+    )]
     fn a_narrowing_road_sweeps_the_car_inward_at_a_bounded_rate() {
         let bound = NARROW_PUSH * DT;
         // A generated narrows (12 m to 9 m) and the widest hand-made step.
@@ -719,6 +723,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "runs the car for 40s on every surface; Miri took about 3 minutes"
+    )]
     fn each_surface_settles_at_its_own_top_speed() {
         for surface in Surface::ALL {
             let mut b = Builder::new();

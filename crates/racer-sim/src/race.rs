@@ -326,6 +326,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "drives whole tracks; Miri cannot finish those laps in CI"
+    )]
     fn an_untimed_race_records_its_splits() {
         let mut race = Race::new(Arc::new(fixtures::sweep_and_hairpin()), CarParams::BASE);
         drive(&mut race);
@@ -335,6 +339,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "drives whole tracks; Miri cannot finish those laps in CI"
+    )]
     fn leftover_time_carries_into_the_next_section() {
         let mut probe = Race::new(Arc::new(fixtures::sweep_and_hairpin()), CarParams::BASE);
         drive(&mut probe);

@@ -65,6 +65,10 @@ fn drive_hash(key: u64, track: Arc<Track>) -> u64 {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "drives whole tracks; Miri cannot finish those laps in CI"
+)]
 fn a_fork_is_the_generated_road_exactly_and_races_identically() {
     for (seed, index, branch) in [(1, 0, 0), (7, 2, 1), (3, 4, 1)] {
         let built = build(seed, index, branch, Effort::default());
@@ -90,6 +94,10 @@ fn a_fork_is_the_generated_road_exactly_and_races_identically() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "drives whole tracks; Miri cannot finish those laps in CI"
+)]
 fn a_fork_has_no_problems_and_its_code_is_within_budget() {
     for seed in 0..6 {
         for index in 0..crate::gen::difficulty::TRACKS {
@@ -119,6 +127,10 @@ fn an_unproven_layout_drives_with_no_timer() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "drives whole tracks; Miri cannot finish those laps in CI"
+)]
 fn a_proof_is_stamped_and_the_stamp_is_checked() {
     let (proven, report) = course().prove().expect("the course proves");
     assert_eq!(report.loadouts, 1);
@@ -169,6 +181,10 @@ fn a_proof_is_stamped_and_the_stamp_is_checked() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "drives whole tracks; Miri cannot finish those laps in CI"
+)]
 fn proving_is_deterministic_and_ignores_an_old_proof() {
     let a = course().prove().unwrap().0;
     let b = a.prove().unwrap().0;
@@ -176,6 +192,10 @@ fn proving_is_deterministic_and_ignores_an_old_proof() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "drives a whole course; Miri cannot finish that lap in CI"
+)]
 fn a_layout_that_cannot_be_driven_is_not_proven() {
     // A wall of rocks across the road a few segments past the first gate.
     let mut l = course();
@@ -306,6 +326,10 @@ const RIDGE_RUN_BEFORE_BIOMES: &str = concat!(
 );
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "decodes a long share code for every biome; Miri had not finished after 7 minutes"
+)]
 fn a_code_from_before_biomes_reads_as_a_meadow_and_repainting_keeps_its_proof() {
     // Old codes: format 1, a meadow, the proof standing.
     let old = Layout::from_code(RIDGE_RUN_BEFORE_BIOMES).unwrap();
@@ -426,6 +450,10 @@ fn format_two_has_one_spelling_and_refuses_unknown_biomes() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "drives whole tracks; Miri cannot finish those laps in CI"
+)]
 fn a_fork_keeps_its_tracks_biome() {
     for index in 0..crate::gen::difficulty::TRACKS {
         let f = fork(2, index, 0);
@@ -436,6 +464,10 @@ fn a_fork_keeps_its_tracks_biome() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "tries every one-character edit of a share code; thousands of decodes under Miri"
+)]
 fn every_single_character_typo_is_caught() {
     let code = hand_made().to_code().unwrap();
     let body = &code.as_bytes()[DRAFT_PREFIX.len()..];
@@ -553,6 +585,10 @@ fn replay_custom(text: &str) -> RunState {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "drives a whole course; Miri cannot finish that lap in CI"
+)]
 fn a_custom_race_saves_as_a_v2_run_file_that_replays_exactly() {
     let proven = bundled::layouts().remove(0);
     for timed in [true, false] {
@@ -660,6 +696,10 @@ fn chain(parts: &[Layout]) -> Layout {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "drives whole tracks; Miri cannot finish those laps in CI"
+)]
 fn a_three_minute_layout_proves_under_the_scaled_band() {
     // Three first tracks end to end: about 7.6 km, three minutes for the
     // perfect bot. Under the generated band (18 s at most left) it fails
@@ -684,6 +724,10 @@ fn a_three_minute_layout_proves_under_the_scaled_band() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "drives whole tracks; Miri cannot finish those laps in CI"
+)]
 fn the_race_cap_only_grows_for_roads_no_generator_makes() {
     use crate::race::{race_cap, MAX_RACE_TICKS, RACE_CAP_SPEED};
     for (seed, index, branch) in [(1, 0, 0), (2, 4, 1), (3, 2, 0)] {
@@ -716,6 +760,10 @@ const FIRST_LIGHT_RULES_1: &str = concat!(
 );
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "drives whole tracks; Miri cannot finish those laps in CI"
+)]
 fn a_stamp_from_older_rules_is_stale_and_proves_again_to_the_same_timers() {
     let old = Layout::from_code(FIRST_LIGHT_RULES_1).unwrap();
     if crate::SIM_EPOCH == bundled::MADE_IN {
@@ -830,6 +878,10 @@ proptest! {
     #![proptest_config(ProptestConfig::with_cases(256))]
 
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "builds and codes 256 random layouts; Miri cannot finish that many within 30s"
+    )]
     fn any_layout_round_trips_through_its_code(l in layout()) {
         let code = l.to_code().unwrap();
         prop_assert!(code.len() <= MAX_CODE_CHARS);
@@ -843,6 +895,10 @@ proptest! {
     }
 
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "proptest calls getcwd, which Miri isolation rejects"
+    )]
     fn any_text_is_a_layout_or_an_error(text in ".{0,300}") {
         let _ = Layout::from_code(&text);
         let _ = Layout::from_code(&format!("RD{text}"));
@@ -850,6 +906,10 @@ proptest! {
     }
 
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "decodes 256 random bodies; Miri cannot finish that many within 30s"
+    )]
     fn any_framed_body_is_a_layout_or_an_error(body in prop::collection::vec(any::<u8>(), 0..400)) {
         // Bodies with a valid checksum reach the bit-level decoder.
         let mut bytes = vec![LAYOUT_FORMAT];
@@ -866,6 +926,10 @@ proptest! {
     }
 
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "decodes 256 mutated codes; Miri cannot finish that many within 30s"
+    )]
     fn a_mutated_code_is_never_a_panic(l in layout(), at in any::<prop::sample::Index>(), c in 0usize..32) {
         let mut code = l.to_code().unwrap().into_bytes();
         let i = 2 + at.index(code.len() - 2);
