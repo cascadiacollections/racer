@@ -795,6 +795,96 @@ class TestFlightCITests(unittest.TestCase):
         self.assertNotIn("POST", [method for method, _path in calls])
         self.assertNotIn("/v1/profiles/other-app", [path for _method, path in calls])
 
+    def test_a_profile_matches_when_any_embedded_cert_is_the_keychain_cert(self) -> None:
+        """The Dec 13 2027 store profile embeds the CI cert and an older one.
+
+        The Dec 6 profile embeds only the older cert. The keychain holds the
+        CI cert, so that older profile is not installed.
+        """
+        now = datetime.datetime(2026, 12, 14, tzinfo=datetime.timezone.utc)
+        ci_der = b"\x30\x03\x01\x02\x03"
+        old_der = b"\x30\x03\x09\x08\x07"
+        new_uuid = "272dd402-5194-455b-af2f-b205c5b83c19"
+        old_uuid = "AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE"
+        xcode_name = "iOS Team Store Provisioning Profile: com.cascadiacollections.racer"
+
+        def pack(name: str, uuid: str, certs: list[bytes]) -> bytes:
+            meta = tf.profile_metadata(_profile_bytes())
+            meta["Name"] = name
+            meta["UUID"] = uuid
+            meta["DeveloperCertificates"] = certs
+            buf = io.BytesIO()
+            plistlib.dump(meta, buf, fmt=plistlib.FMT_XML)
+            return b"CMS-junk\n" + buf.getvalue() + b"\nCMS-end"
+
+        # The older certificate is first, so a check of only the first cert would miss.
+        current = pack(xcode_name, new_uuid, [old_der, ci_der])
+        stale = pack("com.cascadiacollections.racer App Store", old_uuid, [old_der])
+        self.assertTrue(tf.profile_covers(tf.profile_metadata(current), [ci_der]))
+        self.assertFalse(tf.profile_covers(tf.profile_metadata(stale), [ci_der]))
+        calls = []
+
+        def fetch(method, path, body):
+            calls.append((method, path))
+            self.assertNotIn("include=", path)
+            if path.startswith("/v1/certificates"):
+                return {"data": [{
+                    "id": "cert-ci",
+                    "attributes": {
+                        "certificateType": "DISTRIBUTION",
+                        "certificateContent": base64.b64encode(ci_der).decode("ascii"),
+                    },
+                }]}
+            if path.startswith("/v1/bundleIds?"):
+                return {"data": [{"id": "bundle-1"}]}
+            if path.startswith("/v1/bundleIds/bundle-1/profiles"):
+                return {"data": [
+                    {
+                        "id": "OLDPROF",
+                        "attributes": {
+                            "name": "com.cascadiacollections.racer App Store",
+                            "profileType": "IOS_APP_STORE",
+                            "expirationDate": "2027-12-06T00:00:00Z",
+                        },
+                        "relationships": {
+                            "bundleId": {"data": {"id": "bundle-1"}},
+                            "certificates": {"data": [{"id": "cert-old"}]},
+                        },
+                    },
+                    {
+                        "id": "NEWPROF",
+                        "attributes": {
+                            "name": xcode_name,
+                            "profileType": "IOS_APP_STORE",
+                            "expirationDate": "2027-12-13T00:00:00Z",
+                        },
+                        "relationships": {
+                            "bundleId": {"data": {"id": "bundle-1"}},
+                            "certificates": {"data": [{"id": "cert-old"}]},
+                        },
+                    },
+                ]}
+            if path == "/v1/profiles/NEWPROF":
+                return {"data": {"id": "NEWPROF", "attributes": {"profileContent": base64.b64encode(current).decode("ascii")}}}
+            if path == "/v1/profiles/OLDPROF":
+                return {"data": {"id": "OLDPROF", "attributes": {"profileContent": base64.b64encode(stale).decode("ascii")}}}
+            raise AssertionError((method, path, body))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(tf, "_PROFILES_DIR", Path(tmp)):
+                name = tf.distribution_profile_name(
+                    specifier="",
+                    local_ders=[ci_der],
+                    fetch=fetch,
+                    now=now,
+                )
+            self.assertEqual(name, xcode_name)
+            installed = list(Path(tmp).glob("*.mobileprovision"))
+            self.assertEqual([path.name for path in installed], [f"{new_uuid}.mobileprovision"])
+            self.assertEqual(installed[0].read_bytes(), current)
+        self.assertNotIn("POST", [method for method, _path in calls])
+        self.assertNotIn("/v1/profiles/OLDPROF", [path for _method, path in calls])
+
     def test_a_forbidden_profile_create_names_the_admin_key(self) -> None:
         now = datetime.datetime(2026, 6, 1, tzinfo=datetime.timezone.utc)
         der = b"\x30\x03\x01\x02\x03"

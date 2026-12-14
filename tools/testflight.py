@@ -910,7 +910,11 @@ def profiles_for_bundle(profiles: list, bundle_resource_id: str, now: datetime.d
 
 
 def profile_covers(meta: dict, local_ders: list[bytes]) -> bool:
-    """True when the profile's embedded cert and app id match this archive.
+    """True when any embedded certificate matches the keychain and the app id is this archive.
+
+    A profile may embed an older distribution certificate next to the one
+    in the keychain. One match is enough. A profile that holds only the
+    older certificate does not.
 
     application-identifier is TEAMID.bundle. The team id is ten letters or
     digits, so a longer bundle id cannot pass by being a suffix.
@@ -1001,8 +1005,9 @@ def profile_from_embedded_certificate(
     """Install a profile whose certificate link was missing or disagreed.
 
     A list can omit the certificate link, and that link's id can disagree
-    with the certificate resource id. The embedded certificate is the check
-    Xcode uses. Returns the profile name, or None.
+    with the certificate resource id. Any embedded certificate that matches
+    the keychain is enough. A profile whose certificates are all older is
+    left in place. Returns the profile name, or None.
     """
     for profile in profiles_for_bundle(profiles, bundle_resource_id, now):
         ident = profile.get("id")
