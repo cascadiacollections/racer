@@ -40,6 +40,12 @@ pub const FORK_Y: i32 = 20;
 /// The fork's stars are twice the in-race size: this is the reward.
 pub const FORK_SCALE: i32 = 2;
 
+/// Where the finish hold draws its stars, in the sky above the car.
+pub const FINISH_Y: i32 = 36;
+
+/// The finish hold's stars: big enough to read, still clear of the car.
+pub const FINISH_SCALE: i32 = 3;
+
 /// The file's name, in the user data directory.
 pub const FILE: &str = "stars.txt";
 
@@ -234,6 +240,20 @@ pub fn paint_race(c: &mut Canvas, road_w: i32, filled: u8, caption: Option<&str>
     if let Some(text) = caption {
         c.text(spot.x + row_width(RACE_SCALE) + gap, spot.y, text, WHITE, 1);
     }
+}
+
+/// The finish hold: the fork's words, at [`FINISH_Y`], over the road.
+pub fn paint_finish(c: &mut Canvas, cx: i32, copy: &ForkCopy) {
+    draw_centered(c, cx, FINISH_Y, copy.filled, FINISH_SCALE);
+    let y = FINISH_Y + STAR_H * FINISH_SCALE + 4;
+    c.text_centred(cx, y, &copy.line, WHITE, 1);
+    c.text_centred(
+        cx,
+        y + 10,
+        &copy.sub,
+        if copy.hot { YELLOW } else { WHITE },
+        1,
+    );
 }
 
 /// Three stars centred on `cx`, on an ink plate. The fork's reward.

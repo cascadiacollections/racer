@@ -112,17 +112,23 @@ fn settings(g: &Game, c: &mut Canvas, l: &Layout) -> Vec<Button> {
     } {
         c.text_centred(l.w / 2, y, text, WHITE, 1);
     }
-    // Felt on a phone and on a pad that rumbles: spins, boosts, gates.
+    // One row: the short phone has no spare column under this. Vibration
+    // and sound are separate. Mute does not turn the taps off.
+    let row_w = (l.w - 24) / 2;
     labelled(
         c,
         &mut out,
-        Rect::new(10, 224, l.w - 20, 28),
-        if g.haptics {
-            "VIBRATION  ON"
-        } else {
-            "VIBRATION  OFF"
-        },
+        Rect::new(10, 224, row_w, 28),
+        if g.haptics { "SHAKE ON" } else { "SHAKE OFF" },
         Action::ToggleHaptics,
+        false,
+    );
+    labelled(
+        c,
+        &mut out,
+        Rect::new(14 + row_w, 224, row_w, 28),
+        if g.sound_on { "SOUND ON" } else { "SOUND OFF" },
+        Action::ToggleSound,
         false,
     );
     labelled(
@@ -399,8 +405,12 @@ fn racing(g: &Game, c: &mut Canvas, art: &Art, l: &Layout) -> Vec<Button> {
     } else {
         render::race_frame(c, l, art, &g.decor, &scene, held);
     }
-    // Not while paused: the settings button sits in this corner.
-    if !g.paused {
+    if let Some(copy) = g.finish_copy() {
+        // The race is over. The stars are the picture; the small row would
+        // only repeat them.
+        stars::paint_finish(c, l.w / 2, &copy);
+    } else if !g.paused {
+        // Not while paused: the settings button sits in this corner.
         if let Some(live) = g.star_live() {
             stars::paint_race(c, l.w, live.filled, live.caption.as_deref());
         }
@@ -1126,9 +1136,21 @@ mod tests {
         assert!(has(&b, Action::Resume) && !has(&b, Action::Left));
         out.push(("paused", c));
         step(&mut g, vec![Event::Back]);
+        let mut finish = None;
         while g.mode == Mode::Racing {
-            step(&mut g, vec![]);
+            let (c, _) = step(&mut g, vec![]);
+            if finish.is_none() && g.finish_copy().is_some() {
+                finish = Some(c);
+            }
         }
+        let finish = finish.expect("the finish holds the stars on the road");
+        let (sx, sy) = stars::hot_centered(g.layout.w / 2, stars::FINISH_Y, stars::FINISH_SCALE, 1);
+        assert_eq!(
+            finish.get(sx, sy),
+            finish.palette()[YELLOW as usize],
+            "the held finish fills its stars"
+        );
+        out.push(("finish_stars", finish));
         let (c, b) = step(&mut g, vec![]);
         assert_eq!(g.mode, Mode::Fork);
         assert!(has(&b, Action::PickEasy) && has(&b, Action::PickHard));
@@ -1220,6 +1242,14 @@ mod tests {
         g.settings = true;
         let (c, b) = step(&mut g, vec![]);
         assert!(has(&b, Action::TogglePad) && has(&b, Action::ToggleControls));
+        assert!(has(&b, Action::ToggleSound) && has(&b, Action::ToggleHaptics));
+        // The row is two plates. Labels are drawn at 2x, so a long word
+        // spills out of the plate and into its neighbour.
+        let row_w = (g.layout.w - 24) / 2;
+        for label in ["SHAKE ON", "SHAKE OFF", "SOUND ON", "SOUND OFF"] {
+            let w = crate::font::small_width(label) as i32 * 2;
+            assert!(w <= row_w - 8, "{label} is {w}px in a {row_w}px plate");
+        }
         for x in &b {
             assert!(x.rect.y + x.rect.h <= g.layout.bottom(), "{:?}", x.action);
         }

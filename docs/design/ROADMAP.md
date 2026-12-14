@@ -69,9 +69,9 @@ parent hits on a phone, and none of them need a new track format.
 | # | Item | Size | Why this, and why here |
 |---|---|---|---|
 | 1 | **Star targets** (done, this round) | S | The tightest gate's leftover time becomes 1, 2 or 3 stars. A finish is 1, the track's built-in cushion is 2, that cushion plus 3 seconds is 3. The row is on screen during the race, the fork says what the next star costs, and the best per track is kept. RETRY has a target a child can say out loud. Rules below. |
-| 2 | **Finish celebration** | S | The fork already shows the stars, then immediately asks for a road. Hold the finish for about a second: the stars just earned, big, over the road, reusing the chime. No new audio file. The sim has already finished; this only delays the mode change. It is the moment the stars land. |
-| 3 | **Mute** | S | Settings has vibration and no volume. A child in a quiet room, or a parent handing over a phone, needs one saved switch that silences music, engine and stings together. Ship this before more juice that makes more sound. |
-| 4 | **Car colours from stars** | M | Four body colours from indices the palettes already share (red, yellow, white, the pale ice). Red is free. The others unlock at a lifetime star count and are never spent: unlocking does not take stars away. A small row on the title, saved like the other settings. This is the collection loop across days. Recolour in code; no new sprite sheet. |
+| 2 | **Finish hold** (done) | S | After a timed finish the stars stay on the road for 0.7 s, then the fork. A tap skips. Time up does not celebrate. The sim has already stopped, so this is not steering latency. The win sting, on the last track, plays over the stars. |
+| 3 | **Sound switch** (done) | S | SETTINGS shares one row: SHAKE and SOUND, saved apart. SOUND OFF silences music, the engine and the stings. Shake stays on. The word VIBRATION does not fit a half row at the label size. DEMO stays silent. |
+| 4 | **Car colours from stars** | M | Not this round. The body ramp and the brake lamps both use red, and the wing plates are red literals, so a recolour is a ramp parameter on the model, not a blit. Do that without moving a red pixel of the default car, or the golden frames move. Red free; yellow, white and ice unlock from lifetime stars and are never spent. |
 | 5 | **Track 1 coach** | S | Three lines, track 1 only, until the first star is banked: drag to steer, push up to drift, keep time for stars. Then stop. The DRIFT! banner already marks a corner. This is the missing first minute. |
 | 6 | **Gold-pace ghost** | M | Beside "your best", a ghost that finishes on the three-star bar, display-only like the current ghost. It must not affect the player's race or the determinism digest. Do it after colours so the star rules have been lived with. If the pace cannot be built without changing bot or car code, stop and write the proposal instead. |
 | 7 | **Drift sparks** | S | A few yellow pixels at the tyres while drifting, drawn like the smoke that is already there. Felt in a corner, not a new system. After the coach, so track 1 is readable before it gets busier. |
@@ -105,6 +105,12 @@ the stars for each track and a total.
 
 Words travel with the shapes, so the grade is not colour alone.
 
+A timed finish holds those stars on the road for 0.7 s (`CELEBRATE_SECS`).
+A new tap opens the fork at once. A free drive, a time up, and the
+benchmark (`fixed_forks`) do not hold. Input still reaches the sim in the
+same pass that draws the frame. The 200 ms steer ramp is the logged byte
+and is unchanged.
+
 ## Production checklist
 
 Already in the tree, and worth not breaking:
@@ -118,13 +124,14 @@ Already in the tree, and worth not breaking:
 - [x] Determinism digest, replays, epoch
 - [x] No ads, purchases, or accounts
 - [x] Internal TestFlight path ([docs/testflight.md](../testflight.md))
-- [x] Star targets (this round)
+- [x] Star targets
+- [x] Finish hold, skippable, after the race has stopped
+- [x] Sound switch, saved, separate from vibration
 
 Still open for a store build. None of these are an excuse to add a
 backend.
 
 - [ ] A name, and the DESIGN §7 independence list signed off
-- [ ] Mute (item 3)
 - [ ] A first-minute coach (item 5)
 - [ ] iOS screenshots and an age rating; Android already has fastlane text
 - [ ] What to Test pasted for each TestFlight build (the command prints it;
@@ -154,7 +161,9 @@ backend.
 
 ## Next rounds
 
-1. **Finish celebration** — the stars, big, for a moment on the road
-   before the fork.
-2. **Mute** — one saved switch in Settings.
-3. **Car colours** — unlocked by stars already earned, never spent.
+1. **Car colours.** Parameterize the body ramp. Leave the red car's pixels
+   where they are. Unlock yellow, white and ice from lifetime stars.
+   Never spend the stars.
+2. **Track 1 coach.** Three lines, then stop.
+3. **Reduce motion.** Bats and the low-time flash hold still, saved next
+   to sound.
