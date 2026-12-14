@@ -6,6 +6,8 @@ Godot exports. These tests never download a template or talk to Apple.
 
 import base64
 import contextlib
+import datetime
+import email.message
 import io
 import json
 import re
@@ -16,6 +18,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import urllib.error
 import zipfile
 from collections.abc import Callable
 from pathlib import Path
@@ -532,7 +535,7 @@ class FrameworkMinimumTests(unittest.TestCase):
     def test_release_cargo_keeps_debug_info_for_the_dsym(self) -> None:
         source = (ROOT / "tools" / "testflight.py").read_text(encoding="utf-8")
         self.assertIn('"profile.release.debug=true"', source)
-        self.assertIn("uploadSymbols=True", source)
+        self.assertIn('"uploadSymbols": True', source)
         self.assertIn("install_dsyms", source)
 
 
@@ -585,12 +588,521 @@ class TestFlightCITests(unittest.TestCase):
     def test_distribution_identity_is_opt_in(self) -> None:
         with mock.patch.dict(os.environ, {"IOS_CODE_SIGN_IDENTITY": "  Apple Distribution  "}, clear=True):
             self.assertEqual(tf.code_sign_identity(), "Apple Distribution")
-            settings = tf.archive_signing_settings("9L45FNA7XM")
-        # Xcode 26 rejects Automatic plus a distribution identity. "-" keeps
-        # automatic signing, which then selects that certificate.
+            with self.assertRaises(SystemExit) as raised:
+                tf.archive_signing_settings("9L45FNA7XM", "Apple Distribution")
+        self.assertIn("provisioning profile", str(raised.exception))
+        settings = tf.archive_signing_settings("9L45FNA7XM", "Apple Distribution", "Racer App Store")
+        self.assertEqual(
+            settings,
+            [
+                "DEVELOPMENT_TEAM=9L45FNA7XM",
+                "PRODUCT_BUNDLE_IDENTIFIER=com.cascadiacollections.racer",
+                "CODE_SIGN_STYLE=Manual",
+                "CODE_SIGN_IDENTITY=Apple Distribution",
+                "PROVISIONING_PROFILE_SPECIFIER=Racer App Store",
+            ],
+        )
+        self.assertNotIn("CODE_SIGN_STYLE=Automatic", settings)
+        # "-" would keep automatic signing. Manual signing names the identity.
+        self.assertNotIn("CODE_SIGN_IDENTITY=-", settings)
+
+    def test_distribution_archive_does_not_mix_automatic_and_distribution(self) -> None:
+        """Xcode 26: automatic signing is development, and rejects Apple Distribution."""
+        settings = tf.archive_signing_settings("9L45FNA7XM", "Apple Development")
         self.assertIn("CODE_SIGN_STYLE=Automatic", settings)
-        self.assertIn("CODE_SIGN_IDENTITY=-", settings)
-        self.assertNotIn("CODE_SIGN_IDENTITY=Apple Distribution", settings)
+        self.assertIn("CODE_SIGN_IDENTITY=Apple Development", settings)
+        manual = tf.export_options(
+            "9L45FNA7XM",
+            external=False,
+            via_altool=True,
+            profile_name="Racer App Store",
+        )
+        self.assertEqual(manual["signingStyle"], "manual")
+        self.assertEqual(manual["signingCertificate"], "Apple Distribution")
+        self.assertEqual(
+            manual["provisioningProfiles"],
+            {"com.cascadiacollections.racer": "Racer App Store"},
+        )
+        self.assertEqual(manual["destination"], "export")
+
+    def test_a_godot_project_becomes_manual_distribution_signing(self) -> None:
+        project = "\n".join([
+            "CODE_SIGN_STYLE = Automatic;",
+            'CODE_SIGN_IDENTITY = "iPhone Developer";',
+            'CODE_SIGN_IDENTITY[sdk=iphoneos*] = "Apple Development";',
+            'PROVISIONING_PROFILE_SPECIFIER = "";',
+            "ProvisioningStyle = Automatic;",
+        ])
+        signed = tf.manual_signing_pbxproj(project, profile_name="Racer App Store")
+        self.assertNotIn("Automatic", signed)
+        self.assertEqual(signed.count('CODE_SIGN_IDENTITY = "Apple Distribution";'), 1)
+        self.assertIn('CODE_SIGN_IDENTITY[sdk=iphoneos*] = "Apple Distribution";', signed)
+        self.assertIn('PROVISIONING_PROFILE_SPECIFIER = "Racer App Store";', signed)
+        with self.assertRaises(SystemExit):
+            tf.manual_signing_pbxproj(project, profile_name='bad "name')
+
+    def test_es256_der_signatures_become_raw_jwt_pairs(self) -> None:
+        r = b"\x01" * 32
+        s = b"\x02" * 32
+        der = bytes([0x30, 0x44, 0x02, 0x20]) + r + bytes([0x02, 0x20]) + s
+        self.assertEqual(tf.ecdsa_der_to_raw(der), r + s)
+        high = b"\x80" + b"\x11" * 31
+        der_high = bytes([0x30, 0x45, 0x02, 0x21, 0x00]) + high + bytes([0x02, 0x20]) + s
+        self.assertEqual(tf.ecdsa_der_to_raw(der_high), high + s)
+
+    def test_a_valid_app_store_profile_is_reused_and_an_expired_one_is_not(self) -> None:
+        now = datetime.datetime(2026, 6, 1, tzinfo=datetime.timezone.utc)
+        later = "2027-01-01T00:00:00Z"
+        earlier = "2020-01-01T00:00:00Z"
+        payload = {
+            "data": [
+                {
+                    "id": "old",
+                    "attributes": {
+                        "name": "old",
+                        "profileType": "IOS_APP_STORE",
+                        "expirationDate": earlier,
+                        "profileContent": "aaaa",
+                    },
+                    "relationships": {
+                        "bundleId": {"data": {"id": "bundle-1"}},
+                        "certificates": {"data": [{"id": "cert-1"}]},
+                    },
+                },
+                {
+                    "id": "live",
+                    "attributes": {
+                        "name": "Racer App Store",
+                        "profileType": "IOS_APP_STORE",
+                        "expirationDate": later,
+                        "profileContent": base64.b64encode(_profile_bytes()).decode("ascii"),
+                    },
+                    "relationships": {
+                        "bundleId": {"data": {"id": "bundle-1"}},
+                        "certificates": {"data": [{"id": "cert-1"}]},
+                    },
+                },
+            ]
+        }
+        chosen = tf.usable_app_store_profile(
+            payload, bundle_id="bundle-1", certificate_id="cert-1", now=now,
+        )
+        self.assertIsNotNone(chosen)
+        assert chosen is not None
+        self.assertEqual(chosen["id"], "live")
+        calls = []
+
+        def fetch(method, path, body):
+            calls.append((method, path))
+            self.assertNotIn("include=", path)
+            if path.startswith("/v1/bundleIds/bundle-1/profiles"):
+                return payload
+            if path.startswith("/v1/bundleIds"):
+                return {"data": [{"id": "bundle-1"}]}
+            if path.startswith("/v1/certificates"):
+                der = b"\x30\x03\x01\x02\x03"
+                return {"data": [{
+                    "id": "cert-1",
+                    "attributes": {
+                        "certificateType": "DISTRIBUTION",
+                        "certificateContent": base64.b64encode(der).decode("ascii"),
+                    },
+                }]}
+            raise AssertionError((method, path, body))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(tf, "_PROFILES_DIR", Path(tmp)):
+                name = tf.distribution_profile_name(
+                    specifier="",
+                    local_ders=[b"\x30\x03\x01\x02\x03"],
+                    fetch=fetch,
+                    now=now,
+                )
+        self.assertEqual(name, "Racer App Store")
+        self.assertNotIn("POST", [method for method, _path in calls])
+        self.assertTrue(any("/v1/bundleIds/bundle-1/profiles" in path for _method, path in calls))
+        self.assertFalse(any("include=" in path for _method, path in calls))
+        self.assertEqual(
+            tf.matching_certificate_id(
+                fetch("GET", "/v1/certificates?x", None)["data"],
+                [b"\x30\x03\x01\x02\x03"],
+            ),
+            "cert-1",
+        )
+
+    def test_a_profile_without_a_certificate_link_is_installed_from_its_bytes(self) -> None:
+        now = datetime.datetime(2026, 6, 1, tzinfo=datetime.timezone.utc)
+        der = b"\x30\x03\x01\x02\x03"
+        xcode_name = "iOS Team Store Provisioning Profile: com.cascadiacollections.racer"
+        raw = _profile_bytes()
+        # Rebuild with the embedded certificate and Xcode's colon name.
+        meta = tf.profile_metadata(raw)
+        meta["Name"] = xcode_name
+        meta["DeveloperCertificates"] = [der]
+        buf = io.BytesIO()
+        plistlib.dump(meta, buf, fmt=plistlib.FMT_XML)
+        profile = b"CMS-junk\n" + buf.getvalue() + b"\nCMS-end"
+        content = base64.b64encode(profile).decode("ascii")
+        calls = []
+
+        def fetch(method, path, body):
+            calls.append((method, path))
+            self.assertNotIn("include=", path)
+            if path.startswith("/v1/certificates"):
+                return {"data": [{
+                    "id": "cert-1",
+                    "attributes": {
+                        "certificateType": "DISTRIBUTION",
+                        "certificateContent": base64.b64encode(der).decode("ascii"),
+                    },
+                }]}
+            if path.startswith("/v1/bundleIds?"):
+                return {"data": [{"id": "bundle-1"}]}
+            if path.startswith("/v1/bundleIds/bundle-1/profiles"):
+                return {"data": [
+                    {
+                        "id": "other-app",
+                        "attributes": {
+                            "profileType": "IOS_APP_STORE",
+                            "expirationDate": "2027-06-01T00:00:00Z",
+                        },
+                        "relationships": {"bundleId": {"data": {"id": "bundle-9"}}},
+                    },
+                    {
+                        "id": "PROF1",
+                        "attributes": {
+                            "profileType": "IOS_APP_STORE",
+                            "expirationDate": "2027-01-01T00:00:00Z",
+                        },
+                        "relationships": {"bundleId": {"data": {"id": "bundle-1"}}},
+                    },
+                ]}
+            if path == "/v1/profiles/PROF1":
+                return {"data": {"id": "PROF1", "attributes": {"profileContent": content}}}
+            raise AssertionError((method, path, body))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(tf, "_PROFILES_DIR", Path(tmp)):
+                name = tf.distribution_profile_name(
+                    specifier="",
+                    local_ders=[der],
+                    fetch=fetch,
+                    now=now,
+                )
+            self.assertEqual(name, xcode_name)
+            installed = Path(tmp) / "AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE.mobileprovision"
+            self.assertEqual(installed.read_bytes(), profile)
+        self.assertNotIn("POST", [method for method, _path in calls])
+        self.assertNotIn("/v1/profiles/other-app", [path for _method, path in calls])
+
+    def test_a_profile_matches_when_any_embedded_cert_is_the_keychain_cert(self) -> None:
+        """The Dec 13 2027 store profile embeds the CI cert and an older one.
+
+        The Dec 6 profile embeds only the older cert. The keychain holds the
+        CI cert, so that older profile is not installed.
+        """
+        now = datetime.datetime(2026, 12, 14, tzinfo=datetime.timezone.utc)
+        ci_der = b"\x30\x03\x01\x02\x03"
+        old_der = b"\x30\x03\x09\x08\x07"
+        new_uuid = "272dd402-5194-455b-af2f-b205c5b83c19"
+        old_uuid = "AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE"
+        xcode_name = "iOS Team Store Provisioning Profile: com.cascadiacollections.racer"
+
+        def pack(name: str, uuid: str, certs: list[bytes]) -> bytes:
+            meta = tf.profile_metadata(_profile_bytes())
+            meta["Name"] = name
+            meta["UUID"] = uuid
+            meta["DeveloperCertificates"] = certs
+            buf = io.BytesIO()
+            plistlib.dump(meta, buf, fmt=plistlib.FMT_XML)
+            return b"CMS-junk\n" + buf.getvalue() + b"\nCMS-end"
+
+        # The older certificate is first, so a check of only the first cert would miss.
+        current = pack(xcode_name, new_uuid, [old_der, ci_der])
+        stale = pack("com.cascadiacollections.racer App Store", old_uuid, [old_der])
+        self.assertTrue(tf.profile_covers(tf.profile_metadata(current), [ci_der]))
+        self.assertFalse(tf.profile_covers(tf.profile_metadata(stale), [ci_der]))
+        calls = []
+
+        def fetch(method, path, body):
+            calls.append((method, path))
+            self.assertNotIn("include=", path)
+            if path.startswith("/v1/certificates"):
+                return {"data": [{
+                    "id": "cert-ci",
+                    "attributes": {
+                        "certificateType": "DISTRIBUTION",
+                        "certificateContent": base64.b64encode(ci_der).decode("ascii"),
+                    },
+                }]}
+            if path.startswith("/v1/bundleIds?"):
+                return {"data": [{"id": "bundle-1"}]}
+            if path.startswith("/v1/bundleIds/bundle-1/profiles"):
+                return {"data": [
+                    {
+                        "id": "OLDPROF",
+                        "attributes": {
+                            "name": "com.cascadiacollections.racer App Store",
+                            "profileType": "IOS_APP_STORE",
+                            "expirationDate": "2027-12-06T00:00:00Z",
+                            "profileContent": base64.b64encode(stale).decode("ascii"),
+                        },
+                        "relationships": {
+                            "bundleId": {"data": {"id": "bundle-1"}},
+                            "certificates": {"data": [{"id": "cert-old"}]},
+                        },
+                    },
+                    {
+                        "id": "NEWPROF",
+                        "attributes": {
+                            "name": xcode_name,
+                            "profileType": "IOS_APP_STORE",
+                            "expirationDate": "2027-12-13T00:00:00Z",
+                            "profileContent": base64.b64encode(current).decode("ascii"),
+                        },
+                        "relationships": {
+                            "bundleId": {"data": {"id": "bundle-1"}},
+                            "certificates": {"data": [{"id": "cert-old"}]},
+                        },
+                    },
+                ]}
+            if path.startswith("/v1/profiles/"):
+                raise SystemExit(
+                    "error: App Store Connect API returned HTTP 404: "
+                    "There is no resource of type 'profiles' with id 'NEWPROF'"
+                )
+            raise AssertionError((method, path, body))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(tf, "_PROFILES_DIR", Path(tmp)):
+                name = tf.distribution_profile_name(
+                    specifier="",
+                    local_ders=[ci_der],
+                    fetch=fetch,
+                    now=now,
+                )
+            self.assertEqual(name, xcode_name)
+            installed = list(Path(tmp).glob("*.mobileprovision"))
+            self.assertEqual([path.name for path in installed], [f"{new_uuid}.mobileprovision"])
+            self.assertEqual(installed[0].read_bytes(), current)
+        self.assertNotIn("POST", [method for method, _path in calls])
+        self.assertFalse(any(path.startswith("/v1/profiles/") for _method, path in calls))
+
+    def test_a_404_without_list_content_skips_that_profile(self) -> None:
+        """GET /v1/profiles/{id} 404s for an Xcode profile id such as F9CG3B4CYP.
+
+        With no profileContent on that list item, the id is skipped. A later
+        profile whose list content matches the keychain cert is installed.
+        """
+        now = datetime.datetime(2026, 12, 14, tzinfo=datetime.timezone.utc)
+        ci_der = b"\x30\x03\x01\x02\x03"
+        meta = tf.profile_metadata(_profile_bytes())
+        meta["DeveloperCertificates"] = [ci_der]
+        buf = io.BytesIO()
+        plistlib.dump(meta, buf, fmt=plistlib.FMT_XML)
+        current = b"CMS-junk\n" + buf.getvalue() + b"\nCMS-end"
+        calls = []
+
+        def fetch(method, path, body):
+            calls.append((method, path))
+            if path.startswith("/v1/certificates"):
+                return {"data": [{
+                    "id": "cert-ci",
+                    "attributes": {
+                        "certificateType": "DISTRIBUTION",
+                        "certificateContent": base64.b64encode(ci_der).decode("ascii"),
+                    },
+                }]}
+            if path.startswith("/v1/bundleIds?"):
+                return {"data": [{"id": "bundle-1"}]}
+            if path.startswith("/v1/bundleIds/bundle-1/profiles"):
+                return {"data": [
+                    {
+                        "id": "F9CG3B4CYP",
+                        "attributes": {
+                            "name": "missing bytes",
+                            "profileType": "IOS_APP_STORE",
+                            "expirationDate": "2028-01-01T00:00:00Z",
+                        },
+                        "relationships": {"bundleId": {"data": {"id": "bundle-1"}}},
+                    },
+                    {
+                        "id": "NEWPROF",
+                        "attributes": {
+                            "name": "Racer App Store",
+                            "profileType": "IOS_APP_STORE",
+                            "expirationDate": "2027-12-13T00:00:00Z",
+                            "profileContent": base64.b64encode(current).decode("ascii"),
+                        },
+                        "relationships": {"bundleId": {"data": {"id": "bundle-1"}}},
+                    },
+                ]}
+            if path == "/v1/profiles/F9CG3B4CYP":
+                raise SystemExit(
+                    "error: App Store Connect API returned HTTP 404: "
+                    "There is no resource of type 'profiles' with id 'F9CG3B4CYP'"
+                )
+            raise AssertionError((method, path, body))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(tf, "_PROFILES_DIR", Path(tmp)):
+                name = tf.distribution_profile_name(
+                    specifier="",
+                    local_ders=[ci_der],
+                    fetch=fetch,
+                    now=now,
+                )
+            self.assertEqual(name, "Racer App Store")
+            self.assertTrue((Path(tmp) / "AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE.mobileprovision").is_file())
+        self.assertIn("/v1/profiles/F9CG3B4CYP", [path for _method, path in calls])
+        self.assertNotIn("POST", [method for method, _path in calls])
+
+    def test_a_forbidden_profile_create_names_the_admin_key(self) -> None:
+        now = datetime.datetime(2026, 6, 1, tzinfo=datetime.timezone.utc)
+        der = b"\x30\x03\x01\x02\x03"
+
+        def fetch(method, path, body):
+            if path.startswith("/v1/certificates"):
+                return {"data": [{
+                    "id": "cert-1",
+                    "attributes": {
+                        "certificateType": "DISTRIBUTION",
+                        "certificateContent": base64.b64encode(der).decode("ascii"),
+                    },
+                }]}
+            if path.startswith("/v1/bundleIds?"):
+                return {"data": [{"id": "bundle-1"}]}
+            if path.startswith("/v1/bundleIds/bundle-1/profiles"):
+                return {"data": []}
+            if method == "POST":
+                raise SystemExit(
+                    "error: App Store Connect API returned HTTP 403: "
+                    "This request is forbidden for security reasons: "
+                    "This operation can only be performed by the Account Holder."
+                )
+            raise AssertionError((method, path, body))
+
+        with self.assertRaises(SystemExit) as raised:
+            tf.distribution_profile_name(
+                specifier="",
+                local_ders=[der],
+                fetch=fetch,
+                now=now,
+            )
+        message = str(raised.exception)
+        self.assertIn("Admin", message)
+        self.assertIn("Certificates, Identifiers & Profiles", message)
+        self.assertIn("Account Holder", message)
+        self.assertNotIn("Bearer", message)
+
+    def test_a_bundle_route_403_uses_the_team_profile_list(self) -> None:
+        now = datetime.datetime(2026, 6, 1, tzinfo=datetime.timezone.utc)
+        der = b"\x30\x03\x01\x02\x03"
+        content = base64.b64encode(_profile_bytes()).decode("ascii")
+
+        def fetch(method, path, body):
+            self.assertNotIn("include=", path)
+            if path.startswith("/v1/certificates"):
+                return {"data": [{
+                    "id": "cert-1",
+                    "attributes": {
+                        "certificateType": "DISTRIBUTION",
+                        "certificateContent": base64.b64encode(der).decode("ascii"),
+                    },
+                }]}
+            if path.startswith("/v1/bundleIds?"):
+                return {"data": [{"id": "bundle-1"}]}
+            if path.startswith("/v1/bundleIds/bundle-1/profiles"):
+                raise SystemExit("error: App Store Connect API returned HTTP 403: no")
+            if path.startswith("/v1/profiles?"):
+                return {"data": [{
+                    "id": "PROF1",
+                    "attributes": {
+                        "name": "Racer App Store",
+                        "profileType": "IOS_APP_STORE",
+                        "expirationDate": "2027-06-01T00:00:00Z",
+                        "profileContent": content,
+                    },
+                    "relationships": {
+                        "bundleId": {"data": {"id": "bundle-1"}},
+                        "certificates": {"data": [{"id": "cert-1"}]},
+                    },
+                }]}
+            raise AssertionError((method, path, body))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(tf, "_PROFILES_DIR", Path(tmp)):
+                name = tf.distribution_profile_name(
+                    specifier="",
+                    local_ders=[der],
+                    fetch=fetch,
+                    now=now,
+                )
+        self.assertEqual(name, "Racer App Store")
+
+    def test_profile_bytes_must_name_this_bundle_and_certificate(self) -> None:
+        der = b"\x30\x03\x01\x02\x03"
+
+        def covers(app_id: str, cert: bytes = der) -> bool:
+            meta = {
+                "Entitlements": {"application-identifier": app_id},
+                "DeveloperCertificates": [cert],
+            }
+            return tf.profile_covers(meta, [der])
+
+        self.assertTrue(covers("9L45FNA7XM.com.cascadiacollections.racer"))
+        self.assertFalse(covers("9L45FNA7XM.com.cascadiacollections.racer.extra"))
+        self.assertFalse(covers("TEAM.com.cascadiacollections.racer"))
+        self.assertFalse(covers("9L45FNA7XM.com.cascadiacollections.racer", b"other"))
+
+    def test_an_xcode_profile_name_is_usable(self) -> None:
+        tf._check_profile_name(
+            "iOS Team Store Provisioning Profile: com.cascadiacollections.racer",
+        )
+        with self.assertRaises(SystemExit):
+            tf._check_profile_name('bad "name')
+
+    def test_api_error_keeps_apple_detail(self) -> None:
+        body = json.dumps({"errors": [{
+            "title": "This request is forbidden for security reasons",
+            "detail": "This operation can only be performed by the Account Holder.",
+        }]}).encode()
+        token = "header.payload.sig"
+
+        def opener(request, timeout):
+            self.assertIn(token, request.get_header("Authorization"))
+            raise urllib.error.HTTPError(
+                request.full_url, 403, "Forbidden", email.message.Message(), io.BytesIO(body),
+            )
+
+        with self.assertRaises(SystemExit) as raised:
+            tf.asc_json(
+                "POST",
+                "https://api.appstoreconnect.apple.com/v1/profiles",
+                token,
+                {"data": {}},
+                opener=opener,
+            )
+        message = str(raised.exception)
+        self.assertIn("403", message)
+        self.assertIn("forbidden for security reasons", message)
+        self.assertIn("Account Holder", message)
+        self.assertNotIn(token, message)
+
+    def test_jwt_signing_does_not_print_the_key(self) -> None:
+        der = bytes([0x30, 0x44, 0x02, 0x20]) + (b"\x11" * 32) + bytes([0x02, 0x20]) + (b"\x22" * 32)
+        with tempfile.TemporaryDirectory() as tmp:
+            key = Path(tmp) / "AuthKey.p8"
+            key.write_text("-----BEGIN PRIVATE KEY-----\nSECRET\n-----END PRIVATE KEY-----\n", encoding="utf-8")
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
+                token = tf.asc_jwt(
+                    key, "AB12CD34EF", "00000000-0000-0000-0000-000000000000",
+                    now=1_700_000_000, sign=lambda _data: der,
+                )
+        self.assertNotIn("SECRET", token)
+        self.assertNotIn("SECRET", buf.getvalue())
+        self.assertEqual(token.count("."), 2)
 
     def test_an_unknown_identity_is_refused(self) -> None:
         with mock.patch.dict(os.environ, {"IOS_CODE_SIGN_IDENTITY": "iPhone Distribution"}, clear=True):
@@ -766,7 +1278,7 @@ class TestFlightCITests(unittest.TestCase):
         self.assertIn('"-authenticationKeyID"', source)
         self.assertIn('"-authenticationKeyIssuerID"', source)
         self.assertIn('DEFAULT_CODE_SIGN_IDENTITY = "Apple Development"', source)
-        self.assertIn("signingStyle=\"automatic\"", source)
+        self.assertIn('"signingStyle": "automatic"', source)
 
     def test_the_testflight_workflow_uploads_main_and_names_its_secrets(self) -> None:
         workflow = (ROOT / ".github/workflows/testflight.yml").read_text(encoding="utf-8")
