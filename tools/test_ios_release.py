@@ -641,6 +641,21 @@ class TestFlightCITests(unittest.TestCase):
         with self.assertRaises(SystemExit):
             tf.manual_signing_pbxproj(project, profile_name='bad "name')
 
+    def test_a_godot_48_quoted_signing_style_becomes_manual(self) -> None:
+        """Godot 4.8's template is CODE_SIGN_STYLE = "$code_sign_style_release";."""
+        name = "iOS Team Store Provisioning Profile: com.cascadiacollections.racer"
+        project = "\n".join([
+            'CODE_SIGN_IDENTITY = "iPhone Developer";',
+            'CODE_SIGN_STYLE = "Automatic";',
+            'PROVISIONING_PROFILE_SPECIFIER = "";',
+            "ProvisioningStyle = Automatic;",
+        ])
+        signed = tf.manual_signing_pbxproj(project, profile_name=name)
+        self.assertNotIn("Automatic", signed)
+        self.assertIn("CODE_SIGN_STYLE = Manual;", signed)
+        self.assertIn(f'PROVISIONING_PROFILE_SPECIFIER = "{name}";', signed)
+        self.assertIn('CODE_SIGN_IDENTITY = "Apple Distribution";', signed)
+
     def test_es256_der_signatures_become_raw_jwt_pairs(self) -> None:
         r = b"\x01" * 32
         s = b"\x02" * 32

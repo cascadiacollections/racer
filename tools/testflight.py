@@ -456,7 +456,13 @@ def manual_signing_pbxproj(text: str, *, profile_name: str) -> str:
     _check_profile_name(profile_name)
     if "CODE_SIGN_STYLE" not in text and "ProvisioningStyle" not in text:
         raise SystemExit("error: Xcode project has no signing style to set")
-    text = re.sub(r"(CODE_SIGN_STYLE\s*=\s*)Automatic\s*;", r"\1Manual;", text)
+    # Godot 4.8 writes CODE_SIGN_STYLE = "Automatic"; the quotes are part of
+    # the template. An unquoted Automatic is the older form.
+    text = re.sub(
+        r'(CODE_SIGN_STYLE\s*=\s*)(?:"Automatic"|Automatic)\s*;',
+        r"\1Manual;",
+        text,
+    )
     text = re.sub(r"(ProvisioningStyle\s*=\s*)Automatic\s*;", r"\1Manual;", text)
     text = re.sub(
         r'(CODE_SIGN_IDENTITY(?:\[[^\]]+\])?\s*=\s*)"[^"]*"\s*;',
@@ -475,7 +481,7 @@ def manual_signing_pbxproj(text: str, *, profile_name: str) -> str:
             "CODE_SIGN_STYLE = Manual;",
             "CODE_SIGN_STYLE = Manual;\n\t\t\t\t" + specifier,
         )
-    if "CODE_SIGN_STYLE = Manual;" not in text:
+    if re.search(r'CODE_SIGN_STYLE\s*=\s*"?Manual"?\s*;', text) is None:
         raise SystemExit("error: Xcode project still has no manual signing style")
     return text
 
