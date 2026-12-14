@@ -106,6 +106,12 @@ impl TrackCache {
     pub fn insert(&mut self, run_seed: u64, index: u32, branch: u8, track: Arc<Track>) {
         self.built.insert((run_seed, index, branch), track);
     }
+
+    /// The track if it is already here. Does not build: a miss is `None`,
+    /// and the caller proves elsewhere.
+    pub fn get(&self, run_seed: u64, index: u32, branch: u8) -> Option<Arc<Track>> {
+        self.built.get(&(run_seed, index, branch)).cloned()
+    }
 }
 
 impl Tracks for TrackCache {
@@ -115,11 +121,11 @@ impl Tracks for TrackCache {
         index: u32,
         branch: u8,
     ) -> Result<Arc<Track>, crate::solver::Unproven> {
-        if let Some(t) = self.built.get(&(run_seed, index, branch)) {
-            return Ok(t.clone());
+        if let Some(t) = self.get(run_seed, index, branch) {
+            return Ok(t);
         }
         let t = Generate.track(run_seed, index, branch)?;
-        self.built.insert((run_seed, index, branch), t.clone());
+        self.insert(run_seed, index, branch, t.clone());
         Ok(t)
     }
 }

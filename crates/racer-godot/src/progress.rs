@@ -243,6 +243,25 @@ fn apply_race(run: &mut RunState, events: &[Event], stop: Option<u32>) -> Result
     }
 }
 
+/// The generated tracks [`restore`] asks for, in the order it drives them.
+/// A custom race carries its own road, so it needs none and restoring it
+/// does not run the solver. The fork still ahead, when `c` is forking, is
+/// not in this list: the run is rebuilt without it.
+pub fn tracks_needed(c: &Checkpoint) -> Vec<(u64, u32, u8)> {
+    if c.layout.is_some() {
+        return Vec::new();
+    }
+    let mut keys = vec![(c.seed, 0, 0)];
+    let mut index = 0u32;
+    for event in &c.log {
+        if let Event::Fork { branch } = event {
+            index += 1;
+            keys.push((c.seed, index, *branch));
+        }
+    }
+    keys
+}
+
 /// Rebuild the run `c` describes. `tracks` supplies a generated run's
 /// roads; a custom race carries its own.
 ///
@@ -343,6 +362,45 @@ mod tests {
         let n = t.checkpoints().len();
         t.set_allotments(vec![racer_sim::ticks(30.0); n]);
         Arc::new(t)
+    }
+
+    #[test]
+    fn a_checkpoint_names_the_roads_it_drove_and_a_custom_race_names_none() {
+        let c = Checkpoint {
+            epoch: SIM_EPOCH,
+            seed: 9,
+            attempt: 0,
+            tick: 10,
+            forking: false,
+            daily: None,
+            layout: None,
+            test: false,
+            log: vec![
+                Event::Input {
+                    delta: 1,
+                    input: Input::NEUTRAL,
+                },
+                Event::Fork { branch: 1 },
+                Event::Input {
+                    delta: 4,
+                    input: Input::NEUTRAL,
+                },
+                Event::Fork { branch: 0 },
+            ],
+            state: 0,
+        };
+        assert_eq!(tracks_needed(&c), vec![(9, 0, 0), (9, 1, 1), (9, 2, 0)]);
+        let mut forking = c.clone();
+        forking.log.clear();
+        forking.forking = true;
+        assert_eq!(
+            tracks_needed(&forking),
+            vec![(9, 0, 0)],
+            "the fork still ahead is not a road the log drove"
+        );
+        let mut custom = c;
+        custom.layout = Some("RD".into());
+        assert!(tracks_needed(&custom).is_empty());
     }
 
     #[test]
