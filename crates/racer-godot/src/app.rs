@@ -887,6 +887,24 @@ impl Game {
         ))
     }
 
+    /// Metres down the track where the three-star pace is, while the race
+    /// is still timed and still running. Display only: the sim never reads it.
+    pub fn gold_z(&self) -> Option<f64> {
+        let run = self.run.as_ref()?;
+        let race = run.race();
+        if race.phase() != racer_sim::race::Phase::Racing {
+            return None;
+        }
+        let next = race.next_gate();
+        let elapsed = if next == 0 {
+            race.tick()
+        } else {
+            race.tick()
+                .saturating_sub(race.splits().get(next - 1).copied().unwrap_or(0))
+        };
+        stars::gold_z(race.track(), run.index(), next, elapsed, race.timer())
+    }
+
     /// The ghost to draw: on this track, and still driving.
     pub fn ghost(&self) -> Option<&GhostRun> {
         self.ghost.as_ref().filter(|g| g.racing())

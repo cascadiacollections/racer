@@ -235,6 +235,7 @@ fn title(g: &Game, c: &mut Canvas, art: &Art, l: &Layout) -> Vec<Button> {
         season: g.season(),
         anim: if g.calm { 0 } else { g.anim() },
         calm: g.calm,
+        gold: None,
     };
     render::road(c, l, art, &g.title_decor[scene.biome as usize], &scene);
     let cx = l.w / 2;
@@ -427,6 +428,7 @@ fn racing(g: &Game, c: &mut Canvas, art: &Art, l: &Layout) -> Vec<Button> {
     scene.calm = g.calm;
     scene.ghost = g.ghost().map(|gh| (gh.car().z, gh.car().x));
     scene.ghost_note = g.ghost_note();
+    scene.gold = g.gold_z();
     let held = if g.paused { Held::default() } else { g.held };
     // One thumb with its pad hidden (the default): the road has the pad's
     // rows, and the thumb may touch down anywhere.

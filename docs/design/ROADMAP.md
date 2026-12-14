@@ -3,7 +3,7 @@
 Living notes for making racer more fun, more replayable, and ready to ship.
 The spec is still [design/DESIGN.md](../../design/DESIGN.md). This file is
 the order of work on top of it. Stars, the finish hold, the sound switch,
-car colours, the track 1 coach and calm are in. The rest of the table is not.
+car colours, the track 1 coach, calm and the gold mark are in. The rest of the table is not.
 
 The audience is kids, in short sessions, on a phone. No ads, no purchases,
 no accounts, no streaks that punish a missed day, no countdown that hides
@@ -48,7 +48,8 @@ The player already has, in the build on `main`:
 A clear is 1, 2 or 3 stars. The finish holds them. Sound can be off.
 The car can be yellow, white or ice once the stars are banked. Track 1
 says how to steer until the first star. CALM, off until a tap, holds
-the bats and the low-time colour still. The game is still unnamed
+the bats and the low-time colour still. A timed race draws a GOLD mark
+on the road at the three-star pace. The game is still unnamed
 (DESIGN §7).
 Circuit tracks are a written proposal
 ([circuit-tracks.md](circuit-tracks.md)), not a build.
@@ -75,8 +76,8 @@ parent hits on a phone, and none of them need a new track format.
 | 4 | **Car colours from stars** (done) | M | The body ramp and the wing plates take a livery. Unlit lamps stay red. Red is the default pixels. Yellow, white and ice unlock at 1, 3 and 6 lifetime stars and are never spent. SETTINGS says RED CAR and a tap takes the next open colour. |
 | 5 | **Track 1 coach** (done) | S | Three lines on track 1, one-thumb, until the first star is banked: drag to steer, push up to drift, keep time for stars. Then never again. The DRIFT! banner still marks a corner. |
 | 6 | **Calm** (done) | S | SETTINGS, next to the car colour: CALM ON holds the Halloween bats, the low-time colour, DRIFT! and the boost bar still. The number still counts down. Off is the default, so a new install looks as it did. Saved in `calm.txt`. The sim does not read it. |
-| 7 | **Gold-pace ghost** | M | Beside "your best", a ghost that finishes on the three-star bar, display-only like the current ghost. It must not affect the player's race or the determinism digest. If the pace cannot be built without changing bot or car code, stop and write the proposal instead. |
-| 8 | **Drift sparks** | S | A few yellow pixels at the tyres while drifting, drawn like the smoke that is already there. Felt in a corner, not a new system. After calm, so a child who needs a still sky is not given more flicker first. |
+| 7 | **Gold mark** (done) | S | A timed race draws GOLD and an arrow on the road where a three-star pace would be: it reaches the next gate with the gold margin left, at one speed, from the previous gate. Farther than about 20 m it shows; closer, it is under you and not drawn. It is not a car, not saved, and not a second ghost file. The best-run ghost is unchanged. |
+| 8 | **Drift sparks** | S | A few yellow pixels at the tyres while drifting, drawn like the smoke that is already there. Felt in a corner, not a new system. |
 
 ## Star rules
 
@@ -131,6 +132,7 @@ Already in the tree, and worth not breaking:
 - [x] Sound switch, saved, separate from vibration
 - [x] Car colours, saved, unlocked from stars and never spent
 - [x] Calm: the season's bats and the low-time colour can hold still
+- [x] Gold mark, display only, no ghost-file change
 
 Still open for a store build. None of these are an excuse to add a
 backend.
@@ -163,9 +165,10 @@ backend.
 
 ## Next rounds
 
-1. **Gold-pace ghost.** A display-only ghost on the three-star bar. If it
-   needs a bot or car change, write the proposal and stop.
-2. **Drift sparks.** A few yellow pixels at the tyres while drifting,
+1. **Drift sparks.** A few yellow pixels at the tyres while drifting,
    drawn like the smoke that is already there.
-3. **The shareware line.** One sentence on the capped results screen, so
+2. **The shareware line.** One sentence on the capped results screen, so
    a free build does not look broken.
+3. **A recorded gold ghost**, only if the mark is not enough once it has
+   been driven. That needs a bot line. Write the proposal and stop if it
+   would change the car, the ghost file, or the digest.

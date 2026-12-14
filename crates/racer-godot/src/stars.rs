@@ -18,6 +18,7 @@ use std::collections::BTreeMap;
 
 use racer_sim::gen::difficulty::required_margin;
 use racer_sim::ghost::TrackKey;
+use racer_sim::track::Track;
 use racer_sim::TICKS_PER_SEC;
 
 use crate::font;
@@ -65,6 +66,40 @@ pub fn silver_ticks(index: u32) -> u32 {
 /// The hot-lap bar: [`silver_ticks`] plus [`GOLD_EXTRA`].
 pub fn gold_ticks(index: u32) -> u32 {
     silver_ticks(index).saturating_add(GOLD_EXTRA)
+}
+
+/// Where the three-star pace is, in metres down the track.
+///
+/// The mark leaves the previous gate as the car does and reaches the next
+/// one with exactly [`gold_ticks`] still on the timer, at one speed. It is
+/// not a car and it is not saved. `None` when this leg has no timer.
+///
+/// `timer` is the ticks left now. `elapsed` is ticks since this leg began
+/// (the race tick on the first leg, the tick minus the previous split
+/// after that).
+pub fn gold_z(
+    track: &Track,
+    index: u32,
+    next_gate: usize,
+    elapsed: u32,
+    timer: u32,
+) -> Option<f64> {
+    if track.allot_ticks().is_empty() || next_gate >= track.checkpoints().len() {
+        return None;
+    }
+    let prev = if next_gate == 0 {
+        0.0
+    } else {
+        track.checkpoint_z(next_gate - 1)
+    };
+    let next = track.checkpoint_z(next_gate);
+    let started = timer.saturating_add(elapsed);
+    let allowed = started.saturating_sub(gold_ticks(index));
+    if allowed == 0 {
+        return Some(next);
+    }
+    let t = (f64::from(elapsed) / f64::from(allowed)).clamp(0.0, 1.0);
+    Some(prev + (next - prev) * t)
 }
 
 /// Stars for a finish whose tightest gate kept `margin` ticks.
@@ -448,6 +483,29 @@ mod tests {
         assert_eq!(silver_ticks(4), ticks(1.0));
         assert_eq!(gold_ticks(4), ticks(4.0));
         assert_eq!(silver_ticks(9), silver_ticks(4));
+    }
+
+    #[test]
+    fn the_gold_mark_reaches_the_gate_as_the_spare_runs_out() {
+        use racer_sim::track::fixtures;
+        let mut t = fixtures::drag_strip();
+        t.set_allotments(vec![ticks(20.0)]);
+        let gate = t.checkpoint_z(0);
+        assert_eq!(gold_z(&t, 0, 0, 0, ticks(20.0)), Some(0.0));
+        let allowed = ticks(20.0) - gold_ticks(0);
+        let half = allowed / 2;
+        let z = gold_z(&t, 0, 0, half, ticks(20.0) - half).unwrap();
+        assert!(
+            (z - gate / 2.0).abs() < 1.0,
+            "halfway is {z}, the gate is {gate}"
+        );
+        let at_gate = gold_z(&t, 0, 0, allowed, gold_ticks(0)).unwrap();
+        assert!((at_gate - gate).abs() < 0.01);
+        assert_eq!(
+            gold_z(&t, 0, 0, allowed + ticks(1.0), gold_ticks(0) - ticks(1.0)),
+            Some(gate)
+        );
+        assert_eq!(gold_z(&fixtures::drag_strip(), 0, 0, 0, 0), None);
     }
 
     #[test]

@@ -1252,3 +1252,14 @@ number still counts down. `calm.txt` is `on` or `off`.
 A missing file is off. The sim does not read it. Input is still sampled
 in the same pass that steps the race. The digest stays
 `0x4e212342b9780fe7`.
+
+## Gold mark (2026-12-14)
+
+A timed race draws the word GOLD and the ghost's arrow on the road
+centre, at the three-star pace for the leg in progress. The mark leaves
+the previous gate with the car and reaches the next gate with
+`gold_ticks` still on the timer, at one speed. It is not drawn once it
+is within about 20 m, which is under the car. It is not a car, it is
+not stepped, and it is not written into `ghosts.txt`. A free drive has
+none. The best-run ghost is unchanged. The digest stays
+`0x4e212342b9780fe7`.

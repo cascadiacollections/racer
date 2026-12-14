@@ -74,6 +74,9 @@ pub struct RaceScene<'a> {
     pub anim: u32,
     /// Bats and the low-time colour hold still. Presentation only.
     pub calm: bool,
+    /// Metres down the track where the three-star pace is, when this race
+    /// has a timer. Drawn, never stepped.
+    pub gold: Option<f64>,
 }
 
 impl<'a> RaceScene<'a> {
@@ -97,6 +100,7 @@ impl<'a> RaceScene<'a> {
             season: Season::None,
             anim: 0,
             calm: false,
+            gold: None,
         }
     }
 
@@ -672,6 +676,22 @@ pub fn road(c: &mut Canvas, l: &Layout, art: &Art, decor: &Decor, s: &RaceScene)
             }
         }
     }
+    // The three-star pace: an arrow on the road centre, the word beside
+    // it. Not a car, so it never shares the best-run ghost's line, and it
+    // is not drawn once it is under the camera.
+    if let Some(z) = s.gold {
+        if let Some(at) = v.place(z, 0.0).filter(|a| a.scale < GHOST_MARKER_SCALE) {
+            let bottom = l.road.y + l.road.h;
+            if at.y - 5 < at.clip.min(bottom) {
+                things.push(Thing::Sprite {
+                    sprite: &art.fx.marker,
+                    at,
+                    flip: false,
+                    lift: 6,
+                });
+            }
+        }
+    }
     let gates = s.track.checkpoints();
     for (k, &g) in gates.iter().enumerate().skip(s.next_gate) {
         if let Some(at) = v.place(g as f64 * SEG_LEN + 0.01, 0.0) {
@@ -697,6 +717,18 @@ pub fn road(c: &mut Canvas, l: &Layout, art: &Art, decor: &Decor, s: &RaceScene)
                 c.blit(sprite, at.x - sprite.w / 2, y, y_max, flip);
             }
             Thing::Gate { at, hw, finish } => gate(c, &at, hw, finish, bottom),
+        }
+    }
+    if let Some(z) = s.gold {
+        if let Some(at) = v.place(z, 0.0).filter(|a| a.scale < GHOST_MARKER_SCALE) {
+            let y_max = at.clip.min(bottom);
+            let text = "GOLD";
+            let tw = crate::font::small_width(text) as i32;
+            let ty = at.y - 6 - 5 - 8;
+            if ty >= 1 && ty + 5 < y_max {
+                c.rect(at.x - tw / 2 - 2, ty - 1, tw + 4, 7, INK);
+                c.text(at.x - tw / 2, ty, text, YELLOW, 1);
+            }
         }
     }
     player(c, &v, s, art, bottom);
@@ -1125,6 +1157,7 @@ pub(crate) mod tests {
             season: Season::None,
             anim: 0,
             calm: false,
+            gold: None,
         }
     }
 
@@ -1153,6 +1186,22 @@ pub(crate) mod tests {
         };
         assert_ne!(time(0, false), time(20, false), "a low timer flashes");
         assert_eq!(time(0, true), time(20, true), "calm holds the colour");
+    }
+
+    #[test]
+    fn a_gold_mark_ahead_is_drawn_and_one_behind_is_not() {
+        let t = fixtures::drag_strip();
+        let mut s = scene(&t, 40.0, 0.0, 0);
+        let plain = draw(&s, 360).digest();
+        s.gold = Some(10.0);
+        assert_eq!(
+            draw(&s, 360).digest(),
+            plain,
+            "behind the car it is clipped"
+        );
+        s.gold = Some(200.0);
+        let marked = draw(&s, 360);
+        assert_ne!(marked.digest(), plain, "the pace mark is on the road");
     }
 
     fn draw(s: &RaceScene, h: i32) -> Canvas {
