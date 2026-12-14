@@ -27,6 +27,17 @@ const BODY: &[u8] = &[INK, RED_DK, RED_DK, RED_DK, RED, RED, RED];
 /// The red wing plates. Unlit brake lamps are a separate flat red.
 const PLATES: &[u8] = &[RED_DK, RED, RED];
 
+/// What the results screen says about the next car. Stars are not spent.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ColourChase {
+    /// `NEW YELLOW CAR`, or `2 MORE FOR A WHITE CAR`.
+    pub line: String,
+    /// This run opened the colour. Drawn big.
+    pub fresh: bool,
+    /// One star away. Drawn in yellow, still one line.
+    pub close: bool,
+}
+
 /// A player car's body colour. Red is free. The others unlock from
 /// lifetime stars and are never spent. The ghost does not use this.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -81,6 +92,38 @@ impl Livery {
 
     pub fn unlocked(self, earned: u32) -> bool {
         earned >= self.stars()
+    }
+
+    /// The next colour still locked, or the one this run just opened.
+    /// `before` is the bank at the start of the run, `now` is the bank
+    /// after it. Stars are not spent. `None` when every colour is open
+    /// and this run opened none.
+    pub fn colour_chase(before: u32, now: u32) -> Option<ColourChase> {
+        let fresh = Self::ALL
+            .into_iter()
+            .rev()
+            .find(|l| l.stars() > 0 && before < l.stars() && now >= l.stars());
+        if let Some(livery) = fresh {
+            return Some(ColourChase {
+                line: format!("NEW {}", livery.label()),
+                fresh: true,
+                close: false,
+            });
+        }
+        let next = Self::ALL.into_iter().find(|l| l.stars() > now)?;
+        let need = next.stars() - now;
+        Some(ColourChase {
+            line: format!("{need} MORE FOR {} {}", next.article(), next.label()),
+            fresh: false,
+            close: need == 1,
+        })
+    }
+
+    fn article(self) -> &'static str {
+        match self {
+            Livery::Ice => "AN",
+            _ => "A",
+        }
     }
 
     /// The next colour in the row, wrapping.
@@ -679,6 +722,24 @@ mod tests {
         assert!(Livery::White.unlocked(3));
         assert!(Livery::Ice.unlocked(6));
         assert!(!Livery::Ice.unlocked(5));
+        let chase = Livery::colour_chase(0, 0).unwrap();
+        assert_eq!(chase.line, "1 MORE FOR A YELLOW CAR");
+        assert!(chase.close && !chase.fresh);
+        let opened = Livery::colour_chase(0, 1).unwrap();
+        assert_eq!(opened.line, "NEW YELLOW CAR");
+        assert!(opened.fresh);
+        let white = Livery::colour_chase(1, 2).unwrap();
+        assert_eq!(white.line, "1 MORE FOR A WHITE CAR");
+        assert!(white.close);
+        let jumped = Livery::colour_chase(0, 3).unwrap();
+        assert_eq!(jumped.line, "NEW WHITE CAR");
+        let ice = Livery::colour_chase(5, 5).unwrap();
+        assert_eq!(ice.line, "1 MORE FOR AN ICE CAR");
+        assert!(Livery::colour_chase(6, 8).is_none());
+        let wide = Livery::colour_chase(0, 0).unwrap();
+        assert!(crate::font::small_width(&wide.line) + 16 <= 180);
+        let opened = Livery::colour_chase(0, 1).unwrap();
+        assert!(crate::font::small_width(&opened.line) * 2 + 16 <= 180);
         assert_eq!(Livery::parse("ice"), Livery::Ice);
         assert_eq!(Livery::parse("nope"), Livery::Red);
     }

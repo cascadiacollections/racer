@@ -4,7 +4,8 @@ Living notes for making racer more fun, more replayable, and ready to ship.
 The spec is still [design/DESIGN.md](../../design/DESIGN.md). This file is
 the order of work on top of it. Stars, the finish hold, the sound switch,
 car colours, the track 1 coach, calm, the gold mark, drift sparks
-and the free-run line are in. The rest of the table is not.
+and the free-run line are in. A finish also names the next car colour.
+The rest of the table is not.
 
 The audience is kids, in short sessions, on a phone. No ads, no purchases,
 no accounts, no streaks that punish a missed day, no countdown that hides
@@ -52,7 +53,8 @@ says how to steer until the first star. CALM, off until a tap, holds
 the bats and the low-time colour still. A timed race draws a GOLD mark
 on the road at the three-star pace. A drift throws a few yellow pixels
 off the rear tyres. A free build's results say the run is 2 tracks and a
-full run is 5. The game is still unnamed
+full run is 5. A finish names the next car, or the colour this run
+just opened. The game is still unnamed
 (DESIGN §7).
 Circuit tracks are a written proposal
 ([circuit-tracks.md](circuit-tracks.md)), not a build.
@@ -82,6 +84,7 @@ parent hits on a phone, and none of them need a new track format.
 | 7 | **Gold mark** (done) | S | A timed race draws GOLD and an arrow on the road where a three-star pace would be: it reaches the next gate with the gold margin left, at one speed, from the previous gate. Farther than about 20 m it shows; closer, it is under you and not drawn. It is not a car, not saved, and not a second ghost file. The best-run ghost is unchanged. |
 | 8 | **Drift sparks** (done) | S | While the car is drifting, four yellow pixels sit at the rear tyres and step one pixel with the tick. Drawn in the same pass as the smoke. A spin still smokes and does not spark. No new sprite, no sim change. |
 | 9 | **Free-run line** (done) | S | The capped results banner says FREE RUN. One line under the seed: 2 FREE TRACKS. A FULL RUN IS 5. RETRY SEED is still the next race. The sim does not read the edition. |
+| 10 | **Next car** (done) | S | The results name the next locked colour and the stars it still needs. One star away is yellow. A colour this run opened is drawn twice as tall: NEW YELLOW CAR. Stars are not spent. The sim does not read it. |
 
 ## Star rules
 
@@ -138,6 +141,7 @@ Already in the tree, and worth not breaking:
 - [x] Calm: the season's bats and the low-time colour can hold still
 - [x] Gold mark, display only, no ghost-file change
 - [x] Free run: the capped results say 2 tracks, and a full run is 5
+- [x] Results name the next car colour, and a colour this run opened
 
 Still open for a store build. None of these are an excuse to add a
 backend.
@@ -168,9 +172,8 @@ backend.
 
 ## Next rounds
 
-1. **Stars until the next car.** On the results, how many stars the next
-   colour still needs. A finish names the next thing to chase. Presentation
-   only. The stars are not spent.
-2. **A recorded gold ghost**, only if the mark is not enough once it has
+1. **A recorded gold ghost**, only if the mark is not enough once it has
    been driven. That needs a bot line. Write the proposal and stop if it
    would change the car, the ghost file, or the digest.
+2. **A name**, and the DESIGN §7 independence list. The game is still
+   unnamed. That is a decision, not a patch, until the words are chosen.

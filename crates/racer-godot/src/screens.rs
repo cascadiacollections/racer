@@ -823,6 +823,21 @@ fn results(g: &Game, c: &mut Canvas, l: &Layout) -> Vec<Button> {
         let line = shareware_line();
         c.text_centred(l.w / 2, 164, &line, WHITE, 1);
     }
+    if !g.demo() {
+        if let Some(chase) = crate::sprites::Livery::colour_chase(g.colour_from, g.stars().earned())
+        {
+            // Under the seed, or under the free-run line. A colour this
+            // run just opened is twice as tall, in yellow.
+            let y = if capped { 176 } else { 164 };
+            let scale = if chase.fresh { 2 } else { 1 };
+            let ink = if chase.fresh || chase.close {
+                YELLOW
+            } else {
+                WHITE
+            };
+            c.text_centred(l.w / 2, y, &chase.line, ink, scale);
+        }
+    }
     let r = Rect::new(6, l.bottom() - 52, l.w - 12, 46);
     if !g.demo() {
         // The same seed again: the same roads, with this run's best on each

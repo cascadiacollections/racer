@@ -303,6 +303,10 @@ pub struct Game {
     pub sound_on: bool,
     /// Bats and the low-time colour hold still. Default off: motion on.
     pub calm: bool,
+    /// Lifetime stars when this run began. The results compare it with
+    /// the bank now, so a colour opened during the run can be named.
+    /// Not saved. A resumed run starts the count from the bank as it is.
+    pub colour_from: u32,
     /// The player's car body. Saved. Red until lifetime stars unlock another.
     /// The stars are not spent. The sim does not read this.
     pub livery: crate::sprites::Livery,
@@ -459,6 +463,7 @@ impl Game {
             haptics: true,
             sound_on: true,
             calm: false,
+            colour_from: 0,
             livery: crate::sprites::Livery::Red,
             settings: false,
             held: Held::default(),
@@ -1328,6 +1333,7 @@ impl Game {
                         match started {
                             Ok(run) => {
                                 self.run = Some(run);
+                                self.colour_from = self.stars.earned();
                                 self.begin_race();
                             }
                             Err(_) => self.refuse_road(key),
@@ -1667,6 +1673,7 @@ impl Game {
                 self.custom = custom;
                 self.demo = None;
                 self.run = Some(run);
+                self.colour_from = self.stars.earned();
                 self.present_resumed();
             }
             Err(_) => self.fail_resume(),
@@ -1799,6 +1806,7 @@ impl Game {
         self.attempt = 0;
         self.seed = c.layout.hash();
         self.run = Some(RunState::single(self.seed, c.track.clone(), CUSTOM_LOADOUT));
+        self.colour_from = self.stars.earned();
         self.custom = Some(c);
         self.begin_race();
     }

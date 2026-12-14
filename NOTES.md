@@ -1279,3 +1279,13 @@ A shareware run that stops at its cap says FREE RUN, not SHAREWARE END.
 One line under the seed: `2 FREE TRACKS. A FULL RUN IS 5.` RETRY SEED
 stays, so the two tracks can be raced again for stars. The edition is
 not in the sim. The digest stays `0x4e212342b9780fe7`.
+
+## Next car (2026-12-14)
+
+The results name the next locked colour and how many lifetime stars it
+still needs: `2 MORE FOR A WHITE CAR`. One star away is yellow. A colour
+this run opened is drawn twice as tall, in yellow: `NEW YELLOW CAR`.
+The count is the bank at the start of the run against the bank now.
+Stars are not spent. A resumed run counts from the bank as it is, so it
+does not announce a colour opened before the save. DEMO does not show
+it. The sim does not read it. The digest stays `0x4e212342b9780fe7`.
