@@ -891,6 +891,21 @@ fn player(c: &mut Canvas, v: &RoadView, s: &RaceScene, art: &Art, bottom: i32) {
             );
         }
     }
+    if s.car.drifting() {
+        // A few yellow pixels at each rear tyre, one step out from the
+        // smoke. They shift with the tick so a drift reads as alive.
+        let flick = (s.tick as i32) & 1;
+        for side in 0..2 {
+            let (tx, ty) = f.tyres[side];
+            let out = if side == 0 { -1 } else { 1 };
+            let sx = x + tx + out * (1 + flick);
+            let sy = y + ty + flick;
+            if sy < bottom {
+                c.put(sx, sy, YELLOW);
+                c.put(sx + out, sy.saturating_sub(1), YELLOW);
+            }
+        }
+    }
 }
 
 // ----------------------------------------------------------------- the HUD
@@ -1646,6 +1661,17 @@ pub(crate) mod tests {
         let d = draw(&drift, 320);
         assert_ne!(d.digest(), plain.digest());
         assert!(count(&d, ICE) > count(&plain, ICE), "smoke");
+        assert!(count(&d, YELLOW) > count(&plain, YELLOW), "sparks");
+        let mut later = drift;
+        later.tick += 1;
+        let d2 = draw(&later, 320);
+        let yellows = |c: &Canvas| {
+            (0..c.h)
+                .flat_map(|y| (0..c.w).map(move |x| (x, y)))
+                .filter(|&(x, y)| c.get(x, y) == rgba(YELLOW))
+                .collect::<Vec<_>>()
+        };
+        assert_ne!(yellows(&d), yellows(&d2), "the sparks shift with the tick");
         for c in [&b, &f, &d] {
             assert!(c.palette_only());
         }

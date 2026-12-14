@@ -1263,3 +1263,12 @@ is within about 20 m, which is under the car. It is not a car, it is
 not stepped, and it is not written into `ghosts.txt`. A free drive has
 none. The best-run ghost is unchanged. The digest stays
 `0x4e212342b9780fe7`.
+
+## Drift sparks (2026-12-14)
+
+While the car is drifting, four yellow pixels are drawn at the rear
+tyres, one step out from the smoke, and they step with the tick. A spin
+still smokes and does not spark. They are painted in the same pass as
+the car, after the sim step, so they are not a frame of input delay.
+No new sprite. The sim does not read them. The digest stays
+`0x4e212342b9780fe7`.

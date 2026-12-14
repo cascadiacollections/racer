@@ -3,7 +3,8 @@
 Living notes for making racer more fun, more replayable, and ready to ship.
 The spec is still [design/DESIGN.md](../../design/DESIGN.md). This file is
 the order of work on top of it. Stars, the finish hold, the sound switch,
-car colours, the track 1 coach, calm and the gold mark are in. The rest of the table is not.
+car colours, the track 1 coach, calm, the gold mark and drift sparks
+are in. The rest of the table is not.
 
 The audience is kids, in short sessions, on a phone. No ads, no purchases,
 no accounts, no streaks that punish a missed day, no countdown that hides
@@ -49,7 +50,8 @@ A clear is 1, 2 or 3 stars. The finish holds them. Sound can be off.
 The car can be yellow, white or ice once the stars are banked. Track 1
 says how to steer until the first star. CALM, off until a tap, holds
 the bats and the low-time colour still. A timed race draws a GOLD mark
-on the road at the three-star pace. The game is still unnamed
+on the road at the three-star pace. A drift throws a few yellow pixels
+off the rear tyres. The game is still unnamed
 (DESIGN §7).
 Circuit tracks are a written proposal
 ([circuit-tracks.md](circuit-tracks.md)), not a build.
@@ -77,7 +79,7 @@ parent hits on a phone, and none of them need a new track format.
 | 5 | **Track 1 coach** (done) | S | Three lines on track 1, one-thumb, until the first star is banked: drag to steer, push up to drift, keep time for stars. Then never again. The DRIFT! banner still marks a corner. |
 | 6 | **Calm** (done) | S | SETTINGS, next to the car colour: CALM ON holds the Halloween bats, the low-time colour, DRIFT! and the boost bar still. The number still counts down. Off is the default, so a new install looks as it did. Saved in `calm.txt`. The sim does not read it. |
 | 7 | **Gold mark** (done) | S | A timed race draws GOLD and an arrow on the road where a three-star pace would be: it reaches the next gate with the gold margin left, at one speed, from the previous gate. Farther than about 20 m it shows; closer, it is under you and not drawn. It is not a car, not saved, and not a second ghost file. The best-run ghost is unchanged. |
-| 8 | **Drift sparks** | S | A few yellow pixels at the tyres while drifting, drawn like the smoke that is already there. Felt in a corner, not a new system. |
+| 8 | **Drift sparks** (done) | S | While the car is drifting, four yellow pixels sit at the rear tyres and step one pixel with the tick. Drawn in the same pass as the smoke. A spin still smokes and does not spark. No new sprite, no sim change. |
 
 ## Star rules
 
@@ -165,10 +167,8 @@ backend.
 
 ## Next rounds
 
-1. **Drift sparks.** A few yellow pixels at the tyres while drifting,
-   drawn like the smoke that is already there.
-2. **The shareware line.** One sentence on the capped results screen, so
+1. **The shareware line.** One sentence on the capped results screen, so
    a free build does not look broken.
-3. **A recorded gold ghost**, only if the mark is not enough once it has
+2. **A recorded gold ghost**, only if the mark is not enough once it has
    been driven. That needs a bot line. Write the proposal and stop if it
    would change the car, the ghost file, or the digest.
