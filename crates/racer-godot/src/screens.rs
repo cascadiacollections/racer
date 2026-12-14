@@ -1264,7 +1264,11 @@ mod tests {
         let car = b.iter().find(|x| x.action == Action::CycleCar).unwrap();
         assert!(car.rect.y + car.rect.h <= g.layout.bottom());
         let w = crate::font::small_width("YELLOW CAR") as i32;
-        assert!(w <= car.rect.w - 8, "YELLOW CAR is {w}px in a {}px plate", car.rect.w);
+        assert!(
+            w <= car.rect.w - 8,
+            "YELLOW CAR is {w}px in a {}px plate",
+            car.rect.w
+        );
         // The row is two plates. Labels are drawn at 2x, so a long word
         // spills out of the plate and into its neighbour.
         let row_w = (g.layout.w - 24) / 2;

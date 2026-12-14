@@ -334,11 +334,7 @@ fn model(lit: bool, ghost: bool, livery: Livery) -> Model {
         (1.12, 1.2),
         trim,
     );
-    let plate = Paint::Ramp(if ghost {
-        GHOST_BODY
-    } else {
-        livery.plates()
-    });
+    let plate = Paint::Ramp(if ghost { GHOST_BODY } else { livery.plates() });
     for s in [-1.0, 1.0] {
         let (a, b) = (s * (HW - 0.04), s * (HW + 0.02));
         m.cuboid((a.min(b), a.max(b)), (-HL, -HL + 0.34), (1.06, 1.24), plate);
@@ -438,7 +434,10 @@ impl CarArt {
     /// Every pose in `livery`. Red matches [`CarArt::new`] pixel for pixel.
     pub fn paint(livery: Livery) -> CarArt {
         CarArt {
-            frames: CarFrame::all().into_iter().map(|f| pose_in(f, livery)).collect(),
+            frames: CarFrame::all()
+                .into_iter()
+                .map(|f| pose_in(f, livery))
+                .collect(),
         }
     }
 
