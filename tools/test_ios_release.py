@@ -7,6 +7,7 @@ Godot exports. These tests never download a template or talk to Apple.
 import base64
 import contextlib
 import datetime
+import email.message
 import io
 import json
 import re
@@ -17,6 +18,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import urllib.error
 import zipfile
 from collections.abc import Callable
 from pathlib import Path
@@ -692,6 +694,9 @@ class TestFlightCITests(unittest.TestCase):
 
         def fetch(method, path, body):
             calls.append((method, path))
+            self.assertNotIn("include=", path)
+            if path.startswith("/v1/bundleIds/bundle-1/profiles"):
+                return payload
             if path.startswith("/v1/bundleIds"):
                 return {"data": [{"id": "bundle-1"}]}
             if path.startswith("/v1/certificates"):
@@ -703,8 +708,6 @@ class TestFlightCITests(unittest.TestCase):
                         "certificateContent": base64.b64encode(der).decode("ascii"),
                     },
                 }]}
-            if method == "GET" and path.startswith("/v1/profiles"):
-                return payload
             raise AssertionError((method, path, body))
 
         with tempfile.TemporaryDirectory() as tmp:
@@ -717,6 +720,8 @@ class TestFlightCITests(unittest.TestCase):
                 )
         self.assertEqual(name, "Racer App Store")
         self.assertNotIn("POST", [method for method, _path in calls])
+        self.assertTrue(any("/v1/bundleIds/bundle-1/profiles" in path for _method, path in calls))
+        self.assertFalse(any("include=" in path for _method, path in calls))
         self.assertEqual(
             tf.matching_certificate_id(
                 fetch("GET", "/v1/certificates?x", None)["data"],
@@ -724,6 +729,203 @@ class TestFlightCITests(unittest.TestCase):
             ),
             "cert-1",
         )
+
+    def test_a_profile_without_a_certificate_link_is_installed_from_its_bytes(self) -> None:
+        now = datetime.datetime(2026, 6, 1, tzinfo=datetime.timezone.utc)
+        der = b"\x30\x03\x01\x02\x03"
+        xcode_name = "iOS Team Store Provisioning Profile: com.cascadiacollections.racer"
+        raw = _profile_bytes()
+        # Rebuild with the embedded certificate and Xcode's colon name.
+        meta = tf.profile_metadata(raw)
+        meta["Name"] = xcode_name
+        meta["DeveloperCertificates"] = [der]
+        buf = io.BytesIO()
+        plistlib.dump(meta, buf, fmt=plistlib.FMT_XML)
+        profile = b"CMS-junk\n" + buf.getvalue() + b"\nCMS-end"
+        content = base64.b64encode(profile).decode("ascii")
+        calls = []
+
+        def fetch(method, path, body):
+            calls.append((method, path))
+            self.assertNotIn("include=", path)
+            if path.startswith("/v1/certificates"):
+                return {"data": [{
+                    "id": "cert-1",
+                    "attributes": {
+                        "certificateType": "DISTRIBUTION",
+                        "certificateContent": base64.b64encode(der).decode("ascii"),
+                    },
+                }]}
+            if path.startswith("/v1/bundleIds?"):
+                return {"data": [{"id": "bundle-1"}]}
+            if path.startswith("/v1/bundleIds/bundle-1/profiles"):
+                return {"data": [
+                    {
+                        "id": "other-app",
+                        "attributes": {
+                            "profileType": "IOS_APP_STORE",
+                            "expirationDate": "2027-06-01T00:00:00Z",
+                        },
+                        "relationships": {"bundleId": {"data": {"id": "bundle-9"}}},
+                    },
+                    {
+                        "id": "PROF1",
+                        "attributes": {
+                            "profileType": "IOS_APP_STORE",
+                            "expirationDate": "2027-01-01T00:00:00Z",
+                        },
+                        "relationships": {"bundleId": {"data": {"id": "bundle-1"}}},
+                    },
+                ]}
+            if path == "/v1/profiles/PROF1":
+                return {"data": {"id": "PROF1", "attributes": {"profileContent": content}}}
+            raise AssertionError((method, path, body))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(tf, "_PROFILES_DIR", Path(tmp)):
+                name = tf.distribution_profile_name(
+                    specifier="",
+                    local_ders=[der],
+                    fetch=fetch,
+                    now=now,
+                )
+            self.assertEqual(name, xcode_name)
+            installed = Path(tmp) / "AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE.mobileprovision"
+            self.assertEqual(installed.read_bytes(), profile)
+        self.assertNotIn("POST", [method for method, _path in calls])
+        self.assertNotIn("/v1/profiles/other-app", [path for _method, path in calls])
+
+    def test_a_forbidden_profile_create_names_the_admin_key(self) -> None:
+        now = datetime.datetime(2026, 6, 1, tzinfo=datetime.timezone.utc)
+        der = b"\x30\x03\x01\x02\x03"
+
+        def fetch(method, path, body):
+            if path.startswith("/v1/certificates"):
+                return {"data": [{
+                    "id": "cert-1",
+                    "attributes": {
+                        "certificateType": "DISTRIBUTION",
+                        "certificateContent": base64.b64encode(der).decode("ascii"),
+                    },
+                }]}
+            if path.startswith("/v1/bundleIds?"):
+                return {"data": [{"id": "bundle-1"}]}
+            if path.startswith("/v1/bundleIds/bundle-1/profiles"):
+                return {"data": []}
+            if method == "POST":
+                raise SystemExit(
+                    "error: App Store Connect API returned HTTP 403: "
+                    "This request is forbidden for security reasons: "
+                    "This operation can only be performed by the Account Holder."
+                )
+            raise AssertionError((method, path, body))
+
+        with self.assertRaises(SystemExit) as raised:
+            tf.distribution_profile_name(
+                specifier="",
+                local_ders=[der],
+                fetch=fetch,
+                now=now,
+            )
+        message = str(raised.exception)
+        self.assertIn("Admin", message)
+        self.assertIn("Certificates, Identifiers & Profiles", message)
+        self.assertIn("Account Holder", message)
+        self.assertNotIn("Bearer", message)
+
+    def test_a_bundle_route_403_uses_the_team_profile_list(self) -> None:
+        now = datetime.datetime(2026, 6, 1, tzinfo=datetime.timezone.utc)
+        der = b"\x30\x03\x01\x02\x03"
+        content = base64.b64encode(_profile_bytes()).decode("ascii")
+
+        def fetch(method, path, body):
+            self.assertNotIn("include=", path)
+            if path.startswith("/v1/certificates"):
+                return {"data": [{
+                    "id": "cert-1",
+                    "attributes": {
+                        "certificateType": "DISTRIBUTION",
+                        "certificateContent": base64.b64encode(der).decode("ascii"),
+                    },
+                }]}
+            if path.startswith("/v1/bundleIds?"):
+                return {"data": [{"id": "bundle-1"}]}
+            if path.startswith("/v1/bundleIds/bundle-1/profiles"):
+                raise SystemExit("error: App Store Connect API returned HTTP 403: no")
+            if path.startswith("/v1/profiles?"):
+                return {"data": [{
+                    "id": "PROF1",
+                    "attributes": {
+                        "name": "Racer App Store",
+                        "profileType": "IOS_APP_STORE",
+                        "expirationDate": "2027-06-01T00:00:00Z",
+                        "profileContent": content,
+                    },
+                    "relationships": {
+                        "bundleId": {"data": {"id": "bundle-1"}},
+                        "certificates": {"data": [{"id": "cert-1"}]},
+                    },
+                }]}
+            raise AssertionError((method, path, body))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(tf, "_PROFILES_DIR", Path(tmp)):
+                name = tf.distribution_profile_name(
+                    specifier="",
+                    local_ders=[der],
+                    fetch=fetch,
+                    now=now,
+                )
+        self.assertEqual(name, "Racer App Store")
+
+    def test_profile_bytes_must_name_this_bundle_and_certificate(self) -> None:
+        der = b"\x30\x03\x01\x02\x03"
+
+        def covers(app_id: str, cert: bytes = der) -> bool:
+            meta = {
+                "Entitlements": {"application-identifier": app_id},
+                "DeveloperCertificates": [cert],
+            }
+            return tf.profile_covers(meta, [der])
+
+        self.assertTrue(covers("9L45FNA7XM.com.cascadiacollections.racer"))
+        self.assertFalse(covers("9L45FNA7XM.com.cascadiacollections.racer.extra"))
+        self.assertFalse(covers("TEAM.com.cascadiacollections.racer"))
+        self.assertFalse(covers("9L45FNA7XM.com.cascadiacollections.racer", b"other"))
+
+    def test_an_xcode_profile_name_is_usable(self) -> None:
+        tf._check_profile_name(
+            "iOS Team Store Provisioning Profile: com.cascadiacollections.racer",
+        )
+        with self.assertRaises(SystemExit):
+            tf._check_profile_name('bad "name')
+
+    def test_api_error_keeps_apple_detail(self) -> None:
+        body = json.dumps({"errors": [{
+            "title": "This request is forbidden for security reasons",
+            "detail": "This operation can only be performed by the Account Holder.",
+        }]}).encode()
+        token = "header.payload.sig"
+
+        def opener(request, timeout):
+            self.assertIn(token, request.get_header("Authorization"))
+            raise urllib.error.HTTPError(
+                request.full_url, 403, "Forbidden", email.message.Message(), io.BytesIO(body),
+            )
+
+        with self.assertRaises(SystemExit) as raised:
+            tf.asc_json(
+                "POST",
+                "https://api.appstoreconnect.apple.com/v1/profiles",
+                token,
+                {"data": {}},
+                opener=opener,
+            )
+        message = str(raised.exception)
+        self.assertIn("403", message)
+        self.assertIn("forbidden for security reasons", message)
+        self.assertIn("Account Holder", message)
+        self.assertNotIn(token, message)
 
     def test_jwt_signing_does_not_print_the_key(self) -> None:
         der = bytes([0x30, 0x44, 0x02, 0x20]) + (b"\x11" * 32) + bytes([0x02, 0x20]) + (b"\x22" * 32)

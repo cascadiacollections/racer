@@ -25,9 +25,10 @@ name: testflight
 # exist. workflow_dispatch fails if one is missing. A temporary keychain holds
 # the Apple Distribution certificate. The archive is signed manually with an
 # App Store profile: the optional profile secret when it is set, otherwise
-# tools/testflight.py fetches or creates one with the API key. Automatic
-# signing plus Apple Distribution is what Xcode 26 rejects. The cleanup step
-# runs even when the build fails.
+# tools/testflight.py downloads one for the bundle id. include= stays off
+# that list. Creating a profile needs an Admin team key; a 403 names that
+# and keeps Apple's detail. Automatic signing plus Apple Distribution is
+# what Xcode 26 rejects. The cleanup step runs even when the build fails.
 #
 # The job allows only refs/heads/main and refs/tags/v*. The workflow file on
 # the selected ref is the code that receives the signing secrets.
@@ -159,7 +160,8 @@ jobs:
           APP_STORE_CONNECT_API_KEY_P8: ${{ secrets.APP_STORE_CONNECT_API_KEY_P8 }}
           APPLE_DISTRIBUTION_CERTIFICATE_P12_BASE64: ${{ secrets.APPLE_DISTRIBUTION_CERTIFICATE_P12_BASE64 }}
           APPLE_DISTRIBUTION_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_DISTRIBUTION_CERTIFICATE_PASSWORD }}
-          # Optional repository secret. Unset, xcodebuild creates the profile.
+          # Optional repository secret. Unset, the archive step downloads an
+          # existing App Store profile. Creating one needs an Admin team key.
           IOS_PROVISIONING_PROFILE_BASE64: ${{ secrets.IOS_PROVISIONING_PROFILE_BASE64 }}
         run: |
           set -euo pipefail
@@ -199,7 +201,7 @@ jobs:
               (temp / "installed-profile.uuid").write_text(uuid + "\n", encoding="utf-8")
               (temp / "installed-profile.name").write_text(name + "\n", encoding="utf-8")
           else:
-              print("provisioning profile: the archive step will fetch or create an App Store profile")
+              print("provisioning profile: the archive step will download an App Store profile")
           os.environ["APP_STORE_CONNECT_API_KEY_PATH"] = str(temp / "AuthKey.p8")
           flags = tf.app_store_connect_auth_flags()
           if "-authenticationKeyPath" not in flags:
