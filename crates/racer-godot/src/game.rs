@@ -82,6 +82,8 @@ const PADS: [(input::Pad, JoyButton); 12] = [
 const TRIGGER_PULL: f32 = 0.5;
 /// The vibration setting: `on` or `off`, in the user data directory.
 const HAPTICS_FILE: &str = "haptics.txt";
+/// Music, the engine and the stings. `off` is mute; missing is on.
+const SOUND_FILE: &str = "sound.txt";
 
 /// The title music sits under the effects.
 const MUSIC_DB: f32 = -7.0;
@@ -299,6 +301,17 @@ impl INode2D for Racer {
         self.g.haptics = if let Some(bad) = bad {
             if self.keep_aside(&bad) {
                 read_haptics(&haptics_path).0
+            } else {
+                on
+            }
+        } else {
+            on
+        };
+        let sound_path = user_path(SOUND_FILE);
+        let (on, bad) = read_haptics(&sound_path);
+        self.g.sound_on = if let Some(bad) = bad {
+            if self.keep_aside(&bad) {
+                read_haptics(&sound_path).0
             } else {
                 on
             }
@@ -1364,6 +1377,13 @@ impl Racer {
                         &user_path(HAPTICS_FILE),
                         if on { "on\n" } else { "off\n" },
                         "haptics",
+                    );
+                }
+                Effect::SaveSound(on) => {
+                    self.write_pref(
+                        &user_path(SOUND_FILE),
+                        if on { "on\n" } else { "off\n" },
+                        "sound",
                     );
                 }
                 Effect::Haptic(h) => self.pulse(h),

@@ -34,6 +34,8 @@ pub enum Action {
     /// SETTINGS: show or hide the one-thumb scheme's pad.
     TogglePad,
     ToggleHaptics,
+    /// SETTINGS: music, the engine and the stings.
+    ToggleSound,
     CloseSettings,
     Left,
     Right,

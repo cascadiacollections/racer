@@ -1200,3 +1200,24 @@ it.
   the row and does not save. A damaged line is kept aside and the lines
   that parsed are written back, the same rule as the ghost file.
 - No epoch bump. The 200-run digest stays `0x4e212342b9780fe7`.
+
+## Finish hold and the sound switch (2026-12-14)
+
+A touch is sampled in the same `process` that steps the sim and draws.
+The 200 ms steer ramp is that logged byte. Neither moved.
+
+A timed finish keeps the stars on the road for 0.7 s (`CELEBRATE_SECS`),
+then the fork or the results. A new tap skips the hold. Time up, a free
+drive, and `--racer-bench` (`fixed_forks`) do not hold. The win sting on
+the last track plays when the hold starts, not again when it ends.
+
+SOUND ON / SOUND OFF sits beside SHAKE ON / SHAKE OFF on one row, so
+the 320-tall buffer still clears DONE. The plates are half a row and the
+labels are drawn at 2×, which is why the shake side does not say
+VIBRATION. `sound.txt` is `on` or `off`; missing is on.
+Off silences music, the engine and the stings. Vibration is unchanged.
+DEMO stays silent, and still does not pulse.
+
+Car colours waited. The body ramp, the unlit lamps and the wing plates
+all use red, so a recolour has to be a ramp on the model. A blit that
+rewrites every red pixel would recolour the brake lights too.

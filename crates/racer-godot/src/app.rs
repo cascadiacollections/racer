@@ -124,6 +124,13 @@ pub const DEMO_FORK_WAIT: f64 = 2.0;
 /// How long a gate's time against the ghost stays up, race ticks.
 pub const GHOST_NOTE_TICKS: u32 = 2 * racer_sim::TICKS_PER_SEC;
 
+/// How long the finish stars stay on the road, seconds.
+///
+/// A touch is applied in the same `process` that draws the frame, and the
+/// 200 ms steer ramp is the logged input, so this hold is only after the
+/// race has already stopped. A tap skips it. It is not steering latency.
+pub const CELEBRATE_SECS: f64 = 0.7;
+
 /// The ghost file's name, in the adapter's `user://ghosts`.
 pub const GHOSTS_FILE: &str = "ghosts.txt";
 
@@ -172,6 +179,9 @@ pub enum Effect {
     Haptic(Haptic),
     /// Persist the vibration setting in the user data directory.
     SaveHaptics(bool),
+    /// Persist whether music, the engine and the stings are heard.
+    /// `true` is sound on. Never changes the sim.
+    SaveSound(bool),
     /// Set the engine and tyre loops: start, stop or retune them.
     Loops(Loops),
     /// Play a title tune (stopping any other), or stop the music.
@@ -231,6 +241,7 @@ impl Effect {
             Effect::SaveControls(_)
             | Effect::SaveTouchPad(_)
             | Effect::SaveHaptics(_)
+            | Effect::SaveSound(_)
             | Effect::SaveRun { .. }
             | Effect::SaveGhosts { .. }
             | Effect::SaveStars { .. }
@@ -280,6 +291,9 @@ pub struct Game {
     pub touch_pad: bool,
     /// Whether the race is felt as well as heard (SETTINGS, VIBRATION).
     pub haptics: bool,
+    /// Music, the engine and the stings (SETTINGS, SOUND). Saved. Off is
+    /// mute; vibration stays its own switch.
+    pub sound_on: bool,
     /// Settings overlay, accessible on the title and while paused.
     pub settings: bool,
     /// What is held, for drawing the pad.
@@ -325,6 +339,9 @@ pub struct Game {
     /// The finish just scored, for the fork screen. Cleared on a loss and
     /// on DEMO, which draws stars from the margin alone.
     star_mark: Option<stars::Mark>,
+    /// Seconds left of the finish stars on the road. The race is already
+    /// over; the sim is not stepped.
+    celebrate: Option<f64>,
     /// The ghost on the track being raced, if it has a stored best.
     ghost: Option<GhostRun>,
     /// The last gate's time against the ghost, ticks, and the race tick it
@@ -428,6 +445,7 @@ impl Game {
             modern_touch: true,
             touch_pad: false,
             haptics: true,
+            sound_on: true,
             settings: false,
             held: Held::default(),
             decor: Decor::default(),
@@ -454,6 +472,7 @@ impl Game {
             ghosts: GhostStore::new(),
             stars: stars::Book::default(),
             star_mark: None,
+            celebrate: None,
             ghost: None,
             ghost_note: None,
             gates_seen: 0,
@@ -793,6 +812,18 @@ impl Game {
         Some(stars::live(run.index(), race.margins()))
     }
 
+    /// The finish being held on the road, if the stars are still up.
+    pub fn finish_copy(&self) -> Option<stars::ForkCopy> {
+        self.celebrate?;
+        let run = self.run.as_ref()?;
+        let result = run.results().last()?;
+        Some(stars::fork_copy(
+            result.index,
+            result.margin,
+            self.star_mark,
+        ))
+    }
+
     /// The ghost to draw: on this track, and still driving.
     pub fn ghost(&self) -> Option<&GhostRun> {
         self.ghost.as_ref().filter(|g| g.racing())
@@ -984,22 +1015,24 @@ impl Game {
         std::mem::take(&mut self.fx)
     }
 
-    /// Whether the game is silent: DEMO.
+    /// Whether the game is silent: DEMO, or SOUND off.
     pub fn quiet(&self) -> bool {
-        self.demo.is_some()
+        self.demo.is_some() || !self.sound_on
     }
 
     /// The frame's sound effects: its one-shots, the loops and the music.
     fn sound(&mut self, delta: f64) {
+        let demo = self.demo.is_some();
         let quiet = self.quiet();
         let mut sfx = std::mem::take(&mut self.sfx);
-        if quiet {
-            sfx.clear();
-        }
-        if self.haptics {
+        // Mute keeps the taps. DEMO stays still: it never asks for a pulse.
+        if self.haptics && !demo {
             if let Some(h) = crate::haptics::strongest(sfx.iter().copied()) {
                 self.fx.push(Effect::Haptic(h));
             }
+        }
+        if quiet {
+            sfx.clear();
         }
         let mut seen = Vec::with_capacity(sfx.len());
         let season = self.season();
@@ -1096,7 +1129,12 @@ impl Game {
         if self.settings {
             // Redrawn when input arrived (above) or a setting changed, not
             // every frame: a still settings screen presents nothing.
-            let before = (self.modern_touch, self.touch_pad, self.haptics);
+            let before = (
+                self.modern_touch,
+                self.touch_pad,
+                self.haptics,
+                self.sound_on,
+            );
             if self.touch.pressed(Action::ToggleControls) {
                 self.modern_touch = !self.modern_touch;
                 self.touch.release_all();
@@ -1116,11 +1154,23 @@ impl Game {
                     // A sample, so turning it on can be felt.
                     self.fx.push(Effect::Haptic(Haptic::BoostSuper));
                 }
+            } else if self.touch.pressed(Action::ToggleSound) {
+                self.sound_on = !self.sound_on;
+                self.touch.release_all();
+                self.fx.push(Effect::SaveSound(self.sound_on));
             } else if back || pause || confirm || self.touch.pressed(Action::CloseSettings) {
                 self.settings = false;
                 self.touch.release_all();
             }
-            if !self.settings || before != (self.modern_touch, self.touch_pad, self.haptics) {
+            if !self.settings
+                || before
+                    != (
+                        self.modern_touch,
+                        self.touch_pad,
+                        self.haptics,
+                        self.sound_on,
+                    )
+            {
                 self.fx.push(Effect::Redraw);
             }
             return;
@@ -1429,6 +1479,7 @@ impl Game {
         self.custom = None;
         self.daily = None;
         self.resumed = false;
+        self.celebrate = None;
         // A refused road is a road of the run being left; whoever sends
         // the player here for a refusal sets the note afterwards.
         self.road_note = None;
@@ -1713,6 +1764,7 @@ impl Game {
             _ => None,
         };
         self.ghost_note = None;
+        self.celebrate = None;
         self.gates_seen = 0;
         if let Some(d) = &mut self.demo {
             let plan = HumanPlan::new(&track, run.race().params());
@@ -1885,21 +1937,51 @@ impl Game {
                 drift: controls.drift,
             }
         };
-        if matches!(run.phase(), RunPhase::Forking | RunPhase::Won) {
+        let phase = run.phase();
+        let timed = !run.race().track().allot_ticks().is_empty();
+        let done = run.results().len();
+        if matches!(phase, RunPhase::Forking | RunPhase::Won) {
             self.record_best();
             self.record_stars();
-        } else if run.phase() == RunPhase::Lost {
+        } else if phase == RunPhase::Lost {
             self.star_mark = None;
         }
-        let Some(run) = &self.run else { return };
-        match run.phase() {
+        // The stars stay on the road after a timed finish. The sim has
+        // stopped. A new tap, or the hold running out, opens the fork.
+        // The benchmark (`fixed_forks`) and a free drive skip it.
+        let party =
+            timed && !self.fixed_forks && matches!(phase, RunPhase::Forking | RunPhase::Won);
+        if party {
+            let skip = confirm || self.touch.pressed(Action::Drive);
+            if self.celebrate.is_none() {
+                if phase == RunPhase::Won || self.ends_at_fork(done) {
+                    self.sfx.retain(|s| *s != Sfx::Chime);
+                    self.sfx.push(Sfx::Win);
+                }
+                if !skip {
+                    self.celebrate = Some(CELEBRATE_SECS);
+                    return;
+                }
+            } else {
+                let left = self.celebrate.unwrap_or(0.0) - delta;
+                if left > 0.0 && !skip {
+                    self.celebrate = Some(left);
+                    return;
+                }
+            }
+            self.celebrate = None;
+        }
+        match phase {
             RunPhase::Racing => {}
-            RunPhase::Forking if self.ends_at_fork(run.results().len()) => {
+            RunPhase::Forking if self.ends_at_fork(done) => {
                 // The shareware edition ends here, saved and scored as far
                 // as it went. The run file reads as a run stopped at a
-                // fork, so the format does not change.
-                self.sfx.retain(|s| *s != Sfx::Chime);
-                self.sfx.push(Sfx::Win);
+                // fork, so the format does not change. The fanfare already
+                // played over the stars when there was a hold.
+                if !party {
+                    self.sfx.retain(|s| *s != Sfx::Chime);
+                    self.sfx.push(Sfx::Win);
+                }
                 self.mode = Mode::Results;
                 self.touch.release_all();
                 self.fx.push(Effect::KeepScreenOn(false));
@@ -1913,18 +1995,21 @@ impl Game {
                 self.fx.push(Effect::KeepScreenOn(false));
             }
             RunPhase::Won | RunPhase::Lost => {
-                let ending = if run.phase() == RunPhase::Won {
+                let ending = if phase == RunPhase::Won {
                     Ending::Won
                 } else {
                     Ending::Lost
                 };
                 // The fanfare or the sting stands in for the last chime.
-                self.sfx.retain(|s| *s != Sfx::Chime);
-                self.sfx.push(if ending == Ending::Won {
-                    Sfx::Win
-                } else {
-                    Sfx::TimeUp
-                });
+                // A held finish already played the win over the stars.
+                if !party {
+                    self.sfx.retain(|s| *s != Sfx::Chime);
+                    self.sfx.push(if ending == Ending::Won {
+                        Sfx::Win
+                    } else {
+                        Sfx::TimeUp
+                    });
+                }
                 self.mode = Mode::Results;
                 self.touch.release_all();
                 self.fx.push(Effect::KeepScreenOn(false));
@@ -3283,6 +3368,67 @@ mod tests {
         frame(g, vec![Event::Key(K::Enter)], vec![]);
         frame(g, vec![], vec![]);
         assert_eq!(g.mode, Mode::Racing, "the track is already built");
+    }
+
+    #[test]
+    fn a_finish_holds_the_stars_on_the_road_and_a_tap_skips_them() {
+        let mut g = one_finish();
+        start(&mut g);
+        let mut held = 0;
+        // The strip is most of a kilometre. Give it time to finish.
+        for _ in 0..2_000 {
+            frame(&mut g, vec![], vec![]);
+            if g.finish_copy().is_some() && g.mode == Mode::Racing {
+                held += 1;
+                break;
+            }
+            if g.mode == Mode::Fork {
+                break;
+            }
+        }
+        assert!(held == 1, "the stars are on the road before the fork");
+        assert_eq!(g.mode, Mode::Racing);
+        // A new tap is not the thumb that was already steering.
+        g.set_buttons(vec![Button {
+            rect: crate::layout::Rect::new(0, 0, 180, 400),
+            action: Action::Drive,
+        }]);
+        frame(
+            &mut g,
+            vec![Event::FingerDown {
+                index: 0,
+                x: 40.0,
+                y: 80.0,
+            }],
+            vec![],
+        );
+        assert_eq!(g.mode, Mode::Fork, "a tap opens the fork");
+        assert!(g.finish_copy().is_none());
+    }
+
+    #[test]
+    fn sound_off_is_saved_and_stops_the_title_music() {
+        let mut g = game(30.0);
+        let fx = frame(&mut g, vec![], vec![]);
+        assert!(fx.contains(&Effect::Music(Some(Tune::Title))));
+        g.settings = true;
+        g.set_buttons(vec![Button {
+            rect: crate::layout::Rect::new(0, 0, 180, 200),
+            action: Action::ToggleSound,
+        }]);
+        let fx = frame(
+            &mut g,
+            vec![Event::FingerDown {
+                index: 0,
+                x: 90.0,
+                y: 40.0,
+            }],
+            vec![],
+        );
+        assert!(fx.contains(&Effect::SaveSound(false)));
+        assert!(fx.contains(&Effect::Music(None)));
+        assert!(!g.sound_on);
+        assert!(g.quiet());
     }
 
     #[test]
