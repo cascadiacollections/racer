@@ -438,6 +438,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "drives the sweep fixture to the finish; Miri cannot finish that lap in CI"
+    )]
     fn the_store_round_trips_through_its_text() {
         let (key, g, _) = sample();
         let mut s = GhostStore::new();
@@ -462,6 +466,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "drives the sweep fixture to the finish; Miri cannot finish that lap in CI"
+    )]
     fn other_epochs_bad_lines_and_bad_headers_are_ignored() {
         let (key, g, _) = sample();
         let mut s = GhostStore::new();
@@ -514,6 +522,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "drives the sweep fixture to the finish; Miri cannot finish that lap in CI"
+    )]
     fn a_timed_race_and_a_free_drive_keep_their_own_ghosts() {
         let (key, g, _) = sample();
         let mut s = GhostStore::new();
@@ -551,6 +563,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "drives the sweep fixture to the finish; Miri cannot finish that lap in CI"
+    )]
     fn a_version_1_file_reads_as_timed_ghosts_and_is_written_back_as_version_2() {
         let (key, g, _) = sample();
         let mut timed = GhostStore::new();
@@ -605,6 +621,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "drives the sweep fixture to the finish; Miri cannot finish that lap in CI"
+    )]
     fn only_a_faster_finish_replaces_the_best() {
         let (key, g, _) = sample();
         let mut s = GhostStore::new();
@@ -628,6 +648,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "drives the sweep fixture to the finish; Miri cannot finish that lap in CI"
+    )]
     fn a_ghost_drives_exactly_the_stored_race() {
         let (_, g, track) = sample();
         let (want, _) = replay_race(track.clone(), g.loadout.params(), &g.log).unwrap();
@@ -651,6 +675,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "drives whole tracks; Miri cannot finish those laps in CI"
+    )]
     fn a_ghost_of_a_generated_track_finishes_on_its_stored_tick() {
         use crate::bot::human::{HumanBot, HumanPlan};
         use crate::bot::Driver;
@@ -687,6 +715,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "drives the sweep fixture to the finish; Miri cannot finish that lap in CI"
+    )]
     fn a_record_that_does_not_replay_to_its_time_is_refused() {
         let (_, g, track) = sample();
         let wrong = Ghost {
@@ -712,6 +744,10 @@ mod tests {
         assert!(GhostRun::new(Arc::new(timed), &unfinished).is_none());
     }
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "drives the sweep fixture to the finish; Miri cannot finish that lap in CI"
+    )]
     fn a_stored_ghost_with_a_huge_wait_after_its_finish_is_refused_at_once() {
         // One more input change, as far after the finish as a line of
         // ghosts.txt can say: a record that parses, and that must be

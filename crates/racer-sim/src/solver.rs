@@ -790,6 +790,10 @@ mod tests {
     use super::*;
 
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "drives whole tracks; Miri cannot finish those laps in CI"
+    )]
     fn drift_required_corners_pass_the_two_bot_test() {
         // Tracks from the third on carry drift-required corners; every one
         // on an accepted track must cost a grip-only perfect driver the
@@ -960,6 +964,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "drives whole tracks; Miri cannot finish those laps in CI"
+    )]
     fn the_first_track_of_a_run_is_proven() {
         let b = build(1, 0, 0, Effort::default());
         assert!(
@@ -996,6 +1004,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "drives whole tracks; Miri cannot finish those laps in CI"
+    )]
     fn a_proven_track_is_unchanged_and_a_redraw_with_no_attempts_refuses() {
         let built = build(1, 0, 0, Effort::default());
         let played = playable(1, 0, 0, Effort::default()).expect("seed 1 proves");

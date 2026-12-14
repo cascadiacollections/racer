@@ -323,6 +323,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "drives whole tracks; Miri cannot finish those laps in CI"
+    )]
     fn it_finishes_the_fixtures_slower_than_the_perfect_bot() {
         for t in [
             fixtures::sweep_and_hairpin(),
@@ -340,6 +344,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "drives whole tracks; Miri cannot finish those laps in CI"
+    )]
     fn a_trial_is_reproducible_from_its_seed() {
         let t = Arc::new(fixtures::sweep_and_hairpin());
         let (a, b, c) = (human_ticks(&t, 7), human_ticks(&t, 7), human_ticks(&t, 8));
@@ -348,6 +356,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "drives whole tracks; Miri cannot finish those laps in CI"
+    )]
     fn a_blind_crest_costs_the_human_more_than_the_perfect_bot() {
         let crest = Arc::new(fixtures::blind_crest());
         let mut flat_b = crate::track::Builder::new();

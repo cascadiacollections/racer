@@ -109,6 +109,10 @@ fn replayed(g: &Golden) -> RunState {
 /// recorded hash. The epoch check comes first so a stale corpus fails with
 /// "regenerate", not with a confusing hash mismatch.
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "drives whole tracks; Miri cannot finish those laps in CI"
+)]
 fn golden_runs_reproduce() {
     let runs = corpus();
     assert_eq!(runs.len(), SPECS.len(), "corpus and SPECS disagree");
@@ -135,6 +139,10 @@ fn golden_runs_reproduce() {
 /// regeneration the runs could, by chance, stop losing or stop drifting;
 /// this makes that a failure instead of a silent loss of coverage.
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "drives whole tracks; Miri cannot finish those laps in CI"
+)]
 fn the_corpus_covers_what_it_should() {
     let runs = corpus();
     let states: Vec<_> = runs.iter().map(replayed).collect();
@@ -228,6 +236,10 @@ fn scripted_hashes() -> Vec<u64> {
 /// and each meets the step with the car past the narrowed barrier and is
 /// swept back in, no faster than `NARROW_PUSH`.
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "drives whole tracks; Miri cannot finish those laps in CI"
+)]
 fn the_scripted_races_meet_the_narrowing_barrier() {
     let mut swept = [0u32; 2 * NARROWS.len()];
     let races = scripted_with(|k, race, x0| {
@@ -294,6 +306,10 @@ fn the_epoch_history_is_consistent() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "drives whole tracks; Miri cannot finish those laps in CI"
+)]
 fn sim_epoch_matches_its_digest() {
     // The reconstructed states, not the recorded hashes: the digest must
     // move when the sim does, even if the corpus was regenerated.

@@ -38,6 +38,10 @@ env:
   # The same release for chickensoft-games/setup-godot, which only parses
   # three-part versions (4.8 is rejected as invalid). Move both together.
   GODOT_SETUP_VERSION: "4.8.0"
+  # Miri nightly, dated. `cargo +nightly` would float, and rust-toolchain.toml
+  # pins stable, so the miri job calls `cargo +$MIRI_NIGHTLY`. Move the date
+  # only when a newer nightly is worth the churn; miri was present for it.
+  MIRI_NIGHTLY: nightly-2026-12-13
 
 jobs:
   # The repository is public. macOS runners are still scarce, so a pull
@@ -340,6 +344,159 @@ jobs:
           command: check
           arguments: --all-features
 
+  # Miri interprets racer-sim and fails on undefined behaviour. The crate
+  # forbids unsafe, so this is the check that a later unsafe block, or a
+  # safe path that still hits UB, is caught before it ships. The Godot crate
+  # stays out: its GDExtension entry is FFI Miri cannot run. Tests Miri cannot
+  # run (a subprocess, the filesystem, insta's socket) are
+  # `#[cfg_attr(miri, ignore)]` with a reason. So are whole-track, full-race
+  # and ghost-sweep tests, and anything else that runs past about 30s
+  # interpreted: a human-bot fixture takes minutes, and one seed loop was
+  # still going after 15. Linux only, on pull requests and pushes to main.
+  miri:
+    name: miri
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: ${{ env.MIRI_NIGHTLY }}
+          components: miri, rust-src
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: miri
+      - name: miri
+        run: |
+          set -eu
+          cargo +"$MIRI_NIGHTLY" miri setup
+          cargo +"$MIRI_NIGHTLY" miri test -p racer-sim
+
+  # Line coverage of the pure crates (racer-sim; the Godot crate is not
+  # instrumented). The lcov is an artifact. The summary is written to the
+  # job summary. No third-party coverage service and no secrets. Bins are
+  # left out of the numbers, as in Salt Line: the tools are not the sim.
+  coverage:
+    name: coverage
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: stable  # the pinned channel still comes from rust-toolchain.toml
+          components: llvm-tools-preview
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: coverage
+      - uses: taiki-e/install-action@b4a0145386adfac90a0e85917a881f5755a52721 # v2.90.15
+        with:
+          tool: cargo-llvm-cov,cargo-nextest
+      - name: coverage
+        run: |
+          set -euo pipefail
+          # The regex belongs on the report: cargo-llvm-cov rejects it next to
+          # --no-report. Bins still run; they are left out of the numbers.
+          cargo llvm-cov nextest -p racer-sim --profile ci --no-report
+          cargo llvm-cov report --summary-only --ignore-filename-regex '/bin/' | tee coverage.txt
+          cargo llvm-cov report --lcov --output-path lcov.info --ignore-filename-regex '/bin/'
+          python3 - <<'PY'
+          from pathlib import Path
+          text = Path("lcov.info").read_text()
+          files = []
+          cur = None
+          lf = lh = 0
+          for line in text.splitlines():
+              if line.startswith("SF:"):
+                  cur = line[3:]
+                  lf = lh = 0
+              elif line.startswith("LF:"):
+                  lf = int(line[3:])
+              elif line.startswith("LH:"):
+                  lh = int(line[3:])
+              elif line == "end_of_record" and cur is not None:
+                  files.append((cur, lf, lh))
+                  cur = None
+          crates = {}
+          for path, lf, lh in files:
+              name = "racer-sim"
+              marker = "crates/"
+              if marker in path:
+                  rest = path.split(marker, 1)[1]
+                  name = rest.split("/", 1)[0]
+              hit, total = crates.get(name, (0, 0))
+              crates[name] = (hit + lh, total + lf)
+          lines = ["| crate | line coverage |", "| --- | --- |"]
+          for name in sorted(crates):
+              hit, total = crates[name]
+              pct = 100.0 * hit / total if total else 0.0
+              lines.append(f"| `{name}` | {pct:.1f}% ({hit}/{total}) |")
+          summary = "\n".join(lines)
+          print(summary)
+          step = Path("coverage-crates.md")
+          step.write_text(summary + "\n")
+          PY
+          {
+            echo '## Coverage'
+            echo
+            cat coverage-crates.md
+            echo
+            echo '```'
+            cat coverage.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage-lcov
+          path: lcov.info
+          if-no-files-found: error
+
+  # CycloneDX SBOM for the crates that ship, from Cargo.lock (cargo-cyclonedx,
+  # the tool Salt Line uses, pinned because it writes its version into the
+  # file). Dev-dependencies stay out. Push to main only: an artifact, not a
+  # published release asset. SOURCE_DATE_EPOCH keeps one commit's bytes stable.
+  sbom:
+    name: sbom
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: stable  # the pinned channel still comes from rust-toolchain.toml
+      - uses: taiki-e/install-action@b4a0145386adfac90a0e85917a881f5755a52721 # v2.90.15
+        with:
+          tool: cargo-cyclonedx@0.5.9
+      - name: generate the SBOM
+        run: |
+          set -eu
+          SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)
+          export SOURCE_DATE_EPOCH
+          mkdir -p dist
+          cargo cyclonedx --format json --spec-version 1.5 --target all -q
+          # One file per workspace member, next to that member's Cargo.toml.
+          cp crates/racer-godot/racer-godot.cdx.json dist/Racer-sbom.cdx.json
+          cp crates/racer-sim/racer-sim.cdx.json dist/racer-sim.cdx.json
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          for path in sorted(Path("dist").glob("*.cdx.json")):
+              doc = json.loads(path.read_text())
+              print(f"{path.name}: spec {doc.get('specVersion')} components {len(doc.get('components', []))}")
+          PY
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sbom
+          path: dist/*.cdx.json
+          if-no-files-found: error
+
   # The Android release APK (arm64), on every pull request and push to main;
   # only main publishes it (`dev release`). A Gradle export: Godot's official
   # 4.8 build template (android_source.zip, which links the device_power
@@ -533,7 +690,7 @@ jobs:
   dev-release:
     name: dev release
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    needs: [determinism, solvability, lint, hygiene, deny, android]
+    needs: [determinism, solvability, lint, hygiene, deny, android, miri, coverage, sbom]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:

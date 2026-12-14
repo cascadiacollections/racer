@@ -23,6 +23,7 @@ fn check(code: &str) -> Output {
 /// timers moved is the question. A stale or bad stamp on unchanged timers
 /// is "same timers", not "other timers", and still fails the check.
 #[test]
+#[cfg_attr(miri, ignore = "spawns the layout bin; Miri cannot run subprocesses")]
 fn check_verify_tells_a_new_stamp_from_new_timers() {
     let course = bundled::layouts().remove(0);
     let proof = course.proof.clone().unwrap();
@@ -58,6 +59,7 @@ fn check_verify_tells_a_new_stamp_from_new_timers() {
 /// was proven, and fails; a stale one is what every course reads after an
 /// epoch bump, and passes.
 #[test]
+#[cfg_attr(miri, ignore = "spawns the layout bin; Miri cannot run subprocesses")]
 fn check_fails_a_bad_stamp_and_passes_a_stale_one() {
     let course = bundled::layouts().remove(0);
     let out = check(&course.to_code().unwrap());

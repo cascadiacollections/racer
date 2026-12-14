@@ -15,6 +15,7 @@ use racer_sim::track::{fixtures, track_hash};
 use racer_sim::viz::ascii_strip;
 
 #[test]
+#[cfg_attr(miri, ignore = "insta opens a socket, which Miri cannot emulate")]
 fn fixture_strips_are_pinned() {
     insta::assert_snapshot!(
         "sweep_and_hairpin",
@@ -24,6 +25,7 @@ fn fixture_strips_are_pinned() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "insta opens a socket, which Miri cannot emulate")]
 fn fixture_digests_are_pinned() {
     let out: String = [
         ("drag_strip", fixtures::drag_strip()),
@@ -44,6 +46,7 @@ fn fixture_digests_are_pinned() {
 /// epoch digest too (`golden_runs.rs`), so a change here needs a
 /// `SIM_EPOCH` bump (DESIGN §8.3).
 #[test]
+#[cfg_attr(miri, ignore = "insta opens a socket, which Miri cannot emulate")]
 fn generated_track_digests_are_pinned() {
     let mut out = String::new();
     for (seed, index, branch) in common::pinned_tracks() {

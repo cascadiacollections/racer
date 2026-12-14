@@ -149,6 +149,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "generates dozens of tracks; a seed loop was still running after 15 minutes under Miri"
+    )]
     fn tracks_are_about_a_minute_long_with_three_or_four_gates() {
         for seed in 0..20 {
             for index in 0..5 {
@@ -160,6 +164,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "generates dozens of tracks; a seed loop was still running after 15 minutes under Miri"
+    )]
     fn drift_corners_arrive_when_the_design_says() {
         for seed in 0..20 {
             let count = |index, flag| {
@@ -178,6 +186,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "generates dozens of tracks; a seed loop was still running after 15 minutes under Miri"
+    )]
     fn a_drift_corner_is_approached_without_a_crest() {
         for seed in 0..30 {
             for index in 2..5 {

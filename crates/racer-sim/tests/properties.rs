@@ -74,6 +74,7 @@ proptest! {
     /// stays between zero and boosted top speed, and it never leaves the
     /// barriers.
     #[test]
+    #[cfg_attr(miri, ignore = "simulates long runs across 128 cases; Miri cannot finish them within 30s")]
     fn the_car_stays_finite_and_inside_the_barriers(
         t in prop_oneof![track(), Just(fixtures::sweep_and_hairpin()), Just(fixtures::blind_crest()), Just(fixtures::hazards())],
         inputs in held_inputs(),
@@ -121,6 +122,7 @@ proptest! {
     /// driving a race, timed or not, replays from its log to the same state,
     /// including the log itself and the text form's round trip.
     #[test]
+    #[cfg_attr(miri, ignore = "drives whole tracks; Miri cannot finish those laps in CI")]
     fn any_race_replays_to_the_same_state(
         t in prop_oneof![track(), Just(fixtures::sweep_and_hairpin()), Just(fixtures::blind_crest()), Just(fixtures::hazards())],
         timed in any::<bool>(),

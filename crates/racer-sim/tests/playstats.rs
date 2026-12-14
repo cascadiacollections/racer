@@ -7,6 +7,10 @@ use racer_sim::replay::{encode_run, Ending, Replay, RunFile};
 use racer_sim::run::{autoplay, RunPhase, RunState, TrackCache};
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "writes temp files and spawns the playstats bin; Miri cannot run filesystem or subprocess tests"
+)]
 fn playstats_reports_every_driven_track_of_a_finished_run() {
     let mut tracks = TrackCache::new();
     let run = autoplay(11, 3, &mut tracks).expect("seed 11 proves");
@@ -77,6 +81,10 @@ fn custom_run(timed: bool) -> (String, RunState) {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "writes temp files and spawns the playstats bin; Miri cannot run filesystem or subprocess tests"
+)]
 fn playstats_replays_custom_races_from_their_layout_and_still_reads_v1() {
     let dir = std::env::temp_dir().join(format!("racer-playstats-c-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
@@ -135,6 +143,10 @@ fn playstats_replays_custom_races_from_their_layout_and_still_reads_v1() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "spawns the playstats bin; Miri cannot run subprocesses"
+)]
 fn playstats_refuses_no_input() {
     let out = Command::new(env!("CARGO_BIN_EXE_playstats"))
         .output()

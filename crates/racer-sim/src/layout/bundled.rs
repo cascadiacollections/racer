@@ -181,6 +181,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "drives whole tracks; Miri cannot finish those laps in CI"
+    )]
     fn every_course_proves_to_the_timers_it_carries() {
         for l in layouts() {
             assert_eq!(l.verify(), Verified::Confirmed, "{}", l.name);
