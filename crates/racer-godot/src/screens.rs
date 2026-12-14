@@ -635,8 +635,16 @@ fn fork(g: &mut Game, c: &mut Canvas, l: &Layout) -> Vec<Button> {
         1,
     );
     c.text_centred(l.w / 2, 54, "CHOOSE YOUR ROAD", ASPHALT_LT, 1);
+    let chase = if g.demo() {
+        None
+    } else {
+        crate::sprites::Livery::colour_chase(g.colour_from, g.stars().earned())
+    };
+    // The cards stop above the chase line when there is one, so the next
+    // car is not drawn on the road sketch.
+    let reserve = if chase.is_some() { 42 } else { 30 };
     let top = 64;
-    let card_h = (l.bottom() - top - 30).min(250);
+    let card_h = (l.bottom() - top - reserve).min(250);
     for b in 0..2u8 {
         let r = Rect::new(4 + b as i32 * 88, top, 84, card_h);
         let hot = g.fork_sel == b;
@@ -701,6 +709,14 @@ fn fork(g: &mut Game, c: &mut Canvas, l: &Layout) -> Vec<Button> {
     } else {
         "TAP A ROAD TO TAKE IT"
     };
+    if let Some(chase) = chase {
+        let ink = if chase.fresh || chase.close {
+            YELLOW
+        } else {
+            WHITE
+        };
+        c.text_centred(l.w / 2, l.bottom() - 28, &chase.line, ink, 1);
+    }
     c.text_centred(l.w / 2, l.bottom() - 18, hint, ASPHALT_LT, 1);
     if let Some(note) = &g.road_note {
         c.text_centred(l.w / 2, l.bottom() - 8, note, RED, 1);
@@ -1244,6 +1260,12 @@ mod tests {
             c.palette()[YELLOW as usize],
             "track 1's clear fills the stars"
         );
+        let chase_y = g.layout.bottom() - 28;
+        let named = (0..c.w)
+            .filter(|&x| c.get(x, chase_y + 2) == c.palette()[YELLOW as usize])
+            .count();
+        assert!(named > 4, "the fork names the car this clear opened");
+        assert!(chase_y + 5 < g.layout.bottom() - 18);
         out.push(("fork", c));
         assert_eq!(g.biome, Biome::Meadow, "the first track is a meadow");
         step(&mut g, vec![Event::Key(Key::Right)]);

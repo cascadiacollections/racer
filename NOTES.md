@@ -1289,3 +1289,12 @@ The count is the bank at the start of the run against the bank now.
 Stars are not spent. A resumed run counts from the bank as it is, so it
 does not announce a colour opened before the save. DEMO does not show
 it. The sim does not read it. The digest stays `0x4e212342b9780fe7`.
+
+## Next car on the fork (2026-12-14)
+
+The fork says the same next-car line as the results, above TAP A ROAD.
+A colour the track just opened, or one star away, is yellow. The road
+cards stop above the line. A recorded gold ghost is not in this build:
+there is no drive to replay that is the three-star bar, and making one
+at the start of the race is the solver again. The gold mark stays.
+The digest stays `0x4e212342b9780fe7`.
