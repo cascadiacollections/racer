@@ -606,6 +606,31 @@ class TestFlightCITests(unittest.TestCase):
         # "-" would keep automatic signing. Manual signing names the identity.
         self.assertNotIn("CODE_SIGN_IDENTITY=-", settings)
 
+    def test_an_xcode_managed_profile_stays_on_automatic_signing(self) -> None:
+        settings = tf.archive_signing_settings(
+            "9L45FNA7XM", "Apple Distribution", xcode_managed=True,
+        )
+        self.assertEqual(
+            settings,
+            [
+                "DEVELOPMENT_TEAM=9L45FNA7XM",
+                "PRODUCT_BUNDLE_IDENTIFIER=com.cascadiacollections.racer",
+                "CODE_SIGN_STYLE=Automatic",
+                "CODE_SIGN_IDENTITY=",
+                "PROVISIONING_PROFILE_SPECIFIER=",
+            ],
+        )
+        self.assertNotIn("CODE_SIGN_IDENTITY=Apple Distribution", settings)
+        self.assertIn("-allowProvisioningUpdates", tf.provisioning_auth_args())
+        self.assertFalse(tf.profile_is_xcode_managed({"IsXcodeManaged": False, "Name": "n"}))
+        self.assertTrue(tf.profile_is_xcode_managed({"IsXcodeManaged": True}))
+        self.assertFalse(tf.profile_is_xcode_managed({"Name": "n"}))
+        automatic = tf.export_options(
+            "9L45FNA7XM", external=False, via_altool=True, profile_name=None,
+        )
+        self.assertEqual(automatic["signingStyle"], "automatic")
+        self.assertNotIn("provisioningProfiles", automatic)
+
     def test_distribution_archive_does_not_mix_automatic_and_distribution(self) -> None:
         """Xcode 26: automatic signing is development, and rejects Apple Distribution."""
         settings = tf.archive_signing_settings("9L45FNA7XM", "Apple Development")
@@ -733,7 +758,8 @@ class TestFlightCITests(unittest.TestCase):
                     fetch=fetch,
                     now=now,
                 )
-        self.assertEqual(name, "Racer App Store")
+        self.assertEqual(name.name, "Racer App Store")
+        self.assertFalse(name.xcode_managed)
         self.assertNotIn("POST", [method for method, _path in calls])
         self.assertTrue(any("/v1/bundleIds/bundle-1/profiles" in path for _method, path in calls))
         self.assertFalse(any("include=" in path for _method, path in calls))
@@ -804,7 +830,8 @@ class TestFlightCITests(unittest.TestCase):
                     fetch=fetch,
                     now=now,
                 )
-            self.assertEqual(name, xcode_name)
+            self.assertEqual(name.name, xcode_name)
+            self.assertFalse(name.xcode_managed)
             installed = Path(tmp) / "AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE.mobileprovision"
             self.assertEqual(installed.read_bytes(), profile)
         self.assertNotIn("POST", [method for method, _path in calls])
@@ -823,17 +850,19 @@ class TestFlightCITests(unittest.TestCase):
         old_uuid = "AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE"
         xcode_name = "iOS Team Store Provisioning Profile: com.cascadiacollections.racer"
 
-        def pack(name: str, uuid: str, certs: list[bytes]) -> bytes:
+        def pack(name: str, uuid: str, certs: list[bytes], *, managed: bool = False) -> bytes:
             meta = tf.profile_metadata(_profile_bytes())
             meta["Name"] = name
             meta["UUID"] = uuid
             meta["DeveloperCertificates"] = certs
+            if managed:
+                meta["IsXcodeManaged"] = True
             buf = io.BytesIO()
             plistlib.dump(meta, buf, fmt=plistlib.FMT_XML)
             return b"CMS-junk\n" + buf.getvalue() + b"\nCMS-end"
 
         # The older certificate is first, so a check of only the first cert would miss.
-        current = pack(xcode_name, new_uuid, [old_der, ci_der])
+        current = pack(xcode_name, new_uuid, [old_der, ci_der], managed=True)
         stale = pack("com.cascadiacollections.racer App Store", old_uuid, [old_der])
         self.assertTrue(tf.profile_covers(tf.profile_metadata(current), [ci_der]))
         self.assertFalse(tf.profile_covers(tf.profile_metadata(stale), [ci_der]))
@@ -896,7 +925,8 @@ class TestFlightCITests(unittest.TestCase):
                     fetch=fetch,
                     now=now,
                 )
-            self.assertEqual(name, xcode_name)
+            self.assertEqual(name.name, xcode_name)
+            self.assertTrue(name.xcode_managed)
             installed = list(Path(tmp).glob("*.mobileprovision"))
             self.assertEqual([path.name for path in installed], [f"{new_uuid}.mobileprovision"])
             self.assertEqual(installed[0].read_bytes(), current)
@@ -967,7 +997,8 @@ class TestFlightCITests(unittest.TestCase):
                     fetch=fetch,
                     now=now,
                 )
-            self.assertEqual(name, "Racer App Store")
+            self.assertEqual(name.name, "Racer App Store")
+            self.assertFalse(name.xcode_managed)
             self.assertTrue((Path(tmp) / "AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE.mobileprovision").is_file())
         self.assertIn("/v1/profiles/F9CG3B4CYP", [path for _method, path in calls])
         self.assertNotIn("POST", [method for method, _path in calls])
@@ -1053,7 +1084,8 @@ class TestFlightCITests(unittest.TestCase):
                     fetch=fetch,
                     now=now,
                 )
-        self.assertEqual(name, "Racer App Store")
+        self.assertEqual(name.name, "Racer App Store")
+        self.assertFalse(name.xcode_managed)
 
     def test_profile_bytes_must_name_this_bundle_and_certificate(self) -> None:
         der = b"\x30\x03\x01\x02\x03"
