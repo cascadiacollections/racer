@@ -20,8 +20,97 @@ use super::solid::{render, v3, Model, Paint, Render, Style, View, V3};
 use crate::palette::*;
 use crate::raster::{dither_on, Sprite};
 
-/// The red body: shadowed, mid, lit.
+/// The red body: shadowed, mid, lit. The default car. Other liveries are
+/// the same ramp shape with other [`FIXED`] indices; they are not a blit
+/// of every red pixel, so the lamps stay red.
 const BODY: &[u8] = &[INK, RED_DK, RED_DK, RED_DK, RED, RED, RED];
+/// The red wing plates. Unlit brake lamps are a separate flat red.
+const PLATES: &[u8] = &[RED_DK, RED, RED];
+
+/// A player car's body colour. Red is free. The others unlock from
+/// lifetime stars and are never spent. The ghost does not use this.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Livery {
+    Red,
+    Yellow,
+    White,
+    Ice,
+}
+
+impl Livery {
+    pub const ALL: [Livery; 4] = [Livery::Red, Livery::Yellow, Livery::White, Livery::Ice];
+
+    /// The word on the settings plate.
+    pub fn label(self) -> &'static str {
+        match self {
+            Livery::Red => "RED CAR",
+            Livery::Yellow => "YELLOW CAR",
+            Livery::White => "WHITE CAR",
+            Livery::Ice => "ICE CAR",
+        }
+    }
+
+    /// The file word. Missing or unknown is red.
+    pub fn code(self) -> &'static str {
+        match self {
+            Livery::Red => "red",
+            Livery::Yellow => "yellow",
+            Livery::White => "white",
+            Livery::Ice => "ice",
+        }
+    }
+
+    pub fn parse(text: &str) -> Livery {
+        match text.trim() {
+            "yellow" => Livery::Yellow,
+            "white" => Livery::White,
+            "ice" => Livery::Ice,
+            _ => Livery::Red,
+        }
+    }
+
+    /// Lifetime stars required. Red is none. Never subtracted from the book.
+    pub fn stars(self) -> u32 {
+        match self {
+            Livery::Red => 0,
+            Livery::Yellow => 1,
+            Livery::White => 3,
+            Livery::Ice => 6,
+        }
+    }
+
+    pub fn unlocked(self, earned: u32) -> bool {
+        earned >= self.stars()
+    }
+
+    /// The next colour in the row, wrapping.
+    pub fn next(self) -> Livery {
+        match self {
+            Livery::Red => Livery::Yellow,
+            Livery::Yellow => Livery::White,
+            Livery::White => Livery::Ice,
+            Livery::Ice => Livery::Red,
+        }
+    }
+
+    fn body(self) -> &'static [u8] {
+        match self {
+            Livery::Red => BODY,
+            Livery::Yellow => &[INK, GRAVEL, YELLOW, YELLOW, YELLOW, YELLOW, YELLOW],
+            Livery::White => &[INK, ASPHALT_LT, WHITE, WHITE, WHITE, WHITE, WHITE],
+            Livery::Ice => &[INK, WATER, ICE, ICE, ICE, ICE, ICE],
+        }
+    }
+
+    fn plates(self) -> &'static [u8] {
+        match self {
+            Livery::Red => PLATES,
+            Livery::Yellow => &[GRAVEL, YELLOW, YELLOW],
+            Livery::White => &[ASPHALT_LT, WHITE, WHITE],
+            Livery::Ice => &[WATER, ICE, ICE],
+        }
+    }
+}
 /// Glass: dark tint with a pale sky reflection on the lit faces.
 const GLASS: &[u8] = &[INK, ASPHALT_DK, ASPHALT_LT, ASPHALT_LT, ICE];
 /// Tyres and trim.
@@ -135,11 +224,13 @@ const HW: f64 = 0.9;
 const HL: f64 = 2.2;
 
 /// The model. `lit` lights the brake lamps; `ghost` paints it pale.
-fn model(lit: bool, ghost: bool) -> Model {
+/// `livery` is the player's body. The ghost ignores it. Unlit lamps stay
+/// flat red on every player livery.
+fn model(lit: bool, ghost: bool, livery: Livery) -> Model {
     let (body, glass) = if ghost {
         (GHOST_BODY, GHOST_GLASS)
     } else {
-        (BODY, GLASS)
+        (livery.body(), GLASS)
     };
     let (body, glass, rubber, trim) = (
         Paint::Ramp(body),
@@ -243,11 +334,7 @@ fn model(lit: bool, ghost: bool) -> Model {
         (1.12, 1.2),
         trim,
     );
-    let plate = Paint::Ramp(if ghost {
-        GHOST_BODY
-    } else {
-        &[RED_DK, RED, RED]
-    });
+    let plate = Paint::Ramp(if ghost { GHOST_BODY } else { livery.plates() });
     for s in [-1.0, 1.0] {
         let (a, b) = (s * (HW - 0.04), s * (HW + 0.02));
         m.cuboid((a.min(b), a.max(b)), (-HL, -HL + 0.34), (1.06, 1.24), plate);
@@ -274,8 +361,8 @@ const PIPES: [V3; 2] = [
     v3(-0.2, -HL - 0.16, 0.22 * LOW),
 ];
 
-/// Draw one pose of the player's car.
-fn pose(f: CarFrame) -> CarSprite {
+/// Draw one pose in `livery`. Red is the default car's pixels.
+fn pose_in(f: CarFrame, livery: Livery) -> CarSprite {
     let v = match f {
         CarFrame::Spin(_) => View {
             yaw: f.yaw(),
@@ -295,8 +382,8 @@ fn pose(f: CarFrame) -> CarSprite {
         creases: 0.35,
         lift: 0.0,
     };
-    let off = render(&model(false, false), &v, style);
-    let on = render(&model(true, false), &v, style);
+    let off = render(&model(false, false, livery), &v, style);
+    let on = render(&model(true, false, livery), &v, style);
     let on = glow(on, &v);
     debug_assert_eq!(off.origin, on.origin);
     CarSprite {
@@ -341,8 +428,16 @@ pub struct CarArt {
 impl CarArt {
     /// Draw them all.
     pub fn new() -> CarArt {
+        CarArt::paint(Livery::Red)
+    }
+
+    /// Every pose in `livery`. Red matches [`CarArt::new`] pixel for pixel.
+    pub fn paint(livery: Livery) -> CarArt {
         CarArt {
-            frames: CarFrame::all().into_iter().map(pose).collect(),
+            frames: CarFrame::all()
+                .into_iter()
+                .map(|f| pose_in(f, livery))
+                .collect(),
         }
     }
 
@@ -374,7 +469,7 @@ pub fn ghost(scale: f64, pitch: f64) -> Sprite {
         creases: 0.0,
         lift: 0.0,
     };
-    let mut m = model(false, true);
+    let mut m = model(false, true, Livery::Red);
     m.shadow.clear();
     let r = render(&m, &v, style);
     let mut s = super::solid::crop_centred(&r);
@@ -561,6 +656,31 @@ mod tests {
         );
         assert!(straight.body.px.contains(&RED), "the car is red");
         assert!(straight.braking.px.contains(&WHITE), "lit lamps");
+    }
+
+    #[test]
+    fn the_red_car_is_unchanged_and_other_liveries_are_not_a_red_blit() {
+        let red = CarArt::new();
+        let again = CarArt::paint(Livery::Red);
+        for (a, b) in red.frames.iter().zip(&again.frames) {
+            assert_eq!(a.body.px, b.body.px);
+            assert_eq!(a.braking.px, b.braking.px);
+        }
+        let yellow = CarArt::paint(Livery::Yellow);
+        let straight = yellow.get(CarFrame::Straight);
+        assert_ne!(straight.body.px, red.get(CarFrame::Straight).body.px);
+        assert!(straight.body.px.contains(&YELLOW));
+        // Unlit lamps stay red. A blit of every red pixel would have
+        // painted those yellow too.
+        assert!(straight.body.px.contains(&RED));
+        assert!(straight.braking.px.contains(&WHITE));
+        assert!(!Livery::Yellow.unlocked(0));
+        assert!(Livery::Yellow.unlocked(1));
+        assert!(Livery::White.unlocked(3));
+        assert!(Livery::Ice.unlocked(6));
+        assert!(!Livery::Ice.unlocked(5));
+        assert_eq!(Livery::parse("ice"), Livery::Ice);
+        assert_eq!(Livery::parse("nope"), Livery::Red);
     }
 
     #[test]

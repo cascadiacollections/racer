@@ -22,7 +22,7 @@ pub mod traffic;
 
 use crate::season::Look;
 
-pub use car::{CarArt, CarFrame, CarSprite, Fx, SPIN_FRAMES};
+pub use car::{CarArt, CarFrame, CarSprite, Fx, Livery, SPIN_FRAMES};
 
 use crate::palette::*;
 use crate::raster::Sprite;

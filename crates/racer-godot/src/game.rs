@@ -84,6 +84,7 @@ const TRIGGER_PULL: f32 = 0.5;
 const HAPTICS_FILE: &str = "haptics.txt";
 /// Music, the engine and the stings. `off` is mute; missing is on.
 const SOUND_FILE: &str = "sound.txt";
+const LIVERY_FILE: &str = "livery.txt";
 
 /// The title music sits under the effects.
 const MUSIC_DB: f32 = -7.0;
@@ -143,6 +144,8 @@ pub struct Racer {
     base: Base<Node2D>,
     g: Game,
     art: Art,
+    /// The livery `art.car` was drawn in. Redrawn only when it changes.
+    car_paint: crate::sprites::Livery,
     canvas: Canvas,
     events: Vec<Event>,
     intents: Intents,
@@ -228,6 +231,7 @@ impl INode2D for Racer {
                 TrackStore::new(tracks_dir()).source(generate()),
             ))),
             art: Art::new(),
+            car_paint: crate::sprites::Livery::Red,
             canvas: Canvas::new(crate::layout::W, crate::layout::H_MIN),
             events: Vec::new(),
             intents: Intents::default(),
@@ -276,6 +280,7 @@ impl INode2D for Racer {
         self.direct_to_screen();
         self.load_saved_ghosts();
         self.load_saved_stars();
+        self.load_saved_livery();
         self.load_saved_daily();
         if crate::persist::keep_aside_damaged_runs(&self.runs_directory()) > 0 {
             self.g.note_damaged_save();
@@ -374,6 +379,10 @@ impl INode2D for Racer {
         if rendered {
             #[cfg(feature = "profiling")]
             let raster = std::time::Instant::now();
+            if self.car_paint != self.g.livery() {
+                self.art.car = crate::sprites::CarArt::paint(self.g.livery());
+                self.car_paint = self.g.livery();
+            }
             let buttons = screens::frame(&mut self.g, &mut self.canvas, &self.art);
             self.g.set_buttons(buttons);
             #[cfg(feature = "profiling")]
@@ -1212,6 +1221,13 @@ impl Racer {
         let _ = std::fs::remove_file(path.with_extension("tmp"));
     }
 
+    fn load_saved_livery(&mut self) {
+        let Some((_, text)) = self.take_save(&user_path(LIVERY_FILE)) else {
+            return;
+        };
+        self.g.load_livery(crate::sprites::Livery::parse(&text));
+    }
+
     fn load_saved_stars(&mut self) {
         use crate::stars::StarText;
         let Some((path, text)) = self.take_save(&user_path(crate::stars::FILE)) else {
@@ -1384,6 +1400,13 @@ impl Racer {
                         &user_path(SOUND_FILE),
                         if on { "on\n" } else { "off\n" },
                         "sound",
+                    );
+                }
+                Effect::SaveLivery(livery) => {
+                    self.write_pref(
+                        &user_path(LIVERY_FILE),
+                        &format!("{}\n", livery.code()),
+                        "the car colour",
                     );
                 }
                 Effect::Haptic(h) => self.pulse(h),

@@ -2,8 +2,8 @@
 
 Living notes for making racer more fun, more replayable, and ready to ship.
 The spec is still [design/DESIGN.md](../../design/DESIGN.md). This file is
-the order of work on top of it. Round 1 is the star targets in
-`racer-godot` (`stars.rs`). Nothing else here is implemented.
+the order of work on top of it. Stars, the finish hold, the sound switch
+and car colours are in. The rest of the table is not.
 
 The audience is kids, in short sessions, on a phone. No ads, no purchases,
 no accounts, no streaks that punish a missed day, no countdown that hides
@@ -45,11 +45,10 @@ The player already has, in the build on `main`:
 - A track editor, layout codes, and a shareware cap after track 2.
 - Settings for the touch scheme, the pad, and vibration. No volume.
 
-What a child does **not** have yet is a grade. Clearing a track and
-scraping it look the same apart from a number of seconds. There is no
-mute, no first-race coach, no second car colour, and no moment that
-holds on the finish line before the fork. The game is still unnamed
-(DESIGN §7). Circuit tracks are a written proposal
+A clear is 1, 2 or 3 stars. The finish holds them. Sound can be off.
+The car can be yellow, white or ice once the stars are banked. There is
+still no first-race coach. The game is still unnamed (DESIGN §7).
+Circuit tracks are a written proposal
 ([circuit-tracks.md](circuit-tracks.md)), not a build.
 
 ## Sizes
@@ -71,7 +70,7 @@ parent hits on a phone, and none of them need a new track format.
 | 1 | **Star targets** (done, this round) | S | The tightest gate's leftover time becomes 1, 2 or 3 stars. A finish is 1, the track's built-in cushion is 2, that cushion plus 3 seconds is 3. The row is on screen during the race, the fork says what the next star costs, and the best per track is kept. RETRY has a target a child can say out loud. Rules below. |
 | 2 | **Finish hold** (done) | S | After a timed finish the stars stay on the road for 0.7 s, then the fork. A tap skips. Time up does not celebrate. The sim has already stopped, so this is not steering latency. The win sting, on the last track, plays over the stars. |
 | 3 | **Sound switch** (done) | S | SETTINGS shares one row: SHAKE and SOUND, saved apart. SOUND OFF silences music, the engine and the stings. Shake stays on. The word VIBRATION does not fit a half row at the label size. DEMO stays silent. |
-| 4 | **Car colours from stars** | M | Not this round. The body ramp and the brake lamps both use red, and the wing plates are red literals, so a recolour is a ramp parameter on the model, not a blit. Do that without moving a red pixel of the default car, or the golden frames move. Red free; yellow, white and ice unlock from lifetime stars and are never spent. |
+| 4 | **Car colours from stars** (done) | M | The body ramp and the wing plates take a livery. Unlit lamps stay red. Red is the default pixels. Yellow, white and ice unlock at 1, 3 and 6 lifetime stars and are never spent. SETTINGS says RED CAR and a tap takes the next open colour. |
 | 5 | **Track 1 coach** | S | Three lines, track 1 only, until the first star is banked: drag to steer, push up to drift, keep time for stars. Then stop. The DRIFT! banner already marks a corner. This is the missing first minute. |
 | 6 | **Gold-pace ghost** | M | Beside "your best", a ghost that finishes on the three-star bar, display-only like the current ghost. It must not affect the player's race or the determinism digest. Do it after colours so the star rules have been lived with. If the pace cannot be built without changing bot or car code, stop and write the proposal instead. |
 | 7 | **Drift sparks** | S | A few yellow pixels at the tyres while drifting, drawn like the smoke that is already there. Felt in a corner, not a new system. After the coach, so track 1 is readable before it gets busier. |
@@ -127,6 +126,7 @@ Already in the tree, and worth not breaking:
 - [x] Star targets
 - [x] Finish hold, skippable, after the race has stopped
 - [x] Sound switch, saved, separate from vibration
+- [x] Car colours, saved, unlocked from stars and never spent
 
 Still open for a store build. None of these are an excuse to add a
 backend.
@@ -161,9 +161,10 @@ backend.
 
 ## Next rounds
 
-1. **Car colours.** Parameterize the body ramp. Leave the red car's pixels
-   where they are. Unlock yellow, white and ice from lifetime stars.
-   Never spend the stars.
-2. **Track 1 coach.** Three lines, then stop.
-3. **Reduce motion.** Bats and the low-time flash hold still, saved next
+1. **Track 1 coach.** Three lines, track 1 only, until the first star:
+   drag to steer, push up to drift, keep time for stars. Then stop.
+2. **Reduce motion.** Bats and the low-time flash hold still, saved next
    to sound.
+3. **Gold-pace ghost.** A display-only ghost on the three-star bar, after
+   the colours have been lived with. If it needs a bot or car change, write
+   the proposal and stop.
