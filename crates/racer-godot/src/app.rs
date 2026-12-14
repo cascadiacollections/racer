@@ -25,6 +25,11 @@
 //!   └──────────────── Results ◄──────────────┘◄────────────────────────────────┘
 //! ```
 //!
+//! RESUME waits in Building as well. The roads the checkpoint drove are
+//! asked of the builder — the track store on disk, then the solver, on the
+//! worker threads — and the title shows BUILDING TRACK until they are in
+//! hand. The frame that accepts the tap does not prove.
+//!
 //! Racing pauses on focus loss and on the back gesture; DEMO lets the sim's
 //! human-like bot drive and pick forks, and any input ends it.
 //!
@@ -127,7 +132,8 @@ pub const GHOSTS_FILE: &str = "ghosts.txt";
 pub enum Mode {
     /// The title screen.
     Title,
-    /// Waiting for the first track to be built.
+    /// Waiting for the builder: a new run's first track, or the roads a
+    /// resume still needs. The title shows BUILDING TRACK.
     Building,
     /// Driving (maybe paused).
     Racing,
@@ -227,6 +233,7 @@ impl Effect {
             | Effect::SaveHaptics(_)
             | Effect::SaveRun { .. }
             | Effect::SaveGhosts { .. }
+            | Effect::SaveStars { .. }
             | Effect::SaveDaily { .. }
             | Effect::Store { .. }
             | Effect::SaveProgress(_)
@@ -340,6 +347,7 @@ pub struct Game {
     /// Today's daily tries and best.
     pub daily_record: DailyRecord,
     /// A race still going when the app was last left, offered on the title.
+    /// Kept while Building waits for its roads.
     resume: Option<crate::progress::Checkpoint>,
     /// A season forced on or off by `--racer-season` (DESIGN §5.2),
     /// whatever today is.
@@ -833,11 +841,22 @@ impl Game {
     /// and said only when that run is asked for.
     fn refuse_road(&mut self, key: Key) {
         self.unproven.insert(key);
+        self.editor.fork_refused(key);
+        // A resume waiting on this road cannot be rebuilt. The building
+        // arm ends it this frame. Switching to the title here would let
+        // this frame's confirm start a new run.
+        if self.mode == Mode::Building
+            && self
+                .resume
+                .as_ref()
+                .is_some_and(|c| crate::progress::tracks_needed(c).contains(&key))
+        {
+            return;
+        }
         let ours = match &self.run {
             Some(run) => self.custom.is_none() && run.run_seed() == key.0,
             None => self.mode == Mode::Building && self.seed == key.0,
         };
-        self.editor.fork_refused(key);
         if self.mode == Mode::Building && key == (self.seed, 0, 0) {
             self.go_to_title();
         }
@@ -848,13 +867,13 @@ impl Game {
         self.fx.push(Effect::Redraw);
     }
 
-    /// A built track.
+    /// A track the builder has delivered. Never proves: a key still in
+    /// flight is `None`.
     pub fn track(&mut self, key: Key) -> Option<Arc<Track>> {
-        use racer_sim::run::Tracks;
         if !self.built(key) {
             return None;
         }
-        self.cache.track(key.0, key.1, key.2).ok()
+        self.cache.get(key.0, key.1, key.2)
     }
 
     /// Whether anything moves on its own this frame.
@@ -1158,14 +1177,19 @@ impl Game {
                 }
             }
             Mode::Building => {
-                let key = (self.seed, 0, 0);
-                if self.built(key) {
-                    match RunState::new(self.seed, &mut self.cache) {
-                        Ok(run) => {
-                            self.run = Some(run);
-                            self.begin_race();
+                if self.resume.is_some() {
+                    self.try_finish_resume();
+                } else {
+                    let key = (self.seed, 0, 0);
+                    if self.built(key) {
+                        let started = RunState::new(self.seed, &mut Delivered(&self.cache));
+                        match started {
+                            Ok(run) => {
+                                self.run = Some(run);
+                                self.begin_race();
+                            }
+                            Err(_) => self.refuse_road(key),
                         }
-                        Err(_) => self.refuse_road(key),
                     }
                 }
             }
@@ -1420,9 +1444,58 @@ impl Game {
         self.start_seed(mix64(entropy).max(1), demo);
     }
 
-    /// Pick up the checkpoint offered on the title. The run is driven back
-    /// from its log to the saved tick, so it is the race that was left.
+    /// Pick up the checkpoint offered on the title. The roads it drove are
+    /// asked of the builder, which reads the track store and otherwise
+    /// proves on a worker. This call does not prove: Building stays up
+    /// until those roads are in hand, and then the log is driven back to
+    /// the saved tick. A custom race carries its road and resumes at once.
+    ///
+    /// The roads come from [`Delivered`]: the cache the builder fills.
+    /// A miss is a refusal, never a proof on this thread.
     fn resume_saved(&mut self) {
+        let Some(keys) = self.resume.as_ref().map(crate::progress::tracks_needed) else {
+            return;
+        };
+        if keys.iter().any(|k| self.road_refused(*k)) {
+            self.fail_resume();
+            return;
+        }
+        let pending: Vec<Key> = keys.into_iter().filter(|k| !self.built(*k)).collect();
+        if pending.is_empty() {
+            self.finish_resume();
+            return;
+        }
+        let Some(seed) = self.resume.as_ref().map(|c| c.seed) else {
+            return;
+        };
+        self.seed = seed;
+        self.demo = None;
+        for key in pending {
+            self.request(key);
+        }
+        self.mode = Mode::Building;
+        self.touch.release_all();
+        self.fx.push(Effect::Redraw);
+    }
+
+    /// The builder has been polled this frame. Finish the resume once every
+    /// road it needs is in hand, or give it up if one was refused.
+    fn try_finish_resume(&mut self) {
+        let Some(keys) = self.resume.as_ref().map(crate::progress::tracks_needed) else {
+            return;
+        };
+        if keys.iter().any(|k| self.road_refused(*k)) {
+            self.fail_resume();
+            return;
+        }
+        if keys.iter().all(|k| self.built(*k)) {
+            self.finish_resume();
+        }
+    }
+
+    /// Drive the checkpoint's log back to the saved tick. Every generated
+    /// road it names is already in the cache, so this does not prove.
+    fn finish_resume(&mut self) {
         let Some(c) = self.resume.take() else {
             return;
         };
@@ -1442,7 +1515,8 @@ impl Game {
             }
             None => None,
         };
-        match crate::progress::restore(&c, &mut self.cache) {
+        let restored = crate::progress::restore(&c, &mut Delivered(&self.cache));
+        match restored {
             Ok(run) => {
                 self.seed = c.seed;
                 self.attempt = c.attempt;
@@ -1458,9 +1532,13 @@ impl Game {
 
     fn fail_resume(&mut self) {
         self.resume = None;
-        self.run = None;
-        self.custom = None;
         self.fx.push(Effect::ClearProgress);
+        if self.mode != Mode::Title {
+            self.go_to_title();
+        } else {
+            self.run = None;
+            self.custom = None;
+        }
         self.note_resume_refused();
     }
 
@@ -1901,13 +1979,36 @@ impl Game {
                 return;
             }
             self.sfx.push(Sfx::Click);
-            let taken = self.run.as_mut().map(|run| run.fork(b, &mut self.cache));
+            let taken = self
+                .run
+                .as_mut()
+                .map(|run| run.fork(b, &mut Delivered(&self.cache)));
             match taken {
                 Some(Ok(true)) => self.begin_race(),
                 Some(Err(_)) => self.refuse_road(key),
                 Some(Ok(false)) | None => {}
             }
         }
+    }
+}
+
+/// Tracks the builder has already delivered. A miss is a refusal, so a
+/// frame never calls the solver: proving runs on the builder threads, and
+/// the track store is read there first.
+struct Delivered<'a>(&'a TrackCache);
+
+impl racer_sim::run::Tracks for Delivered<'_> {
+    fn track(
+        &mut self,
+        run_seed: u64,
+        index: u32,
+        branch: u8,
+    ) -> Result<Arc<Track>, racer_sim::solver::Unproven> {
+        self.0
+            .get(run_seed, index, branch)
+            .ok_or(racer_sim::solver::Unproven {
+                failures: Vec::new(),
+            })
     }
 }
 
@@ -2066,6 +2167,12 @@ mod tests {
             vec![Event::FingerDown { index: 0, x, y }],
             vec![],
         );
+        assert_eq!(
+            again.mode,
+            Mode::Building,
+            "the tap asks for the road and does not prove it"
+        );
+        frame(&mut again, vec![], vec![]);
         assert_eq!(again.mode, Mode::Racing);
         assert!(!again.paused);
         let run = again.run.as_ref().unwrap();
@@ -2114,6 +2221,12 @@ mod tests {
         })));
         g.offer_resume(c);
         g.resume_saved();
+        assert_eq!(
+            g.mode,
+            Mode::Building,
+            "a bad checkpoint still waits on the builder"
+        );
+        frame(&mut g, vec![], vec![]);
         assert_eq!(g.mode, Mode::Title);
         assert!(g.run.is_none());
         assert_eq!(g.road_note.as_deref(), Some("COULD NOT RESUME"));
@@ -2161,6 +2274,17 @@ mod tests {
         g.offer_resume(c);
         frame(&mut g, vec![], vec![]);
         g.resume_saved();
+        assert_eq!(
+            g.mode,
+            Mode::Building,
+            "the fork's road is asked for, not proved here"
+        );
+        for _ in 0..30 {
+            frame(&mut g, vec![], vec![]);
+            if g.mode == Mode::Fork {
+                break;
+            }
+        }
         assert_eq!(g.mode, Mode::Fork, "back on the fork");
         assert_eq!(state_hash(g.run.as_ref().unwrap()), state_hash(&run));
 
@@ -2179,6 +2303,105 @@ mod tests {
         );
         assert_eq!(g.mode, Mode::Racing, "on the road picked");
         assert_eq!(g.run.as_ref().unwrap().index(), 1);
+    }
+
+    /// RESUME asks the builder and keeps drawing. The road is built when
+    /// the builder answers, on a later frame, not inside the tap.
+    #[test]
+    fn resume_waits_for_the_builder_and_the_tap_does_not_prove() {
+        use std::cell::Cell;
+        use std::rc::Rc;
+
+        use racer_sim::run::{state_hash, Tracks};
+        use racer_sim::solver::Unproven;
+
+        use crate::builder::Build;
+
+        struct Only(Arc<Track>);
+        impl Tracks for Only {
+            fn track(&mut self, _: u64, _: u32, _: u8) -> Result<Arc<Track>, Unproven> {
+                Ok(self.0.clone())
+            }
+        }
+
+        /// Holds tracks back until `open`, and counts how many it built.
+        struct Gate {
+            track: Arc<Track>,
+            open: Rc<Cell<bool>>,
+            builds: Rc<Cell<u32>>,
+            asked: Rc<Cell<u32>>,
+            queue: Vec<Key>,
+        }
+        impl Build for Gate {
+            fn request(&mut self, key: Key) {
+                if !self.queue.contains(&key) {
+                    self.queue.push(key);
+                    self.asked.set(self.asked.get() + 1);
+                }
+            }
+            fn poll(&mut self) -> Vec<(Key, Arc<Track>)> {
+                if !self.open.get() {
+                    return Vec::new();
+                }
+                let queued = std::mem::take(&mut self.queue);
+                self.builds.set(self.builds.get() + queued.len() as u32);
+                queued
+                    .into_iter()
+                    .map(|k| (k, self.track.clone()))
+                    .collect()
+            }
+            fn prove(&mut self, _: u64, _: racer_sim::layout::Layout) {}
+            fn proofs(&mut self) -> Vec<(u64, crate::builder::Proved)> {
+                Vec::new()
+            }
+        }
+
+        let mut road = fixtures::drag_strip();
+        let n = road.checkpoints().len();
+        road.set_allotments(vec![racer_sim::ticks(30.0); n]);
+        let track = Arc::new(road);
+        let mut run = RunState::new(7, &mut Only(track.clone())).unwrap();
+        for _ in 0..40 {
+            run.step(racer_sim::input::Input::NEUTRAL);
+        }
+        assert_eq!(run.phase(), RunPhase::Racing);
+        let hash = state_hash(&run);
+        let tick = run.race().tick();
+        let c = crate::progress::Checkpoint::capture(&run, 0, None, None, false).unwrap();
+
+        let open = Rc::new(Cell::new(false));
+        let builds = Rc::new(Cell::new(0));
+        let asked = Rc::new(Cell::new(0));
+        let mut g = Game::new(Box::new(Gate {
+            track,
+            open: open.clone(),
+            builds: builds.clone(),
+            asked: asked.clone(),
+            queue: Vec::new(),
+        }));
+        g.offer_resume(c);
+        g.resume_saved();
+        assert_eq!(g.mode, Mode::Building);
+        assert_eq!(asked.get(), 1, "the tap asks for the one road");
+        assert_eq!(builds.get(), 0, "and does not build it");
+        assert!(g.run.is_none());
+        let clock = g.clock;
+        for _ in 0..4 {
+            frame(&mut g, vec![], vec![]);
+            assert_eq!(g.mode, Mode::Building, "still waiting on the builder");
+            assert_eq!(builds.get(), 0);
+            assert!(g.run.is_none());
+        }
+        assert!(g.clock > clock, "the loading screen keeps time");
+
+        open.set(true);
+        frame(&mut g, vec![], vec![]);
+        assert_eq!(builds.get(), 1, "the answer is taken on the next poll");
+        assert_eq!(g.mode, Mode::Racing);
+        let restored = g.run.as_ref().unwrap();
+        assert_eq!(state_hash(restored), hash);
+        assert_eq!(restored.race().tick(), tick);
+        assert_eq!(restored.race().car().z, run.race().car().z);
     }
 
     #[test]
@@ -3599,6 +3822,10 @@ mod tests {
         }
         .survives_panic());
         assert!(!Effect::SaveGhosts {
+            text: String::new()
+        }
+        .survives_panic());
+        assert!(!Effect::SaveStars {
             text: String::new()
         }
         .survives_panic());
