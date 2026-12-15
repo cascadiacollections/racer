@@ -970,7 +970,13 @@ impl Racer {
         let path = ProjectSettings::singleton()
             .globalize_path(&arg)
             .to_string();
-        let text = std::fs::read_to_string(&path).unwrap_or(arg);
+        let text = match crate::custom::flag_text(arg, std::path::Path::new(&path)) {
+            Ok(text) => text,
+            Err(why) => {
+                godot_warn!("racer: --racer-layout: {why}");
+                return;
+            }
+        };
         match crate::custom::load(&text, true) {
             Ok((c, note)) => {
                 godot_print!("racer: --racer-layout: {note}");
