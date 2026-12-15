@@ -27,18 +27,30 @@ fn code_char(c: char) -> bool {
     c.is_ascii_alphanumeric() && !matches!(c.to_ascii_uppercase(), 'U')
 }
 
+/// The most characters one paste looks at, all its candidates together:
+/// finding where each starts, each candidate's scan, and each length of it
+/// handed to [`Layout::from_code`]. Every place `RL` or `RD` starts a word begins a
+/// candidate that can run to the end of the text, and each break in it is
+/// one more decode of up to that length, so without a bound a page of
+/// `RL RL RL …` took time cubic in its length (8 KB: seconds; the
+/// 512 KB [`paste`] accepts: days). A code with words and decoys round it
+/// is a few thousand; this many is tens of milliseconds at most.
+const WORK: usize = 16 * MAX_CODE_CHARS;
+
 /// The candidate starting at byte `at`: its characters with spaces,
-/// hyphens and line breaks dropped, where it ended, and for each break in
-/// it (where words around a code could begin) the length so far and the
-/// byte it ended at.
-fn candidate(text: &str, at: usize) -> (String, usize, Vec<(usize, usize)>) {
+/// hyphens and line breaks dropped, where it ended, for each break in it
+/// (where words around a code could begin) the length so far and the byte
+/// it ended at, and how many bytes were looked at.
+fn candidate(text: &str, at: usize) -> (String, usize, Vec<(usize, usize)>, usize) {
     let mut cuts = Vec::new();
     let mut out = String::new();
     let mut end = at;
     let mut newline = false;
     let rest = &text[at..];
+    let mut scanned = rest.len();
     let mut chars = rest.char_indices().peekable();
     while let Some((i, c)) = chars.next() {
+        scanned = i + c.len_utf8();
         if c == '\n' || c == '\r' {
             if c == '\r' && chars.peek().is_some_and(|(_, n)| *n == '\n') {
                 chars.next();
@@ -54,8 +66,14 @@ fn candidate(text: &str, at: usize) -> (String, usize, Vec<(usize, usize)>) {
                 cuts.push((out.len(), end));
             }
             // A new line that starts a comment or an origin ends it.
+            // (Only its first bytes: lower-casing the rest of the text at
+            // every line break made a long paste quadratic.)
             let line = rest[i + 1..].trim_start_matches(['\n', '\r']).trim_start();
-            if line.starts_with('#') || line.to_ascii_lowercase().starts_with("origin") {
+            if line.starts_with('#')
+                || line
+                    .get(..6)
+                    .is_some_and(|w| w.eq_ignore_ascii_case("origin"))
+            {
                 break;
             }
             continue;
@@ -80,7 +98,7 @@ fn candidate(text: &str, at: usize) -> (String, usize, Vec<(usize, usize)>) {
             break;
         }
     }
-    (out, end, cuts)
+    (out, end, cuts, scanned)
 }
 
 /// The `origin` line after byte `from`, if the next non-blank line is one.
@@ -93,26 +111,43 @@ fn origin_after(text: &str, from: usize) -> Option<String> {
     (!o.is_empty() && !o.contains(char::is_whitespace)).then(|| o.to_string())
 }
 
-/// Find a layout in pasted text.
+/// Find a layout in pasted text. Bounded: past [`WORK`] characters looked
+/// at, the search stops and says why the most promising candidate so far
+/// failed ([`CodeError::TooLong`] if none was tried).
 pub fn paste(text: &str) -> Result<Pasted, CodeError> {
+    search(text).0
+}
+
+/// [`paste`], and how many characters it looked at.
+fn search(text: &str) -> (Result<Pasted, CodeError>, usize) {
     if text.len() > 4 * MAX_CODE_CHARS {
-        return Err(CodeError::TooLong);
+        return (Err(CodeError::TooLong), 0);
     }
     let upper = text.to_ascii_uppercase();
     let mut best: Option<(usize, CodeError)> = None;
-    let mut from = 0;
-    while let Some(off) = CODE_PREFIXES
-        .iter()
-        .filter_map(|p| upper[from..].find(p))
-        .min()
-    {
-        let at = from + off;
-        from = at + 1;
+    // Where each prefix next occurs, searched for again only once a start
+    // has passed it: a prefix the text does not hold is looked for once,
+    // not again at every start of the other (`RLRLRL…` was quadratic).
+    let mut next = CODE_PREFIXES.map(|p| upper.find(p));
+    let mut work = 2 * upper.len();
+    'search: while let Some(at) = next.iter().flatten().copied().min() {
+        let from = at + 1;
+        for (n, p) in next.iter_mut().zip(CODE_PREFIXES) {
+            if n.is_some_and(|n| n < from) {
+                *n = upper[from..].find(p).map(|o| from + o);
+                work += n.map_or(upper.len(), |n| n + p.len()) - from;
+            }
+        }
         // A prefix inside a word ("HARD", "WORLD") is not a code's start.
         if at > 0 && text[..at].chars().next_back().is_some_and(code_char) {
             continue;
         }
-        let (code, end, cuts) = candidate(text, at);
+        if work >= WORK {
+            best.get_or_insert((0, CodeError::TooLong));
+            break;
+        }
+        let (code, end, cuts, scanned) = candidate(text, at);
+        work += scanned;
         // The whole run first, then shorter at each break, longest first:
         // words written after a code are not part of it.
         let tries = std::iter::once((code.len(), end)).chain(cuts.into_iter().rev());
@@ -120,12 +155,15 @@ pub fn paste(text: &str) -> Result<Pasted, CodeError> {
             if len <= 2 {
                 continue;
             }
+            if work + len > WORK {
+                best.get_or_insert((0, CodeError::TooLong));
+                break 'search;
+            }
+            work += len;
             match Layout::from_code(&code[..len]) {
                 Ok(layout) => {
-                    return Ok(Pasted {
-                        layout,
-                        origin: origin_after(text, end),
-                    })
+                    let origin = origin_after(text, end);
+                    return (Ok(Pasted { layout, origin }), work);
                 }
                 Err(e) => {
                     if best.as_ref().is_none_or(|(l, _)| len > *l) {
@@ -135,7 +173,7 @@ pub fn paste(text: &str) -> Result<Pasted, CodeError> {
             }
         }
     }
-    Err(best.map_or(CodeError::Prefix, |(_, e)| e))
+    (Err(best.map_or(CodeError::Prefix, |(_, e)| e)), work)
 }
 
 /// What COPY CODE puts on the clipboard: the code alone, one line.
@@ -222,5 +260,32 @@ mod tests {
             paste(&"x".repeat(4 * MAX_CODE_CHARS + 1)),
             Err(CodeError::TooLong)
         );
+    }
+
+    #[test]
+    fn a_page_of_prefixes_is_searched_in_bounded_time() {
+        // Every `RL` starts a candidate running to the end, and every space
+        // in it is a shorter try: 8 KB of this took seconds, 512 KB days.
+        // A line break per code character lower-cased the rest of the text
+        // each time.
+        let budget = WORK + 8 * MAX_CODE_CHARS;
+        for text in [
+            "RL ".repeat(4 * MAX_CODE_CHARS / 3),
+            "rd-".repeat(4 * MAX_CODE_CHARS / 3),
+            // Every prefix but the first inside a word, and no `RD`.
+            "RL".repeat(2 * MAX_CODE_CHARS),
+            format!("RL{}", "A\n".repeat(2 * MAX_CODE_CHARS - 2)),
+            format!("{}{}", "RL ".repeat(1000), " ".repeat(3 * MAX_CODE_CHARS)),
+        ] {
+            assert!(text.len() <= 4 * MAX_CODE_CHARS);
+            let (found, work) = search(&text);
+            assert!(found.is_err());
+            assert!(work <= budget, "{work} characters looked at");
+        }
+        // A code after a long run of decoys is still found while the
+        // search is within its bound.
+        let (l, c) = code();
+        let chat = format!("{} {c} thanks", "rd ".repeat(20));
+        assert_eq!(paste(&chat).unwrap().layout, l);
     }
 }

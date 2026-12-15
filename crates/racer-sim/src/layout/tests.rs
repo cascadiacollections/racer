@@ -485,6 +485,44 @@ fn every_single_character_typo_is_caught() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "tries thousands of edits of every bundled course's code; too slow under Miri"
+)]
+fn a_dropped_doubled_or_swapped_character_is_never_another_layout() {
+    // Past one-character typos: the slips a person copying a code by hand
+    // makes. A swap of two neighbours is a burst of at most ten bits, which
+    // CRC-16 always catches; a dropped or doubled character shifts every
+    // bit after it, which the padding rule and the checksum catch. Each
+    // edit is refused, or (a swap of two alike characters) the same layout.
+    for course in bundled::layouts() {
+        let code = course.to_code().unwrap();
+        let (prefix, body) = code.split_at(SHARE_PREFIX.len());
+        let body = body.as_bytes();
+        let mut edits = Vec::new();
+        for i in 0..body.len() {
+            let mut dropped = body.to_vec();
+            dropped.remove(i);
+            let mut doubled = body.to_vec();
+            doubled.insert(i, body[i]);
+            edits.extend([dropped, doubled]);
+            if i + 1 < body.len() && body[i] != body[i + 1] {
+                let mut swapped = body.to_vec();
+                swapped.swap(i, i + 1);
+                edits.push(swapped);
+            }
+        }
+        for edit in edits {
+            let text = format!("{prefix}{}", String::from_utf8(edit).unwrap());
+            match Layout::from_code(&text) {
+                Err(_) => {}
+                Ok(l) => assert_eq!(l, course, "{text}"),
+            }
+        }
+    }
+}
+
+#[test]
 fn codes_are_forgiven_what_retyping_does() {
     let l = hand_made();
     let code = l.to_code().unwrap();

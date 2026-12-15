@@ -13,10 +13,12 @@
 //! [`load`] is the engine-free part of the flag: text in, a race to start
 //! (or why not) out.
 
+use std::io::Read;
+use std::path::Path;
 use std::sync::Arc;
 
 use racer_sim::ghost::TrackKey;
-use racer_sim::layout::{race_track, Layout, LayoutFile, Standing, Verified};
+use racer_sim::layout::{race_track, Layout, LayoutFile, Standing, Verified, MAX_CODE_CHARS};
 use racer_sim::track::Track;
 
 /// A layout ready to race.
@@ -53,6 +55,37 @@ impl Custom {
     pub fn ghost_key(&self) -> TrackKey {
         self.layout.ghost_key()
     }
+}
+
+/// The longest layout file [`flag_text`] reads: a code at its longest
+/// with room for comments and an origin line.
+pub const MAX_LAYOUT_FILE: u64 = 4 * MAX_CODE_CHARS as u64;
+
+/// The text `--racer-layout <code|path>` names: the file at `path` (the
+/// argument, globalized) if there is one, else the argument itself, a
+/// code. Reads at most [`MAX_LAYOUT_FILE`] bytes, so a path to something
+/// endless (`/dev/zero`) or huge is refused rather than read into memory.
+pub fn flag_text(arg: String, path: &Path) -> Result<String, String> {
+    let Ok(file) = std::fs::File::open(path) else {
+        return Ok(arg);
+    };
+    let mut bytes = Vec::new();
+    if file
+        .take(MAX_LAYOUT_FILE + 1)
+        .read_to_end(&mut bytes)
+        .is_err()
+    {
+        // A directory, or a file that cannot be read: the argument is a
+        // code, as before.
+        return Ok(arg);
+    }
+    if bytes.len() as u64 > MAX_LAYOUT_FILE {
+        return Err(format!(
+            "{} is longer than any layout file ({MAX_LAYOUT_FILE} bytes)",
+            path.display()
+        ));
+    }
+    Ok(String::from_utf8(bytes).unwrap_or(arg))
 }
 
 /// Read a layout from `text` (a code, or a layout file) and get it ready to
@@ -105,6 +138,31 @@ pub fn load(text: &str, verify: bool) -> Result<(Custom, String), String> {
 mod tests {
     use super::*;
     use racer_sim::layout::bundled;
+
+    #[test]
+    fn the_layout_flag_reads_a_file_a_code_or_refuses_an_endless_one() {
+        let dir = std::env::temp_dir().join(format!("racer-flag-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let code = bundled::layouts().remove(0).to_code().unwrap();
+        let file = dir.join("course.txt");
+        std::fs::write(&file, format!("# a course\n{code}\n")).unwrap();
+        let read = flag_text("course.txt".into(), &file).unwrap();
+        assert!(load(&read, false).is_ok());
+        // No such file, or a directory: the argument is the code.
+        let missing = dir.join(&code);
+        assert_eq!(flag_text(code.clone(), &missing).unwrap(), code);
+        assert_eq!(flag_text(code.clone(), &dir).unwrap(), code);
+        // Not text: the argument, which is no code.
+        std::fs::write(&file, [0xff, 0xfe, 0x00]).unwrap();
+        assert_eq!(flag_text("x".into(), &file).unwrap(), "x");
+        // One byte over is refused without reading the rest.
+        let big = vec![b'#'; MAX_LAYOUT_FILE as usize + 1];
+        std::fs::write(&file, big).unwrap();
+        assert!(flag_text("course.txt".into(), &file).is_err());
+        #[cfg(unix)]
+        assert!(flag_text("/dev/zero".into(), Path::new("/dev/zero")).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn a_bundled_course_loads_timed_and_its_draft_free() {

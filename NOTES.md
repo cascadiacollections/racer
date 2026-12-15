@@ -1298,3 +1298,26 @@ cards stop above the line. A recorded gold ghost is not in this build:
 there is no drive to replay that is the three-star bar, and making one
 at the start of the race is the solver again. The gold mark stays.
 The digest stays `0x4e212342b9780fe7`.
+
+## Paste and layout-flag bounds (2026-12-15)
+
+A fuzz round on the readers of codes, run files, ghosts and saves (every
+`fuzz/` target five minutes) found nothing in the decoders. Reading the
+paths around them found one: PASTE CODE searched pasted text in time
+cubic in its length. Every `RL` or `RD` that starts a word begins a
+candidate that runs to the end of the text, and every space in it is one
+more full decode, so 8 KB of `RL RL RL …` took 10 s in a debug build
+and the 512 KB the paste accepts would have taken days, all on the main
+thread. Two quadratic parts beside it: a line break in a candidate
+lower-cased the rest of the text, and each start searched the whole rest
+for the other prefix, so 512 KB of `RLRLRL…` (one start, the rest inside a
+word) took 70 s. Each prefix is now found once, past the last start.
+The search now stops after `clip::WORK` characters (16 codes at their
+longest, a few tens of milliseconds) and names why the best candidate so
+far failed, as before; a code with words and a few decoys round it is a
+few thousand. `--racer-layout
+<path>` reads at most 512 KB of the file, so `/dev/zero` or a huge file is
+refused instead of read into memory. New tests: a page of prefixes is
+searched in bounded time, the flag's file read, and no dropped, doubled
+or swapped character of a bundled course's code reads as another layout.
+The sim is untouched. The digest stays `0x4e212342b9780fe7`.
