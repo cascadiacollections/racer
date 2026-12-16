@@ -895,8 +895,7 @@ fn player(c: &mut Canvas, v: &RoadView, s: &RaceScene, art: &Art, bottom: i32) {
         // A few yellow pixels at each rear tyre, one step out from the
         // smoke. They shift with the tick so a drift reads as alive.
         let flick = (s.tick as i32) & 1;
-        for side in 0..2 {
-            let (tx, ty) = f.tyres[side];
+        for (side, &(tx, ty)) in f.tyres.iter().enumerate() {
             let out = if side == 0 { -1 } else { 1 };
             let sx = x + tx + out * (1 + flick);
             let sy = y + ty + flick;
