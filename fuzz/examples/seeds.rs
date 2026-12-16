@@ -140,6 +140,12 @@ fn main() {
             .replace(" timed ", " ")
             .replace(" free ", " "),
     );
+    // The same ghosts from before a bump, waiting to be carried.
+    write(
+        "ghost_store",
+        "other-epoch",
+        store.encode(SIM_EPOCH.wrapping_add(1)),
+    );
     write("ghost_store", "damaged", format!("{ghosts}g {SIM_EPOCH} 0x0000000000000007 1 0 free 99999 4294967295 v1 4294967295:L3BD 0:R3\nnot a ghost\n"));
 
     // Runs: generated ones on stock tracks, and custom races.

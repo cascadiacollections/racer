@@ -88,7 +88,7 @@ use std::sync::Arc;
 use racer_sim::biome::Biome;
 use racer_sim::bot::human::{HumanBot, HumanPlan};
 use racer_sim::bot::Driver;
-use racer_sim::ghost::{Ghost, GhostRun, GhostStore, Mode as GhostMode, TrackKey};
+use racer_sim::ghost::{Carry, Ghost, GhostRun, GhostStore, Mode as GhostMode, TrackKey};
 use racer_sim::input::Input;
 use racer_sim::layout::{Provenance, CUSTOM_LOADOUT};
 use racer_sim::replay::{encode_run, Ending, Replay, RunFile};
@@ -795,8 +795,9 @@ impl Game {
         self.editor.open_edit();
     }
 
-    /// Read the stored ghosts ([`GHOSTS_FILE`]'s text). Ghosts from another
-    /// sim epoch and damaged lines are dropped.
+    /// Read the stored ghosts ([`GHOSTS_FILE`]'s text). Damaged lines are
+    /// dropped; another sim epoch's ghosts wait to be carried when their
+    /// track is next raced.
     pub fn load_ghosts(&mut self, text: &str) {
         self.ghosts = GhostStore::decode(text, racer_sim::SIM_EPOCH);
     }
@@ -1849,6 +1850,10 @@ impl Game {
         let Some((key, ghost_mode)) = self.track_key() else {
             return;
         };
+        if let Some(run) = &self.run {
+            let track = run.race().track().clone();
+            self.carry_ghost(key, ghost_mode, &track, index);
+        }
         // A road refused at the fork just left is behind the player now.
         self.road_note = None;
         let Some(run) = &self.run else { return };
@@ -1898,6 +1903,33 @@ impl Game {
         if !self.built(key) {
             self.builder.request(key);
         }
+    }
+
+    /// Bring another sim epoch's ghost for this track into this one before
+    /// it is raced ([`GhostStore::carry`]): its log driven on the track as
+    /// built now, kept if it finishes, dropped if not, and the file written
+    /// either way. A carried timed drive is a finish this build makes on
+    /// this road, so its stars are offered too. Never for DEMO, which
+    /// neither shows nor saves a ghost.
+    fn carry_ghost(&mut self, key: TrackKey, mode: GhostMode, track: &Arc<Track>, index: u32) {
+        if self.demo.is_some() {
+            return;
+        }
+        match self.ghosts.carry(key, mode, track) {
+            Carry::Nothing => return,
+            Carry::Kept(race) if mode == GhostMode::Timed => {
+                let (_, improved) = self.stars.offer(key, stars::rate(index, race.min_margin()));
+                if improved {
+                    self.fx.push(Effect::SaveStars {
+                        text: self.stars.encode(),
+                    });
+                }
+            }
+            Carry::Kept(_) | Carry::Dropped => {}
+        }
+        self.fx.push(Effect::SaveGhosts {
+            text: self.ghosts.encode(racer_sim::SIM_EPOCH),
+        });
     }
 
     /// The player finished the track: keep the race as its ghost if it is
@@ -3713,6 +3745,71 @@ mod tests {
             vec![format!("run-{:016x}-2.txt", g.seed)],
             "a retry's run file does not overwrite the first attempt's"
         );
+    }
+
+    #[test]
+    fn another_epochs_ghost_and_stars_carry_into_this_one_when_raced() {
+        use crate::stars::StarText;
+        // A finish recorded before a bump: its ghost and stars, saved under
+        // the epoch after this one (any other epoch reads the same).
+        let mut g = one_finish();
+        start(&mut g);
+        let seed = g.seed;
+        let key = (seed, 0, 0);
+        let fx = finish_then_lose(&mut g, weave);
+        let now = racer_sim::SIM_EPOCH;
+        let then = now + 1;
+        let ghost = ghosts_saved(&fx)
+            .expect("the finish was kept")
+            .replace(&format!("\ng {now} "), &format!("\ng {then} "));
+        let best = g.ghosts().get(key, GhostMode::Timed).unwrap().clone();
+        let stars = g.stars().get(key).expect("the finish scored");
+        let mut book = format!("racer-stars 1\ns {then} {seed:#018x} 0 0 3\n");
+        if stars == 3 {
+            book = format!("racer-stars 1\ns {then} {:#018x} 0 0 3\n", seed ^ 1);
+        }
+
+        let mut g = one_finish();
+        g.load_ghosts(&ghost);
+        assert!(g.ghosts().is_empty(), "not raced as it stands");
+        assert_eq!(g.ghosts().older_len(), 1);
+        let StarText::Clean(b) = crate::stars::Book::classify(&book) else {
+            panic!("stars file");
+        };
+        g.load_stars(b);
+        assert_eq!(g.stars().earned(), 3, "the colours stay open");
+        assert_eq!(g.stars().get(key), None);
+        // A run of another seed carries nothing and writes nothing.
+        g.start_seed(seed ^ 0x55, false);
+        let mut fx = Vec::new();
+        while g.mode == Mode::Building {
+            fx.extend(frame(&mut g, vec![], vec![]));
+        }
+        assert_eq!(g.mode, Mode::Racing);
+        assert_eq!(ghosts_saved(&fx), None);
+        assert!(g.ghost.is_none());
+        // Raced again, the old drive is driven now and races beside the
+        // player as this epoch's ghost, and the file is rewritten.
+        g.go_to_title();
+        g.start_seed(seed, false);
+        let mut fx = Vec::new();
+        while g.mode == Mode::Building {
+            fx.extend(frame(&mut g, vec![], vec![]));
+        }
+        assert_eq!(g.mode, Mode::Racing);
+        let text = ghosts_saved(&fx).expect("the carried ghost is written");
+        assert!(
+            text.contains(&format!("\ng {now} {seed:#018x} 0 0 timed ")),
+            "{text}"
+        );
+        assert!(!text.contains(&format!("\ng {then} ")), "{text}");
+        assert_eq!(g.ghosts().get(key, GhostMode::Timed), Some(&best));
+        assert!(g.ghost.is_some(), "the carried ghost is raced");
+        // Its timed finish scores this epoch's best on the road, and the
+        // bank counts the track once.
+        assert_eq!(g.stars().get(key), Some(stars));
+        assert_eq!(g.stars().earned(), 3 + if stars == 3 { 3 } else { 0 });
+        assert!(fx.iter().any(|e| matches!(e, Effect::SaveStars { .. })));
     }
 
     #[test]

@@ -516,6 +516,20 @@ move without a bump. `EPOCHS` is append-only, and every epoch's digest is
 recorded in NOTES.md. A log from another epoch keeps its seed and nothing
 else.
 
+What a player earned outlives a bump (NOTES.md, "Across an epoch"):
+
+- **Stars.** A track's best is this epoch's (a generated key may build
+  another road). Another epoch's lines stay in `stars.txt` and still
+  count toward the lifetime bank, per track the higher of the two, so a
+  car colour is never taken back.
+- **Ghosts.** Another epoch's ghost is kept, unraced, until its track is
+  raced again in its mode. Then its log is driven on the track as built
+  now: a finish becomes this epoch's ghost at the tick it reaches now
+  (and, if timed, offers its stars); anything else drops the line. A
+  ghost on screen is always a drive this sim makes on this road.
+- Run files, the resume checkpoint, the daily record and the track cache
+  stay per epoch.
+
 ### 8.4 Testing
 
 - Unit tests per module; property tests (any race replays to the same state
@@ -808,8 +822,8 @@ Phase 1's open questions, as Phase 2 settled them (owner, October 2026):
 
 Open:
 
-- **Ghosts across epochs** are dropped, like every ghost, even though the
-  road is the same.
+- ~~**Ghosts across epochs**~~ are carried: kept until raced, then driven
+  again on the road as built now, kept if they finish (§8.3).
 - **Proving on the Pixel** has not been timed: the builder thread keeps
   the UI live whatever it costs, but a three-minute layout may take a
   second or more there. Measure before Phase 3.
