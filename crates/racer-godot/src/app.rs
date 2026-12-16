@@ -1468,7 +1468,8 @@ impl Game {
         let retry = self.touch.pressed(Action::Retry) || (confirm && self.results_sel == 1);
         if retry && self.demo.is_none() {
             self.sfx.push(Sfx::Click);
-            let (seed, attempt, daily) = (self.seed, self.attempt + 1, self.daily);
+            // Saturating: a resumed checkpoint's count is read from a file.
+            let (seed, attempt, daily) = (self.seed, self.attempt.saturating_add(1), self.daily);
             match (self.custom.take(), daily) {
                 (Some(c), _) => {
                     self.start_custom(c);
@@ -4485,5 +4486,20 @@ mod tests {
             ends.iter().all(|&(_, t, h)| (t, h) == (tick, hash)),
             "{ends:?}"
         );
+    }
+
+    #[test]
+    fn a_retry_at_the_attempt_limit_does_not_overflow() {
+        // A resumed checkpoint brings its attempt count from a file, so a
+        // damaged one can be at the limit when RETRY adds one.
+        let mut g = game(2.0);
+        start(&mut g);
+        for _ in 0..200 {
+            frame(&mut g, vec![], vec![]);
+        }
+        assert_eq!(g.mode, Mode::Results);
+        g.attempt = u32::MAX;
+        retry(&mut g);
+        assert_eq!(g.attempt, u32::MAX);
     }
 }

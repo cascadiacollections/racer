@@ -160,7 +160,10 @@ impl DailyRecord {
     /// before it.
     pub fn start(&mut self, day: u64) -> u32 {
         *self = self.on(day);
-        self.tries += 1;
+        // The count comes from a file: a damaged one can say u32::MAX, and
+        // a try after it must not overflow (a panic in a debug build, a
+        // count back to 0 in a release one).
+        self.tries = self.tries.saturating_add(1);
         self.tries - 1
     }
 
@@ -277,5 +280,19 @@ mod tests {
             DailyRecord::classify(&text),
             DailyText::Record(DailyRecord::decode(&text))
         );
+    }
+
+    #[test]
+    fn a_try_on_a_record_at_the_count_limit_does_not_overflow() {
+        let text = format!(
+            "racer-daily 1\n7 {} {} - -\n",
+            racer_sim::SIM_EPOCH,
+            u32::MAX
+        );
+        let mut r = DailyRecord::decode(&text);
+        assert_eq!(r.tries, u32::MAX);
+        assert_eq!(r.start(7), u32::MAX - 1);
+        assert_eq!(r.tries, u32::MAX);
+        assert_eq!(r.start(8), 0, "a new day counts from nothing");
     }
 }
