@@ -4452,10 +4452,10 @@ mod tests {
     fn the_race_is_the_same_at_30_60_90_and_120_hz() {
         // Two seconds of play, right then left, at each refresh rate the
         // phones run: 120 sim ticks a second whatever the frame rate, and
-        // the same race at the end. (A rate that does not divide 1/120 s
-        // into whole frames, 144 Hz say, can carry a tick into the next
-        // frame; the race is still its log, but the moment a held key is
-        // seen moves by that tick.)
+        // the same race at the end. (At some rates, 144 or 165 Hz, the
+        // summed f64 frame times fall a hair short of a tick boundary, so
+        // that tick runs in the next frame with that frame's keys: the race
+        // is still its log, but the reversal lands a tick earlier.)
         let mut ends = Vec::new();
         for hz in [30.0, 60.0, 90.0, 120.0] {
             let mut g = game(60.0);
