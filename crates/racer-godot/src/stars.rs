@@ -11,8 +11,12 @@
 //! track 5). Three stars means that cushion plus [`GOLD_EXTRA`]. A time-up
 //! is no stars. A free drive has no timer, so it has no stars.
 //!
-//! The best count per track is `stars.txt`, one sim epoch, higher only.
-//! DEMO draws the stars and does not write the file.
+//! The best count per track is `stars.txt`, higher only. A track's best is
+//! this sim epoch's: after a bump a generated key may build another road,
+//! so the fork and the results start that track again. Another epoch's
+//! lines stay in the file and still count toward [`Book::earned`], the
+//! lifetime bank the car colours open from, so a bump never takes a colour
+//! back. DEMO draws the stars and does not write the file.
 
 use std::collections::BTreeMap;
 
@@ -340,31 +344,58 @@ pub enum StarText {
 }
 
 /// The best star count per track, for one sim epoch. A higher count
-/// replaces a lower one. A tie keeps the older one.
+/// replaces a lower one. A tie keeps the older one. Other epochs' bests
+/// are kept beside it for [`Book::earned`] only.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Book {
     best: BTreeMap<TrackKey, u8>,
+    /// Another epoch's best per track, with that epoch: the highest count,
+    /// and of equal counts the first read. Only while it is more than this
+    /// epoch's best there; a best that reaches it retires it.
+    older: BTreeMap<TrackKey, (u32, u8)>,
 }
 
 impl Book {
-    /// The best on `key`, if one is stored.
+    /// This epoch's best on `key`, if one is stored.
     pub fn get(&self, key: TrackKey) -> Option<u8> {
         self.best.get(&key).copied()
     }
 
-    /// How many tracks have a best.
+    /// How many tracks have a best this epoch.
     pub fn len(&self) -> usize {
         self.best.len()
     }
 
-    /// Whether no track has a best.
+    /// Whether no track has a best this epoch.
     pub fn is_empty(&self) -> bool {
         self.best.is_empty()
     }
 
-    /// Stars banked across every track. Colours read this and never spend it.
+    /// Stars banked across every track, in any epoch: per track the higher
+    /// of this epoch's best and an older one, so a road raced again after a
+    /// bump is not counted twice. Colours read this and never spend it.
     pub fn earned(&self) -> u32 {
-        self.best.values().map(|n| u32::from(*n)).sum()
+        let older = self
+            .older
+            .iter()
+            .map(|(key, &(_, n))| match self.best.get(key) {
+                Some(&now) => u32::from(n.saturating_sub(now)),
+                None => u32::from(n),
+            });
+        self.best.values().map(|n| u32::from(*n)).sum::<u32>() + older.sum::<u32>()
+    }
+
+    /// Keep `stars`, read under another `epoch`, for [`Book::earned`].
+    fn offer_older(&mut self, epoch: u32, key: TrackKey, stars: u8) {
+        if self.best.get(&key).is_some_and(|&now| now >= stars) {
+            return;
+        }
+        match self.older.get(&key) {
+            Some(&(_, old)) if old >= stars => {}
+            _ => {
+                self.older.insert(key, (epoch, stars));
+            }
+        }
     }
 
     /// Keep `stars` for `key` if it is the first or higher. Returns the
@@ -378,20 +409,24 @@ impl Book {
             Some(old) if old >= stars => (old, false),
             _ => {
                 self.best.insert(key, stars);
+                if self.older.get(&key).is_some_and(|&(_, old)| old <= stars) {
+                    self.older.remove(&key);
+                }
                 (stars, true)
             }
         }
     }
 
-    /// The text form. Ordered by key, so the same book always writes the
-    /// same bytes.
+    /// The text form: this epoch's bests, then each older best that is
+    /// still more than this epoch's on its track, under its own epoch.
+    /// Ordered by key, so the same book always writes the same bytes.
     pub fn encode(&self) -> String {
         let mut out = format!("{HEADER}\n");
-        for (&(seed, index, branch), &stars) in &self.best {
-            out.push_str(&format!(
-                "s {} {seed:#018x} {index} {branch} {stars}\n",
-                racer_sim::SIM_EPOCH
-            ));
+        for (&key, &stars) in &self.best {
+            push_line(&mut out, racer_sim::SIM_EPOCH, key, stars);
+        }
+        for (&key, &(epoch, stars)) in &self.older {
+            push_line(&mut out, epoch, key, stars);
         }
         out
     }
@@ -415,7 +450,7 @@ impl Book {
                 Parsed::Keep(key, stars) => {
                     book.offer(key, stars);
                 }
-                Parsed::OtherEpoch => {}
+                Parsed::OtherEpoch(epoch, key, stars) => book.offer_older(epoch, key, stars),
                 Parsed::Bad => bad += 1,
             }
         }
@@ -429,8 +464,15 @@ impl Book {
 
 enum Parsed {
     Keep(TrackKey, u8),
-    OtherEpoch,
+    OtherEpoch(u32, TrackKey, u8),
     Bad,
+}
+
+/// One track's line of the file, under `epoch`.
+fn push_line(out: &mut String, epoch: u32, (seed, index, branch): TrackKey, stars: u8) {
+    out.push_str(&format!(
+        "s {epoch} {seed:#018x} {index} {branch} {stars}\n"
+    ));
 }
 
 fn parse_line(line: &str) -> Parsed {
@@ -457,7 +499,7 @@ fn parse_line(line: &str) -> Parsed {
         return Parsed::Bad;
     }
     if epoch != racer_sim::SIM_EPOCH {
-        return Parsed::OtherEpoch;
+        return Parsed::OtherEpoch(epoch, (seed, index, branch), stars);
     }
     Parsed::Keep((seed, index, branch), stars)
 }
@@ -612,7 +654,7 @@ mod tests {
     }
 
     #[test]
-    fn a_bad_line_is_recovered_and_another_epoch_is_not_this_books() {
+    fn a_bad_line_is_recovered_and_another_epoch_is_banked_but_not_this_books() {
         assert_eq!(Book::classify(""), StarText::Clean(Book::default()));
         assert_eq!(Book::classify("nope\n"), StarText::Damaged);
         let epoch = racer_sim::SIM_EPOCH;
@@ -624,6 +666,7 @@ mod tests {
             StarText::Recovered(book) => {
                 assert_eq!(book.get((7, 0, 0)), Some(2));
                 assert_eq!(book.len(), 1);
+                assert_eq!(book.earned(), 3, "the other epoch's 3 is banked");
                 assert_eq!(
                     Book::classify(&book.encode()),
                     StarText::Clean(book),
@@ -636,6 +679,72 @@ mod tests {
             "{HEADER}\ns {} 0x0000000000000001 0 0 3\n",
             epoch.wrapping_add(9)
         );
-        assert_eq!(Book::classify(&old), StarText::Clean(Book::default()));
+        let StarText::Clean(book) = Book::classify(&old) else {
+            panic!("another epoch's file is clean");
+        };
+        assert!(book.is_empty());
+        assert_eq!(book.get((1, 0, 0)), None);
+        assert_eq!(book.earned(), 3);
+        assert_eq!(book.encode(), old, "kept byte for byte");
+    }
+
+    #[test]
+    fn a_bump_keeps_the_bank_and_starts_each_track_again() {
+        let epoch = racer_sim::SIM_EPOCH;
+        let then = epoch + 1;
+        // Before the bump: 3 on one track, 2 on another, 1 on a third.
+        let old = format!(
+            "{HEADER}\ns {then} 0x0000000000000001 0 0 3\ns {then} 0x0000000000000002 0 0 2\ns {then} 0x0000000000000003 0 0 1\n"
+        );
+        let StarText::Clean(mut book) = Book::classify(&old) else {
+            panic!("clean");
+        };
+        assert_eq!(book.earned(), 6, "every colour opened before stays open");
+        assert_eq!(book.get((1, 0, 0)), None, "the road is raced afresh");
+        // Raced again: 1 star where 3 were is a new best of this epoch, and
+        // the bank does not count the track twice or lose the 3.
+        assert_eq!(book.offer((1, 0, 0), 1), (1, true));
+        assert_eq!(book.earned(), 6);
+        // More than before on a track adds only the difference.
+        assert_eq!(book.offer((2, 0, 0), 3), (3, true));
+        assert_eq!(book.earned(), 7);
+        // A new track adds its own.
+        assert_eq!(book.offer((4, 0, 0), 2), (2, true));
+        assert_eq!(book.earned(), 9);
+        // The file keeps an older line only while it is more than this
+        // epoch's best on its track.
+        let text = book.encode();
+        assert!(
+            text.contains(&format!("s {then} 0x0000000000000001 0 0 3\n")),
+            "{text}"
+        );
+        assert!(
+            !text.contains(&format!("s {then} 0x0000000000000002")),
+            "{text}"
+        );
+        assert!(
+            text.contains(&format!("s {then} 0x0000000000000003 0 0 1\n")),
+            "{text}"
+        );
+        assert!(
+            text.contains(&format!("s {epoch} 0x0000000000000002 0 0 3\n")),
+            "{text}"
+        );
+        assert_eq!(Book::classify(&text), StarText::Clean(book.clone()));
+        let read = match Book::classify(&text) {
+            StarText::Clean(b) => b,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(read.earned(), 9);
+        assert_eq!(read.encode(), text);
+        // Of two older epochs' lines for one track, the higher count banks.
+        let two = format!(
+            "{HEADER}\ns {} 0x0000000000000009 0 0 1\ns {then} 0x0000000000000009 0 0 2\n",
+            then + 1
+        );
+        let StarText::Clean(b) = Book::classify(&two) else {
+            panic!("clean");
+        };
+        assert_eq!(b.earned(), 2);
     }
 }

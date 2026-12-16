@@ -235,7 +235,9 @@ Decisions the plan left open:
 it fails: bump `SIM_EPOCH`, regenerate the corpus
 (`cargo test -p racer-sim --test golden_runs -- --ignored regenerate`),
 append `(epoch, digest)` to `EPOCHS` (never edit an entry that has reached
-`main`), and add a line here.
+`main`), and add a line here. Stars and ghosts carry across it ("Across an
+epoch", below); saved runs, the checkpoint, the daily record and the track
+cache do not.
 
 - **Epoch 1:** the first M1 sim. Epoch digest: `0x7038998bdfbbe7ab`.
 - **Epoch 2:** the drift-corner test times the corner it claims to test.
@@ -1321,3 +1323,41 @@ refused instead of read into memory. New tests: a page of prefixes is
 searched in bounded time, the flag's file read, and no dropped, doubled
 or swapped character of a bundled course's code reads as another layout.
 The sim is untouched. The digest stays `0x4e212342b9780fe7`.
+
+## Across an epoch (2026-12-15)
+
+Before this, a `SIM_EPOCH` bump dropped every ghost and every star line on
+the next write. Stars are the lifetime bank the car colours open from
+(`Book::earned`), and the roadmap promises a colour is never taken back,
+so the retune #40 is waiting for would have re-locked every tester's
+yellow car. Both files now keep another epoch's lines.
+
+- **Stars.** `stars.txt` reads another epoch's `s` lines into
+  `Book::older` (per track the highest count, with its epoch) and writes
+  them back under that epoch. `Book::get` and the fork, results and HUD
+  rows are this epoch's only: a generated key may build another road after
+  a bump, so its track starts again. `earned` takes, per track, the higher
+  of this epoch's best and the older one, so a road raced again is not
+  counted twice and the bank never shrinks. A best that reaches the older
+  count retires the older line.
+- **Ghosts.** `GhostStore::older` keeps another epoch's ghost per key and
+  mode (the latest epoch's; of one epoch the fastest), never raced as it
+  stands. When `begin_race` starts that key in that mode with no ghost of
+  this epoch, `GhostStore::carry` drives the old log on the track as built
+  now, with the old loadout, and runs on with its last input to the end.
+  Unlike `replay_race`, an input change left after the finish is not an
+  error (the car may finish sooner now); the race's own log is what is
+  kept, so `GhostRun::new` replays it exactly. A finish is this epoch's
+  ghost at the tick it reaches now, and a timed one offers its stars
+  (`stars::rate` of its `min_margin`). Anything else (time up, the cap)
+  drops the line. Either way `ghosts.txt` is written, so a key is carried
+  at most once. DEMO never carries. One extra replay of a minute of road
+  at race start, beside the one `GhostRun::new` already makes.
+- A custom layout is the same road in every epoch, so its ghosts carry
+  whenever the car still finishes. A generated key whose road changed
+  almost never does, and is dropped the first time it is raced.
+- Not carried, as before: run files, the resume checkpoint, the daily
+  record and the track cache.
+
+The sim is untouched (`ghost.rs` is store and replay code; no hashed state
+moved). The digest stays `0x4e212342b9780fe7`.

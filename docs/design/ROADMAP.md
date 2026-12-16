@@ -106,8 +106,11 @@ Read off `Race::min_margin` after a timed finish. Not stored in the sim.
 - **0 stars.** The timer ran out. The results row shows empty stars.
 - **No stars.** A free drive. It has no checkpoint timer.
 - **Best.** `user://stars.txt`, higher count only, this sim epoch only.
-  Another epoch's lines are dropped, the way ghosts are. DEMO draws the
-  row and does not write the file. A tie does not rewrite it.
+  Another epoch's lines stay in the file and count toward the lifetime
+  bank (per track, the higher of the two), so a bump never locks a car
+  colour again. A ghost carried from another epoch offers the stars its
+  drive earns now. DEMO draws the row and does not write the file. A tie
+  does not rewrite it.
 
 During the race the row sits under the gate plate: open stars and the
 time to hold before the first gate, then the stars locked in by the worst
@@ -135,6 +138,8 @@ Already in the tree, and worth not breaking:
 - [x] Daily run, local only
 - [x] Contrast of HUD ink checked per biome
 - [x] Determinism digest, replays, epoch
+- [x] A sim epoch bump keeps the star bank (and so the car colours), and
+      carries each ghost that still finishes its road
 - [x] No ads, purchases, or accounts
 - [x] Internal TestFlight path ([docs/testflight.md](../testflight.md))
 - [x] Star targets

@@ -34,11 +34,23 @@
 //! [`Upgrade::ALL`] order (`01020`: one turbo, two brakes); `<ticks>` the
 //! finishing tick; `<log>` the race's input changes in
 //! [`encode_log`]'s form (`v1 40:R2D 3:CB`), which never contains a fork.
-//! Lines from another [`crate::SIM_EPOCH`] are dropped (their logs would
-//! drive differently), and so is any line that does not parse: a damaged
-//! file loses the damaged ghosts, never the game. A ghost that parses but
-//! does not replay to its recorded finishing tick is rejected when it is
-//! raced ([`GhostRun::new`]).
+//! Any line that does not parse is dropped: a damaged file loses the
+//! damaged ghosts, never the game. A ghost that parses but does not replay
+//! to its recorded finishing tick is rejected when it is raced
+//! ([`GhostRun::new`]).
+//!
+//! # Another epoch's ghosts
+//!
+//! A line from another [`crate::SIM_EPOCH`] is not raced as it stands: its
+//! log may drive differently now, and a generated key may build another
+//! road. It is kept, one per key and mode, and written back under its own
+//! epoch, until that key is raced again in that mode. Then
+//! [`GhostStore::carry`] drives its log on the track as this build builds
+//! it. If that drive finishes, it is this epoch's ghost, at the tick it
+//! finishes on now; if it does not, the old line is gone. Either way the
+//! ghost shown is a drive this sim makes on this road, so a bump that
+//! leaves a road and its physics alone (a custom layout, a timer retune)
+//! loses nobody's ghost.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -119,10 +131,27 @@ impl Ghost {
     }
 }
 
-/// The fastest finish per track and mode, for one sim epoch.
+/// The fastest finish per track and mode, for one sim epoch, and the
+/// ghosts other epochs left that have not been carried over yet.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct GhostStore {
     best: BTreeMap<(TrackKey, Mode), Ghost>,
+    /// Another epoch's ghost per key and mode, with that epoch: the latest
+    /// epoch's, and of one epoch the fastest. Never raced as it stands.
+    older: BTreeMap<(TrackKey, Mode), (u32, Ghost)>,
+}
+
+/// What [`GhostStore::carry`] did with another epoch's ghost.
+#[derive(Clone, Debug)]
+pub enum Carry {
+    /// No older ghost waits for this key and mode, or this epoch already
+    /// has one there.
+    Nothing,
+    /// The old log, driven now, finished: its race, which is now this
+    /// epoch's ghost there.
+    Kept(Box<Race>),
+    /// The old log does not finish this track now. Its line is gone.
+    Dropped,
 }
 
 impl GhostStore {
@@ -136,52 +165,93 @@ impl GhostStore {
         self.best.get(&(key, mode))
     }
 
-    /// How many ghosts are kept (a track can have one per mode).
+    /// How many ghosts this epoch has (a track can have one per mode).
     pub fn len(&self) -> usize {
         self.best.len()
     }
 
-    /// Whether no ghost is kept.
+    /// Whether this epoch has no ghost.
     pub fn is_empty(&self) -> bool {
         self.best.is_empty()
     }
 
+    /// How many other epochs' ghosts wait to be carried.
+    pub fn older_len(&self) -> usize {
+        self.older.len()
+    }
+
     /// Keep `g` for `key` in `mode` if it is the first finish there in that
     /// mode or faster than the one kept. Returns whether it was kept. A tie
-    /// keeps the older one. The other mode's ghost is never touched.
+    /// keeps the older one. The other mode's ghost is never touched. A
+    /// ghost kept here retires another epoch's for the same key and mode.
     pub fn offer(&mut self, key: TrackKey, mode: Mode, g: Ghost) -> bool {
         match self.best.get(&(key, mode)) {
             Some(old) if old.ticks <= g.ticks => false,
             _ => {
                 self.best.insert((key, mode), g);
+                self.older.remove(&(key, mode));
                 true
             }
         }
     }
 
-    /// The text form (module docs), every ghost under `epoch`. Ordered by
-    /// key, so the same store always writes the same bytes.
+    /// Bring another epoch's ghost for `key` in `mode` into this one, if
+    /// one waits and this epoch has none there: drive its log on `track`
+    /// with its loadout, as this build steps the car, and keep the race if
+    /// it finishes. The finishing tick is the one it reaches now, not the
+    /// one it was stored with. Either way the old line goes, so a key is
+    /// carried at most once. [`Carry::Kept`] and [`Carry::Dropped`] mean
+    /// the store changed and should be written.
+    pub fn carry(&mut self, key: TrackKey, mode: Mode, track: &Arc<Track>) -> Carry {
+        if self.best.contains_key(&(key, mode)) {
+            return Carry::Nothing;
+        }
+        let Some((_, old)) = self.older.remove(&(key, mode)) else {
+            return Carry::Nothing;
+        };
+        let race = drive_log(track.clone(), old.loadout, &old.log);
+        match Ghost::of(&race, old.loadout) {
+            Some(g) => {
+                self.best.insert((key, mode), g);
+                Carry::Kept(Box::new(race))
+            }
+            None => Carry::Dropped,
+        }
+    }
+
+    /// Keep `g`, read under `epoch`, as an older ghost unless one from a
+    /// later epoch, or a faster one from the same epoch, is kept already.
+    fn offer_older(&mut self, epoch: u32, key: TrackKey, mode: Mode, g: Ghost) {
+        match self.older.get(&(key, mode)) {
+            Some((e, old)) if *e > epoch || (*e == epoch && old.ticks <= g.ticks) => {}
+            _ => {
+                self.older.insert((key, mode), (epoch, g));
+            }
+        }
+    }
+
+    /// The text form (module docs): every ghost under `epoch`, then each
+    /// older ghost under its own epoch, unless this epoch already has a
+    /// ghost for its key and mode. Ordered by key, so the same store always
+    /// writes the same bytes.
     pub fn encode(&self, epoch: u32) -> String {
         let mut out = format!("racer-ghosts {GHOST_FILE}\n");
-        for (&((seed, index, branch), mode), g) in &self.best {
-            let stacks: String = Upgrade::ALL
-                .iter()
-                .map(|&u| char::from(b'0' + g.loadout.stacks(u).min(9)))
-                .collect();
-            out.push_str(&format!(
-                "g {epoch} {seed:#018x} {index} {branch} {} {stacks} {} {}\n",
-                mode.word(),
-                g.ticks,
-                encode_log(&g.log)
-            ));
+        for (&(key, mode), g) in &self.best {
+            push_line(&mut out, epoch, key, mode, g);
+        }
+        for (&(key, mode), (e, g)) in &self.older {
+            if !self.best.contains_key(&(key, mode)) {
+                push_line(&mut out, *e, key, mode, g);
+            }
         }
         out
     }
 
     /// Read [`GhostStore::encode`]'s text, or a version 1 file's (every
-    /// ghost timed), keeping only ghosts recorded under `epoch`. Lenient: a
-    /// wrong header gives an empty store, a bad line is skipped, and of two
-    /// lines for one key and mode the faster is kept.
+    /// ghost timed). Ghosts recorded under `epoch` are raced; another
+    /// epoch's wait for [`GhostStore::carry`]. Lenient: a wrong header
+    /// gives an empty store, a bad line is skipped, and of two lines for
+    /// one key and mode the faster is kept.
     pub fn decode(text: &str, epoch: u32) -> GhostStore {
         let mut store = GhostStore::new();
         let mut lines = text.lines();
@@ -190,22 +260,29 @@ impl GhostStore {
         };
         for line in lines {
             if let Some((e, key, mode, g)) = decode_line(line, version) {
-                if e == epoch {
-                    store.offer(key, mode, g);
-                }
+                store.take(epoch, e, key, mode, g);
             }
         }
         store
+    }
+
+    /// File a line read under `e` into a store for `epoch`.
+    fn take(&mut self, epoch: u32, e: u32, key: TrackKey, mode: Mode, g: Ghost) {
+        if e == epoch {
+            self.offer(key, mode, g);
+        } else if !self.best.contains_key(&(key, mode)) {
+            self.offer_older(e, key, mode, g);
+        }
     }
 
     /// Tell a readable store from a file whose bytes should be kept.
     ///
     /// [`decode`] is lenient and returns an empty store for a bad header, so
     /// a caller that only uses it cannot tell damage from "no ghosts yet".
-    /// A file that is only another epoch's ghosts is [`GhostText::Clean`] and
-    /// empty: an epoch bump may replace it. A bad line beside a good one is
-    /// [`GhostText::Recovered`]: keep the original, then write the ghosts
-    /// that did parse.
+    /// A file that is only another epoch's ghosts is [`GhostText::Clean`]:
+    /// nothing to race yet, and every line waiting to be carried. A bad
+    /// line beside a good one, of any epoch, is [`GhostText::Recovered`]:
+    /// keep the original, then write the ghosts that did parse.
     pub fn classify(text: &str, epoch: u32) -> GhostText {
         if text.trim().is_empty() {
             return GhostText::Clean(GhostStore::new());
@@ -221,16 +298,13 @@ impl GhostStore {
                 continue;
             }
             match decode_line(line, version) {
-                Some((e, key, mode, g)) if e == epoch => {
-                    store.offer(key, mode, g);
-                }
-                Some(_) => {}
+                Some((e, key, mode, g)) => store.take(epoch, e, key, mode, g),
                 None => bad += 1,
             }
         }
         if bad == 0 {
             GhostText::Clean(store)
-        } else if store.is_empty() {
+        } else if store.is_empty() && store.older.is_empty() {
             GhostText::Damaged
         } else {
             GhostText::Recovered(store)
@@ -238,10 +312,55 @@ impl GhostStore {
     }
 }
 
+/// One ghost's line of the file, under `epoch`.
+fn push_line(out: &mut String, epoch: u32, key: TrackKey, mode: Mode, g: &Ghost) {
+    let (seed, index, branch) = key;
+    let stacks: String = Upgrade::ALL
+        .iter()
+        .map(|&u| char::from(b'0' + g.loadout.stacks(u).min(9)))
+        .collect();
+    out.push_str(&format!(
+        "g {epoch} {seed:#018x} {index} {branch} {} {stacks} {} {}\n",
+        mode.word(),
+        g.ticks,
+        encode_log(&g.log)
+    ));
+}
+
+/// Drive `log` on `track` with `loadout` the way [`GhostRun`] steps it,
+/// then on with its last input until the race ends. Unlike
+/// [`replay_race`], an input change left over after the end is not an
+/// error: a log recorded under another epoch may finish sooner now. The
+/// race's own log is what was applied, so it replays exactly.
+fn drive_log(track: Arc<Track>, loadout: Loadout, log: &[Event]) -> Race {
+    let mut race = Race::new(track, loadout.params());
+    let mut input = Input::NEUTRAL;
+    for e in log {
+        let Event::Input { delta, input: next } = *e else {
+            break;
+        };
+        for _ in 0..delta {
+            if race.phase() != Phase::Racing {
+                break;
+            }
+            race.step(input);
+        }
+        if race.phase() != Phase::Racing {
+            break;
+        }
+        input = next;
+    }
+    while race.phase() == Phase::Racing {
+        race.step(input);
+    }
+    race
+}
+
 /// How [`GhostStore::classify`] read a file.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum GhostText {
-    /// Every line was empty, another epoch, or a ghost kept.
+    /// Every line was empty or a ghost kept (this epoch's, or another's
+    /// waiting to be carried).
     Clean(GhostStore),
     /// At least one ghost kept, and at least one line rejected.
     Recovered(GhostStore),
@@ -761,5 +880,146 @@ mod tests {
         let damaged = read.get(key, Mode::Timed).expect("it parses");
         assert_eq!(damaged.log.last().map(|e| delta(&[*e], 0)), Some(u32::MAX));
         assert!(GhostRun::new(track, damaged).is_none());
+    }
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "drives the sweep fixture to the finish; Miri cannot finish that lap in CI"
+    )]
+    fn another_epochs_ghost_waits_and_is_written_back_under_its_own_epoch() {
+        let (key, g, _) = sample();
+        let mut old = GhostStore::new();
+        old.offer(key, Mode::Timed, g.clone());
+        old.offer((7, 0, 0), Mode::Free, g.clone());
+        let text = old.encode(1);
+        let read = GhostStore::decode(&text, 2);
+        assert!(read.is_empty(), "nothing to race as it stands");
+        assert_eq!(read.get(key, Mode::Timed), None);
+        assert_eq!(read.older_len(), 2);
+        assert_eq!(read.encode(2), text, "kept byte for byte");
+        assert!(matches!(
+            GhostStore::classify(&text, 2),
+            GhostText::Clean(c) if c == read
+        ));
+        // A bad line beside them is a recovery, not damage.
+        assert!(matches!(
+            GhostStore::classify(&format!("{text}garbage\n"), 2),
+            GhostText::Recovered(c) if c == read
+        ));
+        // A finish in this epoch retires the old line for its key and mode
+        // only.
+        let mut read = read;
+        assert!(read.offer(key, Mode::Timed, g.clone()));
+        assert_eq!(read.older_len(), 1);
+        let now = read.encode(2);
+        assert!(
+            now.contains(&format!("g 2 {:#018x} 2 1 timed ", key.0)),
+            "{now}"
+        );
+        assert!(now.contains("g 1 0x0000000000000007 0 0 free "), "{now}");
+        assert!(!now.contains(&format!("g 1 {:#018x}", key.0)), "{now}");
+        // Of two epochs' lines for one key, the later epoch's waits, and a
+        // line of this epoch wins over both whatever the order.
+        let slower = Ghost {
+            ticks: g.ticks + 9,
+            ..g.clone()
+        };
+        let mut e3 = GhostStore::new();
+        e3.offer(key, Mode::Timed, slower.clone());
+        let both = format!(
+            "{}{}\n",
+            e3.encode(3),
+            old.encode(1).lines().nth(2).unwrap()
+        );
+        let read = GhostStore::decode(&both, 4);
+        assert_eq!(read.older_len(), 1);
+        assert!(read.encode(4).contains(&format!("g 3 {:#018x}", key.0)));
+        let mut now = GhostStore::new();
+        now.offer(key, Mode::Timed, slower);
+        let three = format!("{}{}\n", both, now.encode(4).lines().nth(1).unwrap());
+        let read = GhostStore::decode(&three, 4);
+        assert_eq!((read.len(), read.older_len()), (1, 0));
+    }
+
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "drives the sweep fixture to the finish; Miri cannot finish that lap in CI"
+    )]
+    fn a_carried_ghost_is_raced_at_the_tick_it_finishes_on_now() {
+        let (key, g, track) = sample();
+        // Recorded under another epoch, finishing at another tick: the
+        // physics moved, the road did not.
+        let then = Ghost {
+            ticks: g.ticks + 50,
+            ..g.clone()
+        };
+        let mut old = GhostStore::new();
+        old.offer(key, Mode::Timed, then.clone());
+        let mut store = GhostStore::decode(&old.encode(crate::SIM_EPOCH + 1), crate::SIM_EPOCH);
+        assert!(
+            GhostRun::new(track.clone(), &then).is_none(),
+            "not as stored"
+        );
+        assert!(matches!(
+            store.carry(key, Mode::Free, &track),
+            Carry::Nothing
+        ));
+        let Carry::Kept(race) = store.carry(key, Mode::Timed, &track) else {
+            panic!("the drive still finishes");
+        };
+        assert_eq!(race.tick(), g.ticks);
+        assert_eq!(store.get(key, Mode::Timed), Some(&g));
+        assert_eq!(store.older_len(), 0);
+        assert!(GhostRun::new(track.clone(), &g).is_some());
+        assert!(matches!(
+            store.carry(key, Mode::Timed, &track),
+            Carry::Nothing
+        ));
+        let text = store.encode(crate::SIM_EPOCH);
+        assert_eq!(text, {
+            let mut s = GhostStore::new();
+            s.offer(key, Mode::Timed, g.clone());
+            s.encode(crate::SIM_EPOCH)
+        });
+        // A log that runs on past the finish (it finished sooner now) is
+        // carried, trimmed to what was driven.
+        let mut long = g.log.clone();
+        long.push(Event::Input {
+            delta: u32::MAX,
+            input: Input::new(1, false, false),
+        });
+        let then = Ghost {
+            log: long,
+            ..g.clone()
+        };
+        let mut store = GhostStore::new();
+        store.offer_older(1, key, Mode::Timed, then);
+        assert!(matches!(
+            store.carry(key, Mode::Timed, &track),
+            Carry::Kept(_)
+        ));
+        assert_eq!(store.get(key, Mode::Timed), Some(&g));
+    }
+
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "drives the sweep fixture to the finish; Miri cannot finish that lap in CI"
+    )]
+    fn a_ghost_that_does_not_finish_now_is_dropped() {
+        let (key, g, track) = sample();
+        let mut tight = (*track).clone();
+        tight.set_allotments(vec![60, 60]);
+        let tight = Arc::new(tight);
+        let mut store = GhostStore::new();
+        store.offer_older(1, key, Mode::Timed, g);
+        assert!(matches!(
+            store.carry(key, Mode::Timed, &tight),
+            Carry::Dropped
+        ));
+        assert!(store.is_empty());
+        assert_eq!(store.older_len(), 0);
+        assert_eq!(store.encode(2), "racer-ghosts 2\n");
     }
 }

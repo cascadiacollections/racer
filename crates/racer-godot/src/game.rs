@@ -1176,9 +1176,9 @@ impl Racer {
         };
         match racer_sim::ghost::GhostStore::classify(&text, racer_sim::SIM_EPOCH) {
             GhostText::Clean(store) => {
-                let n = store.len();
+                let (n, older) = (store.len(), store.older_len());
                 self.g.load_ghost_store(store);
-                godot_print!("racer: {n} ghosts loaded");
+                godot_print!("racer: {n} ghosts loaded, {older} from another epoch to carry");
             }
             GhostText::Recovered(store) => {
                 if !self.keep_aside(&path) {
