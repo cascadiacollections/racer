@@ -1401,6 +1401,7 @@ impl Game {
     /// can be resumed.
     pub fn focus_lost(&mut self) -> Vec<Effect> {
         self.touch.release_all();
+        self.ramp = SteerRamp::default();
         if self.mode == Mode::Racing && !self.paused && self.demo.is_none() {
             self.paused = true;
             self.fx.push(Effect::KeepScreenOn(false));
@@ -1467,7 +1468,8 @@ impl Game {
         let retry = self.touch.pressed(Action::Retry) || (confirm && self.results_sel == 1);
         if retry && self.demo.is_none() {
             self.sfx.push(Sfx::Click);
-            let (seed, attempt, daily) = (self.seed, self.attempt + 1, self.daily);
+            // Saturating: a resumed checkpoint's count is read from a file.
+            let (seed, attempt, daily) = (self.seed, self.attempt.saturating_add(1), self.daily);
             match (self.custom.take(), daily) {
                 (Some(c), _) => {
                     self.start_custom(c);
@@ -1521,6 +1523,9 @@ impl Game {
         self.paused = paused;
         self.sfx.push(Sfx::Click);
         self.touch.release_all();
+        // A pause steps no ticks, so the ramp never sees a release made
+        // during it: a press after it is a new press and ramps again.
+        self.ramp = SteerRamp::default();
         self.fx.push(Effect::KeepScreenOn(!paused));
         self.fx.push(Effect::Redraw);
     }
@@ -1886,6 +1891,9 @@ impl Game {
         self.mode = Mode::Racing;
         self.paused = false;
         self.acc = 0.0;
+        // The fork stepped no ticks, so a steer held into the last finish
+        // would still be at full lock: a new race's first press ramps.
+        self.ramp = SteerRamp::default();
         self.touch.release_all();
         self.fx.push(Effect::KeepScreenOn(true));
         self.fx.push(Effect::Redraw);
@@ -4385,5 +4393,113 @@ mod tests {
         assert!(g.demo());
         assert!(!fx.contains(&Effect::RetireCrash), "{fx:?}");
         assert!(g.has_last_crash());
+    }
+
+    /// The steer level of the first input change logged in the race on
+    /// screen.
+    fn first_steer(g: &Game) -> i8 {
+        let log = g.run.as_ref().unwrap().race().log();
+        let Some(racer_sim::replay::Event::Input { input, .. }) = log.first() else {
+            panic!("no input logged: {log:?}");
+        };
+        input.steer_level()
+    }
+
+    #[test]
+    fn a_steer_held_into_the_finish_does_not_carry_into_the_next_race() {
+        let mut g = game(60.0);
+        start(&mut g);
+        let mut n = 0;
+        // Steer only for the last stretch, so the press is at full lock as
+        // the car crosses the line.
+        while g.mode == Mode::Racing && n < 60 * 60 {
+            let race = g.run.as_ref().unwrap().race();
+            let near = race.car().z > race.track().finish_z() - 30.0;
+            frame(&mut g, vec![], if near { vec![K::D] } else { vec![] });
+            n += 1;
+        }
+        assert_eq!(g.mode, Mode::Fork);
+        // Let go at the fork, pick, then press again on the new start line.
+        frame(&mut g, vec![], vec![]);
+        frame(&mut g, vec![Event::Key(K::Enter)], vec![]);
+        assert_eq!(g.mode, Mode::Racing);
+        frame(&mut g, vec![], vec![K::D]);
+        assert_eq!(first_steer(&g), 1, "a new press starts at the ramp's foot");
+    }
+
+    #[test]
+    fn a_press_after_a_pause_ramps_again() {
+        let mut g = game(60.0);
+        start(&mut g);
+        for _ in 0..30 {
+            frame(&mut g, vec![], vec![K::D]);
+        }
+        let held = g.run.as_ref().unwrap().race().input();
+        assert_eq!(held.steer_level(), racer_sim::input::STEER_LEVELS);
+        // Pause holding the key, let go during the pause, press as play
+        // resumes: no tick saw the release, but it was a new press.
+        frame(&mut g, vec![Event::Key(K::Escape)], vec![K::D]);
+        assert!(g.paused);
+        frame(&mut g, vec![], vec![]);
+        frame(&mut g, vec![Event::Key(K::Escape)], vec![]);
+        assert!(!g.paused);
+        frame(&mut g, vec![], vec![K::D]);
+        let input = g.run.as_ref().unwrap().race().input();
+        assert_eq!(input.steer_level(), 1, "{input:?}");
+    }
+
+    #[test]
+    fn the_race_is_the_same_at_30_60_90_and_120_hz() {
+        // Two seconds of play, right then left, at each refresh rate the
+        // phones run: 120 sim ticks a second whatever the frame rate, and
+        // the same race at the end. (At some rates, 144 or 165 Hz, the
+        // summed f64 frame times fall a hair short of a tick boundary, so
+        // that tick runs in the next frame with that frame's keys: the race
+        // is still its log, but the reversal lands a tick earlier.)
+        let mut ends = Vec::new();
+        for hz in [30.0, 60.0, 90.0, 120.0] {
+            let mut g = game(60.0);
+            start(&mut g);
+            let from = g.run.as_ref().unwrap().race().tick();
+            let frames = 2 * hz as usize;
+            for f in 0..frames {
+                let keys = if f < frames / 2 {
+                    vec![K::D]
+                } else {
+                    vec![K::A]
+                };
+                let i = Intents {
+                    keys_held: keys,
+                    window: (1080, 2400),
+                    entropy: 42,
+                    ..Intents::default()
+                };
+                g.tick(1.0 / hz, &i);
+            }
+            let run = g.run.as_ref().unwrap();
+            let ticks = run.race().tick() - from;
+            ends.push((hz, ticks, racer_sim::run::state_hash(run)));
+        }
+        let (_, tick, hash) = ends[0];
+        assert_eq!(tick, 2 * racer_sim::TICKS_PER_SEC);
+        assert!(
+            ends.iter().all(|&(_, t, h)| (t, h) == (tick, hash)),
+            "{ends:?}"
+        );
+    }
+
+    #[test]
+    fn a_retry_at_the_attempt_limit_does_not_overflow() {
+        // A resumed checkpoint brings its attempt count from a file, so a
+        // damaged one can be at the limit when RETRY adds one.
+        let mut g = game(2.0);
+        start(&mut g);
+        for _ in 0..200 {
+            frame(&mut g, vec![], vec![]);
+        }
+        assert_eq!(g.mode, Mode::Results);
+        g.attempt = u32::MAX;
+        retry(&mut g);
+        assert_eq!(g.attempt, u32::MAX);
     }
 }

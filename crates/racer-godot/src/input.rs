@@ -193,7 +193,11 @@ impl Controls {
             return Input::from_keys(self.left, self.right, self.brake, self.drift);
         }
         let s = self.stick;
-        let axis = if s == 0.0 {
+        // Inside the dead zone is straight. The touch drag's axis reaches
+        // here unfiltered (Controls::held zeroes only a pad's stick), and
+        // rescaling a value inside the zone flips its sign: a short drag
+        // right steered left.
+        let axis = if s.abs() <= STICK_DEAD {
             0.0
         } else {
             s.signum() * (s.abs() - STICK_DEAD) / (1.0 - STICK_DEAD)
@@ -331,6 +335,25 @@ mod tests {
         assert_eq!(held(&[], -1.0).steer_level(), -3);
         // A key overrides the stick.
         assert_eq!(held(&[Key::Left], 1.0).steer_level(), -3);
+    }
+
+    #[test]
+    fn a_stick_never_steers_the_other_way() {
+        // The touch drag's axis comes in without Controls::held's dead zone.
+        for i in 1..=100 {
+            let s = i as f32 / 100.0;
+            for (stick, sign) in [(s, 1), (-s, -1)] {
+                let c = Controls {
+                    stick,
+                    ..Controls::default()
+                };
+                let level = c.quantise().steer_level();
+                assert!(level * sign >= 0, "stick {stick} steered {level}");
+                if stick.abs() <= STICK_DEAD {
+                    assert_eq!(level, 0, "stick {stick} is inside the dead zone");
+                }
+            }
+        }
     }
 
     #[test]
