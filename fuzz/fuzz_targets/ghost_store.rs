@@ -31,7 +31,12 @@ fuzz_target!(|text: &str| {
     let epochs: Vec<u32> = written
         .lines()
         .skip(1)
-        .map(|l| l.split(' ').nth(1).and_then(|e| e.parse().ok()).expect("an epoch"))
+        .map(|l| {
+            l.split(' ')
+                .nth(1)
+                .and_then(|e| e.parse().ok())
+                .expect("an epoch")
+        })
         .collect();
     let unseen = (1..)
         .map(|k: u32| SIM_EPOCH.wrapping_add(k))
