@@ -14,9 +14,9 @@ finish_stars: 0x5a7ecf0454fe2b64
 fork: 0x5e2a9a64117dcc5e
 time_up: 0x184b2082dddf3516
 tracks: 0x86eca08b718673a6
-editor_bend: 0x190e1d007121be90
-editor_proving: 0xb98e3443d5c7b4d6
-editor_failed: 0xf868590538df33a8
+editor_bend: 0x94134a5b8e834e64
+editor_proving: 0x2e39aeb8d87e2c2e
+editor_failed: 0xf521ed301a27cb80
 editor_menu: 0xcac71ac772f0facc
 editor_save: 0xd8d6830b94ba802a
 editor_name: 0xd70ff66233c3c36a

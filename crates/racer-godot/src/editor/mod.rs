@@ -784,7 +784,7 @@ impl Editor {
         let seg = match on {
             Act::Map => {
                 let pts = view::plan(&self.draft.layout.segments);
-                let fit = view::Fit::new(&pts, e.map, draw::MAP_PAD);
+                let fit = view::Fit::turned(&pts, e.map, draw::MAP_PAD, self.draft.turn);
                 view::map_pick(&pts, &fit, x, y)
             }
             Act::Strip => Some(view::strip_pick(e.strip, n, x)),
