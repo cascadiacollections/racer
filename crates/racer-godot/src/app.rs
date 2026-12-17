@@ -1404,6 +1404,13 @@ impl Game {
     pub fn focus_lost(&mut self) -> Vec<Effect> {
         self.touch.release_all();
         self.ramp = SteerRamp::default();
+        if self.mode == Mode::Racing && self.celebrate.take().is_some() {
+            // A finish held on the road is decided but not yet saved: no
+            // checkpoint covers it (the old one would offer the race
+            // again), so a process killed now lost the run. End the hold:
+            // a won run is saved, a fork gets its checkpoint below.
+            self.race_over(true);
+        }
         if self.mode == Mode::Racing && !self.paused && self.demo.is_none() {
             self.paused = true;
             self.fx.push(Effect::KeepScreenOn(false));
@@ -1501,6 +1508,8 @@ impl Game {
     fn back(&mut self) {
         match self.mode {
             Mode::Title => self.fx.push(Effect::Quit),
+            // The finish being held ends, as a pause would end it.
+            Mode::Racing if self.celebrate.is_some() => self.celebrate = Some(0.0),
             Mode::Racing => self.set_paused(!self.paused),
             Mode::Editor => {}
             // Leaving at a fork abandons the run, as QUIT from pause does.
@@ -2007,7 +2016,14 @@ impl Game {
     }
 
     fn racing(&mut self, delta: f64, i: &Intents, confirm: bool, pause: bool) {
-        if pause || self.touch.pressed(Action::Pause) {
+        let pause = pause || self.touch.pressed(Action::Pause);
+        if pause && self.celebrate.is_some() {
+            // The finish is already decided and the sim has stopped: a
+            // pause ends the hold (below), so the run is saved with its
+            // ending rather than left behind a pause menu whose QUIT
+            // would file a won run as quit.
+            self.celebrate = Some(0.0);
+        } else if pause {
             self.set_paused(!self.paused);
             return;
         }
@@ -2112,6 +2128,16 @@ impl Game {
             }
             self.celebrate = None;
         }
+        self.race_over(party);
+    }
+
+    /// Leave the race on screen once it is decided: to the fork, or to the
+    /// results with the run saved. `party` says the finish was held on the
+    /// road and its fanfare already played. Nothing while it is still going.
+    fn race_over(&mut self, party: bool) {
+        let Some(run) = &self.run else { return };
+        let phase = run.phase();
+        let done = run.results().len();
         match phase {
             RunPhase::Racing => {}
             RunPhase::Forking if self.ends_at_fork(done) => {
@@ -3612,6 +3638,99 @@ mod tests {
         );
         assert_eq!(g.mode, Mode::Fork, "a tap opens the fork");
         assert!(g.finish_copy().is_none());
+    }
+
+    /// A timed one-track race of the drag strip, driven to its finish and
+    /// held there (the stars on the road), with every effect so far.
+    fn held_win() -> (Game, Vec<Effect>) {
+        let mut g = game(30.0);
+        frame(&mut g, vec![], vec![]);
+        let mut track = fixtures::drag_strip();
+        track.set_allotments(vec![racer_sim::ticks(30.0)]);
+        let layout = racer_sim::layout::Layout::from_track(&track);
+        let free = crate::custom::Custom::of(layout, None, false).unwrap();
+        g.start_custom(crate::custom::Custom {
+            track: Arc::new(track),
+            timed: true,
+            ..free
+        });
+        let mut fx = Vec::new();
+        for _ in 0..2_000 {
+            fx.extend(frame(&mut g, vec![], vec![]));
+            if g.finish_copy().is_some() || g.mode != Mode::Racing {
+                break;
+            }
+        }
+        assert_eq!(g.mode, Mode::Racing, "held on the road");
+        assert_eq!(g.run.as_ref().unwrap().phase(), RunPhase::Won);
+        assert!(run_names(&fx).is_empty(), "not saved yet");
+        (g, fx)
+    }
+
+    fn endings(fx: &[Effect]) -> Vec<Ending> {
+        fx.iter()
+            .filter_map(|e| match e {
+                Effect::SaveRun { text, .. } => {
+                    Some(racer_sim::replay::decode_run(text).unwrap().ending)
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn leaving_the_app_on_a_held_win_saves_the_win() {
+        // Killed in the background during the hold, the won run used to be
+        // lost: no run file, and a checkpoint from earlier in the race
+        // still offered on the title to be raced again.
+        let (mut g, _) = held_win();
+        let fx = g.focus_lost();
+        assert_eq!(endings(&fx), vec![Ending::Won]);
+        assert!(fx.contains(&Effect::ClearProgress));
+        assert!(!fx.iter().any(|e| matches!(e, Effect::SaveProgress(_))));
+        assert_eq!(g.mode, Mode::Results);
+        assert!(!g.paused);
+    }
+
+    #[test]
+    fn a_pause_or_back_on_a_held_win_ends_the_hold_and_files_a_win() {
+        // A pause menu over the hold offered QUIT, which saved the won run
+        // as quit.
+        for ev in [Event::Key(K::Escape), Event::Back] {
+            let (mut g, _) = held_win();
+            let fx = frame(&mut g, vec![ev], vec![]);
+            assert!(!g.paused, "{ev:?}");
+            assert_eq!(g.mode, Mode::Results, "{ev:?}");
+            assert_eq!(endings(&fx), vec![Ending::Won], "{ev:?}");
+        }
+    }
+
+    #[test]
+    fn leaving_the_app_on_a_held_fork_opens_and_checkpoints_the_fork() {
+        // The checkpoint was right before (a paused hold captured the
+        // fork); the hold now ends first, as it does for a win.
+        let mut g = one_finish();
+        start(&mut g);
+        for _ in 0..2_000 {
+            frame(&mut g, vec![], vec![]);
+            if g.finish_copy().is_some() || g.mode != Mode::Racing {
+                break;
+            }
+        }
+        assert_eq!(g.mode, Mode::Racing, "held on the road");
+        let fx = g.focus_lost();
+        assert_eq!(g.mode, Mode::Fork);
+        let text = fx
+            .iter()
+            .find_map(|e| match e {
+                Effect::SaveProgress(t) => Some(t.clone()),
+                _ => None,
+            })
+            .expect("a checkpoint");
+        match crate::progress::read(&text) {
+            crate::progress::Read::Checkpoint(c) => assert!(c.forking),
+            other => panic!("{other:?}"),
+        }
     }
 
     #[test]
