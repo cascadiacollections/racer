@@ -52,7 +52,9 @@ fn stepping_a_bend_or_a_hill_up_and_back_gives_back_exactly_what_was_there() {
             d.apply(&Edit::Hill { run: k, steps: 1 });
         }
     }
-    assert_eq!(d, shaped);
+    // The road is exactly as it was. (The map may face as the bends left
+    // it: a turn holds until the road is reshaped a good deal.)
+    assert_eq!((&d.layout, &d.runs), (&shaped.layout, &shaped.runs));
     // A hill comes back down: the run ends at the height it began.
     let (a, b) = d.run_range(1);
     let rise: i32 = d.layout.segments[a..b]
@@ -402,4 +404,74 @@ fn a_replaced_draft_comes_back_with_its_home() {
         (d.layout.segments.len(), home.clone()),
         (course().layout.segments.len(), (Some(3), None))
     );
+}
+
+#[test]
+fn the_map_turns_only_when_an_edit_reshapes_the_road_and_undo_turns_it_back() {
+    use super::view::{self, EditRects, Fit, KEEP, TURNS, TURN_H};
+    let m = EditRects::of(&crate::layout::Layout::new(TURN_H)).map;
+    let k = |d: &Draft| {
+        let pts = view::plan(&d.layout.segments);
+        Fit::turned(&pts, m, super::super::draw::MAP_PAD, d.turn).scale()
+    };
+    for seed in 0..12u64 {
+        let mut rng = Pcg32::new(seed);
+        let mut d = if seed % 2 == 0 {
+            course()
+        } else {
+            Draft::blank()
+        };
+        let opened = if seed % 2 == 0 {
+            view::open_turn(&view::plan(&d.layout.segments))
+        } else {
+            0 // A blank road starts north-up.
+        };
+        assert_eq!(d.turn, opened);
+        let mut h = History::default();
+        for _ in 0..150 {
+            let e = random_edit(&mut rng, &d);
+            let before = d.clone();
+            if !h.apply(&mut d, &e) {
+                assert_eq!(d, before);
+                continue;
+            }
+            assert!(d.turn < TURNS);
+            if d.layout.segments == before.layout.segments {
+                assert_eq!(d.turn, before.turn, "{e:?} left the road as it was");
+            } else if d.turn != before.turn {
+                // A turn is worth it: the road is drawn much larger.
+                let mut kept = d.clone();
+                kept.turn = before.turn;
+                assert!(k(&d) > k(&kept) * KEEP, "{e:?}");
+            }
+            // Undo puts the map back the way it faced.
+            let mut back = d.clone();
+            let mut hb = h.clone();
+            assert!(hb.undo(&mut back, &mut (None, None)));
+            assert_eq!(back.turn, before.turn);
+        }
+    }
+    // Bend the blank road's first run round, a step at a time, until the
+    // rest runs across the map and back: the map turns, and turns again
+    // only as the road comes round further, never back and forth.
+    let mut d = Draft::blank();
+    let mut h = History::default();
+    assert_eq!(d.turn, 0);
+    let mut turns = Vec::new();
+    for _ in 0..12 {
+        h.seal();
+        assert!(h.apply(&mut d, &Edit::Bend { run: 0, steps: 1 }));
+        turns.push(d.turn);
+    }
+    let mut seen = vec![0u8];
+    for &t in &turns {
+        if t != *seen.last().unwrap() {
+            assert!(!seen.contains(&t), "back and forth: {turns:?}");
+            seen.push(t);
+        }
+    }
+    assert!((2..=3).contains(&seen.len()), "{turns:?}");
+    // Every step undone, the map faces north again.
+    while h.undo(&mut d, &mut (None, None)) {}
+    assert_eq!(d, Draft::blank());
 }

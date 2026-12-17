@@ -29,6 +29,8 @@ use racer_sim::layout::{
 use racer_sim::track::{flags, Object, ObjectKind, Segment, Surface, SEG_LEN};
 use racer_sim::traffic::TrafficCar;
 
+use super::view;
+
 /// A bend's peak moves in steps of this, milliradians per segment.
 pub const BEND_STEP: i32 = 5;
 /// A hill's peak grade moves in steps of this, thousandths.
@@ -178,6 +180,11 @@ pub struct Draft {
     /// Run starts, ascending, the first 0: run `k` is
     /// `runs[k]..runs[k + 1]` (the last runs to the end of the road).
     pub runs: Vec<u32>,
+    /// The way the map faces ([`view::open_turn`] when the draft is made,
+    /// [`view::choose_turn`] after an edit to the road): kept through small
+    /// edits, and back with the draft on UNDO.
+    /// Presentation only; not in the code or the draft file.
+    pub turn: u8,
 }
 
 /// Cut a road into runs: where it changes between straight (a turn of at
@@ -249,7 +256,8 @@ impl Draft {
     /// A draft of `layout`, cut into runs by [`auto_runs`].
     pub fn new(layout: Layout) -> Draft {
         let runs = auto_runs(&layout.segments);
-        Draft { layout, runs }
+        let turn = view::open_turn(&view::plan(&layout.segments));
+        Draft { layout, runs, turn }
     }
 
     /// A blank layout: 200 segments (800 m) of straight, three gates.
@@ -259,9 +267,11 @@ impl Draft {
             checkpoints: vec![60, 120, 180],
             ..Layout::default()
         };
+        // North-up, as the player starts drawing it.
         Draft {
             layout,
             runs: vec![0, 60, 120, 180],
+            turn: 0,
         }
     }
 
@@ -595,6 +605,10 @@ impl Draft {
         }
         if *self == before {
             return false;
+        }
+        if self.layout.segments != before.layout.segments {
+            // A road reshaped enough turns the map to its new long axis.
+            self.turn = view::choose_turn(&view::plan(&self.layout.segments), self.turn);
         }
         if self.layout.segments != before.layout.segments
             || self.layout.checkpoints != before.layout.checkpoints

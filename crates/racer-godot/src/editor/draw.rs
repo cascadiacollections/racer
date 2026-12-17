@@ -175,7 +175,7 @@ fn edit(ed: &Editor, c: &mut Canvas, l: &Layout, clock: f64) -> Vec<Button> {
     let m = e.map;
     c.rect(m.x, m.y, m.w, m.h, GRASS_DK);
     let pts = view::plan(segs);
-    let fit = Fit::new(&pts, m, MAP_PAD);
+    let fit = Fit::turned(&pts, m, MAP_PAD, d.turn);
     let px: Vec<(i32, i32)> = pts.iter().map(|&p| fit.px(p)).collect();
     for i in sa..sb {
         line(c, px[i], px[i + 1], 2, YELLOW);

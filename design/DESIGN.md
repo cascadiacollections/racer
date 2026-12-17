@@ -831,9 +831,10 @@ Open:
   18 m/s; a car meets the player well after its start (it is moving). A
   "meet the player here" placement (solve for the start from a typical
   pace) would read better.
-- **The map's fit.** The road is drawn north-up and fitted whole; a long,
-  thin road leaves much of the map empty. Rotating to the road's long axis
-  would use it.
+- ~~**The map's fit.**~~ The map turns (§9.11): a road opened in the
+  editor faces whichever of 24 turns (15° apart) draws it largest, when
+  that is at least 1.2 times its north-up size (about two in five
+  generated tracks, RIDGE RUN among the courses), start at the bottom.
 - **Names** have no word filter (Salt Line's question too), before codes
   are shared beyond a clipboard.
 - **Phone check.** The editor is tested engine-free and by golden frames;
@@ -870,6 +871,22 @@ touchable is in the bottom 110 rows, the thumb zone: the run picker
 (`<` RUN 6/22 `>`), two rows of tools (BEND, HILL, WIDTH, SURF, DRIFT; OBJ,
 CARS, GATE, RUN, MENU), the tool's options, and UNDO, REDO, TEST, PROVE. A
 tap or drag on the map or the strip picks the run under the finger.
+
+**The map turns** to use its room (`view::open_turn`, `choose_turn`). A
+long road that runs across the map, north-up, leaves most of it empty, so
+a road opened in the editor (a fork, a paste, a slot, a course) faces
+whichever of 24 turns, 15° apart, draws it largest, when that is at
+least 1.2 times its north-up size; the turn is faced so the start is
+below the finish, a road driven away from you. An edit keeps the turn
+unless another draws the road 4/3 as large (more than a straight road
+gains by lying along the map's diagonal), so the map turns only once a
+road has come round a long way, not back and forth under the thumb as a
+bend is stepped. The
+turn is the draft's (`Draft::turn`): UNDO brings it back with the road; it
+is not in the code or the draft file. A blank road starts north-up. Turn
+0 is the north-up map to the pixel. A tap's pick and the marks
+beside the road follow the same projection (`Fit::turned`); the
+elevation strip does not turn.
 
 **Runs.** A road is edited a run at a time: a stretch cut where the road
 changes between straight, left and right (`auto_runs`), and re-cut with

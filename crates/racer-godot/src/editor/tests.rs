@@ -229,7 +229,7 @@ fn a_tap_on_the_map_or_the_strip_picks_the_run_under_it() {
     step(&mut g, vec![]);
     let e = view::EditRects::of(&g.layout);
     let pts = view::plan(&g.editor.draft.layout.segments);
-    let fit = view::Fit::new(&pts, e.map, draw::MAP_PAD);
+    let fit = view::Fit::turned(&pts, e.map, draw::MAP_PAD, g.editor.draft.turn);
     let k = g.editor.draft.run_count() / 2;
     let (a, b) = g.editor.draft.run_range(k);
     let mid = (a + b) / 2;
