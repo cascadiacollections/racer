@@ -103,6 +103,7 @@ use crate::custom::Custom;
 use crate::daily::{self, DailyRecord, Score};
 use crate::editor::store::StoreFile;
 use crate::editor::{Act, Editor, Out};
+use crate::frame::TickClock;
 use crate::haptics::Haptic;
 use crate::input::{bind, pressed, Controls, Event, Intents, SteerRamp};
 use crate::layout::{buffer_size, inset_rows, Layout, H_MIN};
@@ -333,7 +334,8 @@ pub struct Game {
     pub road_note: Option<String>,
     builder: Box<dyn Build>,
     buttons: Vec<Button>,
-    acc: f64,
+    /// Frame time not yet stepped as sim ticks.
+    sim_clock: TickClock,
     /// Builds the player's held direction up to full lock, per sim tick.
     ramp: SteerRamp,
     demo: Option<Demo>,
@@ -477,7 +479,7 @@ impl Game {
             road_note: None,
             builder,
             buttons: Vec::new(),
-            acc: 0.0,
+            sim_clock: TickClock::default(),
             ramp: SteerRamp::default(),
             demo: None,
             window: (0, 0),
@@ -1402,6 +1404,13 @@ impl Game {
     pub fn focus_lost(&mut self) -> Vec<Effect> {
         self.touch.release_all();
         self.ramp = SteerRamp::default();
+        if self.mode == Mode::Racing && self.celebrate.take().is_some() {
+            // A finish held on the road is decided but not yet saved: no
+            // checkpoint covers it (the old one would offer the race
+            // again), so a process killed now lost the run. End the hold:
+            // a won run is saved, a fork gets its checkpoint below.
+            self.race_over(true);
+        }
         if self.mode == Mode::Racing && !self.paused && self.demo.is_none() {
             self.paused = true;
             self.fx.push(Effect::KeepScreenOn(false));
@@ -1499,6 +1508,8 @@ impl Game {
     fn back(&mut self) {
         match self.mode {
             Mode::Title => self.fx.push(Effect::Quit),
+            // The finish being held ends, as a pause would end it.
+            Mode::Racing if self.celebrate.is_some() => self.celebrate = Some(0.0),
             Mode::Racing => self.set_paused(!self.paused),
             Mode::Editor => {}
             // Leaving at a fork abandons the run, as QUIT from pause does.
@@ -1745,7 +1756,7 @@ impl Game {
         };
         self.ghost_note = None;
         self.road_note = None;
-        self.acc = 0.0;
+        self.sim_clock.reset();
         self.ramp = SteerRamp::default();
         self.touch.release_all();
         if phase == RunPhase::Forking {
@@ -1890,7 +1901,7 @@ impl Game {
         }
         self.mode = Mode::Racing;
         self.paused = false;
-        self.acc = 0.0;
+        self.sim_clock.reset();
         // The fork stepped no ticks, so a steer held into the last finish
         // would still be at full lock: a new race's first press ramps.
         self.ramp = SteerRamp::default();
@@ -2005,7 +2016,14 @@ impl Game {
     }
 
     fn racing(&mut self, delta: f64, i: &Intents, confirm: bool, pause: bool) {
-        if pause || self.touch.pressed(Action::Pause) {
+        let pause = pause || self.touch.pressed(Action::Pause);
+        if pause && self.celebrate.is_some() {
+            // The finish is already decided and the sim has stopped: a
+            // pause ends the hold (below), so the run is saved with its
+            // ending rather than left behind a pause menu whose QUIT
+            // would file a won run as quit.
+            self.celebrate = Some(0.0);
+        } else if pause {
             self.set_paused(!self.paused);
             return;
         }
@@ -2034,10 +2052,9 @@ impl Game {
         let controls = self.controls(i);
         let player = controls.quantise();
         let Some(run) = &mut self.run else { return };
-        self.acc += delta;
+        self.sim_clock.add(delta);
         let mut last = player;
-        while self.acc >= DT {
-            self.acc -= DT;
+        while self.sim_clock.take() {
             let input = match self.demo.as_mut().and_then(|d| d.bot.as_mut()) {
                 Some(bot) => bot.input(run.race()),
                 None => self.ramp.shape(player, controls.left != controls.right),
@@ -2111,6 +2128,16 @@ impl Game {
             }
             self.celebrate = None;
         }
+        self.race_over(party);
+    }
+
+    /// Leave the race on screen once it is decided: to the fork, or to the
+    /// results with the run saved. `party` says the finish was held on the
+    /// road and its fanfare already played. Nothing while it is still going.
+    fn race_over(&mut self, party: bool) {
+        let Some(run) = &self.run else { return };
+        let phase = run.phase();
+        let done = run.results().len();
         match phase {
             RunPhase::Racing => {}
             RunPhase::Forking if self.ends_at_fork(done) => {
@@ -3613,6 +3640,99 @@ mod tests {
         assert!(g.finish_copy().is_none());
     }
 
+    /// A timed one-track race of the drag strip, driven to its finish and
+    /// held there (the stars on the road), with every effect so far.
+    fn held_win() -> (Game, Vec<Effect>) {
+        let mut g = game(30.0);
+        frame(&mut g, vec![], vec![]);
+        let mut track = fixtures::drag_strip();
+        track.set_allotments(vec![racer_sim::ticks(30.0)]);
+        let layout = racer_sim::layout::Layout::from_track(&track);
+        let free = crate::custom::Custom::of(layout, None, false).unwrap();
+        g.start_custom(crate::custom::Custom {
+            track: Arc::new(track),
+            timed: true,
+            ..free
+        });
+        let mut fx = Vec::new();
+        for _ in 0..2_000 {
+            fx.extend(frame(&mut g, vec![], vec![]));
+            if g.finish_copy().is_some() || g.mode != Mode::Racing {
+                break;
+            }
+        }
+        assert_eq!(g.mode, Mode::Racing, "held on the road");
+        assert_eq!(g.run.as_ref().unwrap().phase(), RunPhase::Won);
+        assert!(run_names(&fx).is_empty(), "not saved yet");
+        (g, fx)
+    }
+
+    fn endings(fx: &[Effect]) -> Vec<Ending> {
+        fx.iter()
+            .filter_map(|e| match e {
+                Effect::SaveRun { text, .. } => {
+                    Some(racer_sim::replay::decode_run(text).unwrap().ending)
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn leaving_the_app_on_a_held_win_saves_the_win() {
+        // Killed in the background during the hold, the won run used to be
+        // lost: no run file, and a checkpoint from earlier in the race
+        // still offered on the title to be raced again.
+        let (mut g, _) = held_win();
+        let fx = g.focus_lost();
+        assert_eq!(endings(&fx), vec![Ending::Won]);
+        assert!(fx.contains(&Effect::ClearProgress));
+        assert!(!fx.iter().any(|e| matches!(e, Effect::SaveProgress(_))));
+        assert_eq!(g.mode, Mode::Results);
+        assert!(!g.paused);
+    }
+
+    #[test]
+    fn a_pause_or_back_on_a_held_win_ends_the_hold_and_files_a_win() {
+        // A pause menu over the hold offered QUIT, which saved the won run
+        // as quit.
+        for ev in [Event::Key(K::Escape), Event::Back] {
+            let (mut g, _) = held_win();
+            let fx = frame(&mut g, vec![ev], vec![]);
+            assert!(!g.paused, "{ev:?}");
+            assert_eq!(g.mode, Mode::Results, "{ev:?}");
+            assert_eq!(endings(&fx), vec![Ending::Won], "{ev:?}");
+        }
+    }
+
+    #[test]
+    fn leaving_the_app_on_a_held_fork_opens_and_checkpoints_the_fork() {
+        // The checkpoint was right before (a paused hold captured the
+        // fork); the hold now ends first, as it does for a win.
+        let mut g = one_finish();
+        start(&mut g);
+        for _ in 0..2_000 {
+            frame(&mut g, vec![], vec![]);
+            if g.finish_copy().is_some() || g.mode != Mode::Racing {
+                break;
+            }
+        }
+        assert_eq!(g.mode, Mode::Racing, "held on the road");
+        let fx = g.focus_lost();
+        assert_eq!(g.mode, Mode::Fork);
+        let text = fx
+            .iter()
+            .find_map(|e| match e {
+                Effect::SaveProgress(t) => Some(t.clone()),
+                _ => None,
+            })
+            .expect("a checkpoint");
+        match crate::progress::read(&text) {
+            crate::progress::Read::Checkpoint(c) => assert!(c.forking),
+            other => panic!("{other:?}"),
+        }
+    }
+
     #[test]
     fn sound_off_is_saved_and_stops_the_title_music() {
         let mut g = game(30.0);
@@ -4448,44 +4568,79 @@ mod tests {
         assert_eq!(input.steer_level(), 1, "{input:?}");
     }
 
-    #[test]
-    fn the_race_is_the_same_at_30_60_90_and_120_hz() {
-        // Two seconds of play, right then left, at each refresh rate the
-        // phones run: 120 sim ticks a second whatever the frame rate, and
-        // the same race at the end. (At some rates, 144 or 165 Hz, the
-        // summed f64 frame times fall a hair short of a tick boundary, so
-        // that tick runs in the next frame with that frame's keys: the race
-        // is still its log, but the reversal lands a tick earlier.)
-        let mut ends = Vec::new();
-        for hz in [30.0, 60.0, 90.0, 120.0] {
-            let mut g = game(60.0);
-            start(&mut g);
-            let from = g.run.as_ref().unwrap().race().tick();
-            let frames = 2 * hz as usize;
-            for f in 0..frames {
-                let keys = if f < frames / 2 {
-                    vec![K::D]
-                } else {
-                    vec![K::A]
-                };
-                let i = Intents {
-                    keys_held: keys,
-                    window: (1080, 2400),
-                    entropy: 42,
-                    ..Intents::default()
-                };
-                g.tick(1.0 / hz, &i);
-            }
-            let run = g.run.as_ref().unwrap();
-            let ticks = run.race().tick() - from;
-            ends.push((hz, ticks, racer_sim::run::state_hash(run)));
+    /// One second of frames at `hz`, in one of three paces: `Even`, every
+    /// frame `1/hz`; `Uneven`, frames 30% long and short by turns; `Micros`,
+    /// whole microseconds as the engine's clock counts them (6944 and 6945
+    /// at 144 Hz), spread so the second is exact. Each pace sums to one
+    /// second.
+    fn second_of_frames(hz: u32, pace: Pace) -> Vec<f64> {
+        let n = hz as usize;
+        match pace {
+            Pace::Even => vec![1.0 / f64::from(hz); n],
+            Pace::Uneven => (0..n)
+                .map(|f| {
+                    // An odd count leaves the last frame even.
+                    let j = if f + 1 == n && n % 2 == 1 {
+                        1.0
+                    } else if f % 2 == 0 {
+                        1.3
+                    } else {
+                        0.7
+                    };
+                    j / f64::from(hz)
+                })
+                .collect(),
+            Pace::Micros => (0..n as u64)
+                .map(|f| ((f + 1) * 1_000_000 / n as u64 - f * 1_000_000 / n as u64) as f64 / 1e6)
+                .collect(),
         }
-        let (_, tick, hash) = ends[0];
+    }
+
+    #[derive(Debug, Clone, Copy)]
+    enum Pace {
+        Even,
+        Uneven,
+        Micros,
+    }
+
+    #[test]
+    fn the_race_is_the_same_at_every_refresh_rate() {
+        // Two seconds of play, right then left, at each refresh rate phones
+        // and monitors run, with even and uneven frames: 120 sim ticks a
+        // second whatever the frame rate, and the same race at the end. A
+        // tick due on a frame's last instant runs in that frame, with that
+        // frame's keys, so the reversal lands on tick 120 every time. (An
+        // f64 sum of frame times ran such a tick a frame late at 48, 144
+        // and 165 Hz: `frame::TickClock` counts whole units instead.)
+        let mut ends = Vec::new();
+        for hz in [30, 48, 50, 60, 75, 90, 120, 144, 165, 240] {
+            for pace in [Pace::Even, Pace::Uneven, Pace::Micros] {
+                let mut g = game(60.0);
+                start(&mut g);
+                let from = g.run.as_ref().unwrap().race().tick();
+                for keys in [vec![K::D], vec![K::A]] {
+                    for delta in second_of_frames(hz, pace) {
+                        let i = Intents {
+                            keys_held: keys.clone(),
+                            window: (1080, 2400),
+                            entropy: 42,
+                            ..Intents::default()
+                        };
+                        g.tick(delta, &i);
+                    }
+                }
+                let run = g.run.as_ref().unwrap();
+                let ticks = run.race().tick() - from;
+                ends.push((hz, pace, ticks, racer_sim::run::state_hash(run)));
+            }
+        }
+        let (_, _, tick, hash) = ends[0];
         assert_eq!(tick, 2 * racer_sim::TICKS_PER_SEC);
-        assert!(
-            ends.iter().all(|&(_, t, h)| (t, h) == (tick, hash)),
-            "{ends:?}"
-        );
+        let odd: Vec<_> = ends
+            .iter()
+            .filter(|&&(_, _, t, h)| (t, h) != (tick, hash))
+            .collect();
+        assert!(odd.is_empty(), "differ from 30 Hz even: {odd:?}");
     }
 
     #[test]

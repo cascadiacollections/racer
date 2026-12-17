@@ -51,7 +51,7 @@ AddressSanitizer to find that a panic does not already report.
 | `run_file` | text | Any text is a run file or an error; one that parses is written back the same, and replays (or is refused) the same way every time. |
 | `ghost_store` | text | "A damaged file loses the damaged ghosts, never the game": reading never panics, `classify` and `decode` agree, and readying any kept ghost is `Some` or `None` in bounded time. |
 | `saves` | text | `racer-godot`'s readers: the mid-race checkpoint, the daily record, the kept layouts and draft, a stored track, a layout from the command line. Each writes back what it read, and what it accepts can be resumed or raced. |
-| `app` | a script | The game core (`racer_godot::app::Game`) under a monkey: taps on the buttons each frame drew, keys, pad, stray fingers, back, long and short frames, the window resized or minimised, focus lost, the clipboard, a full disk, midnight, the process killed and launched again from its saves. Every frame is drawn. Nothing panics; every save is one its reader takes; DEMO saves nothing. |
+| `app` | a script | The game core (`racer_godot::app::Game`) under a monkey: taps on the buttons each frame drew, keys, pad, stray fingers, back, long and short frames, the window resized or minimised, focus lost, the clipboard, a full disk, midnight, the process killed and launched again from its saves. Every frame with an event is drawn, and the last of a run of idle ones. Nothing panics; every save is one its reader takes; DEMO saves nothing. |
 
 `saves` and `app` need `racer-godot` (the `godot` feature); the others build
 with nothing but the sim. `app` gets its tracks from a builder that hands out

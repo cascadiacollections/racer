@@ -65,6 +65,54 @@ pub fn tighter_cap(a: i32, b: i32) -> i32 {
     }
 }
 
+/// Units the sim clock counts a frame in, per second:
+/// 2⁶·3²·5⁶·7·11·13. Every whole microsecond (the engine's own clock) is a
+/// whole number of them, and so is a sim tick and a frame at every common
+/// refresh rate: 30, 48, 50, 60, 72, 75, 90, 100, 120, 144, 165, 180, 240,
+/// 360 Hz and the 1001-based 59.94 and 119.88.
+pub const UNITS_PER_SEC: u64 = 9_009_000_000;
+
+/// One sim tick in [`UNITS_PER_SEC`] units.
+pub const UNITS_PER_TICK: u64 = UNITS_PER_SEC / racer_sim::TICKS_PER_SEC as u64;
+
+/// The fixed-timestep accumulator: frame times in, whole sim ticks out.
+///
+/// Frame time is counted in integer units, not summed as `f64` seconds. A
+/// float sum of `1/144` six times lands a hair under five ticks, so the
+/// tick due on that frame's last instant ran a frame late, with the next
+/// frame's keys: at 48, 144 and 165 Hz, and at whole-microsecond frames,
+/// the race depended on the refresh rate. Here a frame is rounded once to
+/// the nearest unit, which is exact for every rate [`UNITS_PER_SEC`]
+/// lists, and then only added and subtracted.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct TickClock {
+    units: u64,
+}
+
+impl TickClock {
+    /// A frame of `seconds`. Negative and NaN count as none.
+    pub fn add(&mut self, seconds: f64) {
+        // `as` saturates: NaN and negatives are 0, and the caller's clamp
+        // keeps the frame short, so the sum stays far from overflow.
+        let units = (seconds * UNITS_PER_SEC as f64).round() as u64;
+        self.units = self.units.saturating_add(units);
+    }
+
+    /// Take one tick if a whole one has built up.
+    pub fn take(&mut self) -> bool {
+        let due = self.units >= UNITS_PER_TICK;
+        if due {
+            self.units -= UNITS_PER_TICK;
+        }
+        due
+    }
+
+    /// Drop whatever part of a tick is left: a new race starts on a tick.
+    pub fn reset(&mut self) {
+        self.units = 0;
+    }
+}
+
 /// Durations in milliseconds, summarised as mean and 95th percentile.
 #[derive(Debug, Default, Clone)]
 pub struct Stats {
@@ -156,6 +204,67 @@ mod tests {
         // Menus still drop below a platform cap.
         assert_eq!(frame_cap(true, tighter_cap(0, 60)), IDLE_FPS);
         assert_eq!(frame_cap(false, tighter_cap(0, 60)), 60);
+    }
+
+    /// Ticks taken after each frame of `frames`.
+    fn ticks_per_frame(frames: impl IntoIterator<Item = f64>) -> Vec<u32> {
+        let mut c = TickClock::default();
+        frames
+            .into_iter()
+            .map(|d| {
+                c.add(d);
+                let mut n = 0;
+                while c.take() {
+                    n += 1;
+                }
+                n
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_whole_tick_is_taken_on_the_frame_it_completes() {
+        // Five ticks to six frames at 144 Hz, the fifth on the sixth frame;
+        // a float sum of 1/144 fell short and took it a frame late.
+        let t = ticks_per_frame([1.0 / 144.0; 12]);
+        assert_eq!(t, [0, 1, 1, 1, 1, 1, 0, 1, 1, 1, 1, 1]);
+        for hz in [
+            30, 48, 50, 60, 72, 75, 90, 100, 120, 144, 165, 180, 240, 360,
+        ] {
+            assert_eq!(UNITS_PER_SEC % hz, 0, "{hz} Hz");
+            let t = ticks_per_frame(vec![1.0 / hz as f64; hz as usize]);
+            assert_eq!(t.iter().sum::<u32>(), 120, "{hz} Hz");
+        }
+        // 59.94 Hz: 1001 frames take 1001/59.94 s, 2004 ticks.
+        let t = ticks_per_frame(vec![1001.0 / 60000.0; 1001 * 2]);
+        assert_eq!(t.iter().sum::<u32>(), 2004 * 2);
+    }
+
+    #[test]
+    fn whole_microseconds_add_up_exactly() {
+        // The engine's clock: 6944 and 6945 µs frames make a second.
+        let frames =
+            (0..144u64).map(|f| ((f + 1) * 1_000_000 / 144 - f * 1_000_000 / 144) as f64 / 1e6);
+        assert_eq!(ticks_per_frame(frames).iter().sum::<u32>(), 120);
+        let mut c = TickClock::default();
+        c.add(1e-6);
+        assert_eq!(c.units * 1_000_000, UNITS_PER_SEC);
+    }
+
+    #[test]
+    fn no_time_is_no_tick() {
+        let mut c = TickClock::default();
+        for d in [0.0, -1.0, f64::NAN, f64::NEG_INFINITY] {
+            c.add(d);
+            assert!(!c.take(), "{d}");
+        }
+        c.add(f64::INFINITY);
+        assert!(c.take(), "saturates, never wraps");
+        c.reset();
+        assert!(!c.take());
+        c.add(1.0 / 120.0);
+        assert!(c.take());
+        assert!(!c.take());
     }
 
     #[test]
