@@ -1735,6 +1735,9 @@ impl Game {
             None => (self.seed, index, branch),
         };
         let ghost_mode = GhostMode::of_track(&track);
+        if self.demo.is_none() {
+            self.ghosts.touch(ghost_key, ghost_mode);
+        }
         let ghost = self.ghosts.get(ghost_key, ghost_mode).and_then(|g| {
             let mut ghost = GhostRun::new(track.clone(), g)?;
             for _ in 0..tick {
@@ -1799,6 +1802,7 @@ impl Game {
         self.resume = None;
         self.fx.push(Effect::ClearProgress);
         self.seed = seed;
+        self.forget_tracks(seed);
         if self.road_refused((seed, 0, 0)) {
             // Already refused once. Asking again would not be asked: the
             // builder has the key, and the answer does not change.
@@ -1815,6 +1819,20 @@ impl Game {
         });
         self.touch.release_all();
         self.fx.push(Effect::Redraw);
+    }
+
+    /// Drop the built tracks a run of `seed` cannot race: keep `seed`'s
+    /// (this run, or the same seed again), today's daily and the editor's
+    /// FROM SEED road. Without this the cache held every track of every run
+    /// in the session (tens of KB each, about 30 MB after a hundred runs).
+    /// A track asked for again comes back through the builder, which reads
+    /// the track store.
+    fn forget_tracks(&mut self, seed: u64) {
+        let daily = self.today.map(daily::daily_seed);
+        let fork = self.editor.pending_fork;
+        let keep = |k: Key| k.0 == seed || Some(k.0) == daily || Some(k) == fork;
+        self.cache.retain(keep);
+        self.ready.retain(|&k| keep(k));
     }
 
     /// Race `c`'s layout alone, at once: a custom race (DESIGN §9.6).
@@ -1880,6 +1898,10 @@ impl Game {
             None => Biome::of_track(index),
         };
         self.decor = Decor::new(&track, self.biome);
+        if self.demo.is_none() {
+            // Raced again: the store keeps it past tracks not raced since.
+            self.ghosts.touch(key, ghost_mode);
+        }
         self.ghost = match (&self.demo, self.ghosts.get(key, ghost_mode)) {
             (None, Some(g)) => GhostRun::new(track.clone(), g),
             _ => None,
@@ -4069,6 +4091,71 @@ mod tests {
             fx.extend(frame(&mut g, vec![], vec![]));
         }
         assert_eq!(ghosts_saved(&fx), None);
+    }
+
+    #[test]
+    fn a_new_run_forgets_the_last_runs_tracks_but_not_todays_daily() {
+        let mut g = one_finish();
+        let mut i = Intents {
+            window: (1080, 2400),
+            entropy: 42,
+            today: Some(20_800),
+            ..Intents::default()
+        };
+        g.tick(1.0 / 60.0, &i);
+        let daily = crate::daily::keys(crate::daily::daily_seed(20_800));
+        assert!(daily.iter().all(|&k| g.built(k)), "prebuilt at the title");
+        let mut seeds = Vec::new();
+        for n in 0..5u64 {
+            i.entropy = 100 + n;
+            i.events = vec![Event::Key(K::Enter)];
+            g.tick(1.0 / 60.0, &i);
+            i.events.clear();
+            g.tick(1.0 / 60.0, &i);
+            assert_eq!(g.mode, Mode::Racing);
+            seeds.push(g.seed);
+            assert!(g.built((g.seed, 0, 0)));
+            // The fork's two roads are asked for as the race begins.
+            g.tick(1.0 / 60.0, &i);
+            g.go_to_title();
+        }
+        let last = *seeds.last().unwrap();
+        for &s in &seeds[..seeds.len() - 1] {
+            assert!(
+                !g.built((s, 0, 0)) && g.track((s, 0, 0)).is_none(),
+                "{s:#x}"
+            );
+        }
+        assert!(g.built((last, 0, 0)) && g.built((last, 1, 0)));
+        assert!(daily.iter().all(|&k| g.built(k)), "today's daily kept");
+        assert_eq!(g.cache.len(), daily.len() + 3);
+        // The same seed again (RETRY SEED) still has its roads at once.
+        g.start_seed(last, false);
+        assert!(g.built((last, 0, 0)));
+    }
+
+    #[test]
+    fn racing_a_track_again_keeps_its_ghost_newest_in_the_store() {
+        let mut probe = one_finish();
+        start(&mut probe);
+        let text = ghosts_saved(&finish_then_lose(&mut probe, |_| vec![])).unwrap();
+        let mine = text.lines().nth(1).unwrap().to_string();
+        // Another track's ghost, kept after this one's.
+        let other = format!(
+            "g {} 0x00000000000000aa 0 0 timed 00000 900 v1",
+            racer_sim::SIM_EPOCH
+        );
+        let mut g = one_finish();
+        g.load_ghosts(&format!("{text}{other}\n"));
+        assert_eq!(
+            g.ghosts().encode(racer_sim::SIM_EPOCH).lines().nth(2),
+            Some(other.as_str())
+        );
+        start(&mut g);
+        assert!(g.ghost().is_some(), "racing its own ghost");
+        let now = g.ghosts().encode(racer_sim::SIM_EPOCH);
+        assert_eq!(now.lines().nth(1), Some(other.as_str()));
+        assert_eq!(now.lines().nth(2), Some(mine.as_str()), "raced: newest");
     }
 
     #[test]

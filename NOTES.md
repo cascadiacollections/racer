@@ -1361,3 +1361,29 @@ yellow car. Both files now keep another epoch's lines.
 
 The sim is untouched (`ghost.rs` is store and replay code; no hashed state
 moved). The digest stays `0x4e212342b9780fe7`.
+
+## Long-session soak (2026-12-17)
+
+A soak played the core (`app::Game`, the node's real builder and track
+store, every save written to disk) for about 200 game hours with the
+human-like bot driving through the pad stick, and the Godot build headless
+for 35 minutes with a scripted player (menus, pause, focus loss, daily,
+editor). The Godot process was flat (RSS, threads, FDs, object and node
+counts, no orphans; menus idle under 1% CPU). The core was not:
+
+- `TrackCache` kept every track the session built, about 30 KB each, so a
+  long session grew by roughly 2.6 MB per game hour of play.
+  `Game::start_seed` now keeps only the new seed's tracks, today's daily and
+  the editor's FROM SEED road (`forget_tracks`); a dropped track asked for
+  again comes back from the track store.
+- `ghosts.txt` gained a line (about 2.5 KB) for every track ever finished,
+  was rewritten whole at each finish and read whole at launch. The store now
+  keeps at most `ghost::CAPACITY` (200) ghosts of every epoch and mode, least
+  recently kept or raced first in the file; a race against a ghost moves it
+  to the newest end. A file from before the cap reads in its key order and
+  is cut to the last 200 lines.
+
+Left as they are: `stars.txt` (about 30 bytes per finished track, the
+lifetime bank the car colours open from, so it cannot drop lines without a
+banked total) and the run files (one per run, playtest data pulled with
+`just pull-runs`).
