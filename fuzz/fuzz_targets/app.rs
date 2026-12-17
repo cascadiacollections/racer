@@ -5,7 +5,8 @@
 //! drew, keys, pad buttons, stray fingers, the back gesture, frames long and
 //! short, the window resized or gone, the app sent to the background, the
 //! clipboard, a full disk, midnight, and the process killed and started
-//! again from what it had saved. Every frame is drawn, as the node draws it.
+//! again from what it had saved. Every frame with something new in it is
+//! drawn, as the node draws it; of a run of idle frames, the last.
 //!
 //! The game must never panic, and what it writes must be what it reads:
 //! each save is checked against its own reader as it is written, and a
@@ -285,6 +286,25 @@ impl Session {
 
     /// One frame: the events, the tick, what it asked for, and the picture.
     fn frame(&mut self, events: Vec<Event>) {
+        self.step(events);
+        self.draw();
+    }
+
+    /// `n` frames with nothing new in them, the last one drawn. Drawing is
+    /// most of a script's time, and frames in between draw the same screens
+    /// as the frames either side; the buttons a tap aims at come from the
+    /// last.
+    fn pass(&mut self, n: u32) {
+        for _ in 1..n {
+            self.step(Vec::new());
+        }
+        if n > 0 {
+            self.frame(Vec::new());
+        }
+    }
+
+    /// A frame's events, the tick and what it asked for, not drawn.
+    fn step(&mut self, events: Vec<Event>) {
         self.frames += 1;
         self.intents.events = events;
         let demo = self.g.demo();
@@ -306,12 +326,6 @@ impl Session {
             }
         }
         self.apply(fx, 0);
-        self.buttons = screens::frame(&mut self.g, &mut self.canvas, art());
-        assert_eq!(
-            (self.canvas.w, self.canvas.h),
-            (self.g.layout.w, self.g.layout.h)
-        );
-        self.g.set_buttons(self.buttons.clone());
         if let Some(run) = &self.g.run {
             let car = run.race().car();
             assert!(
@@ -319,6 +333,16 @@ impl Session {
                 "{car:?}"
             );
         }
+    }
+
+    /// The picture, and the buttons the next frame's touches go to.
+    fn draw(&mut self) {
+        self.buttons = screens::frame(&mut self.g, &mut self.canvas, art());
+        assert_eq!(
+            (self.canvas.w, self.canvas.h),
+            (self.g.layout.w, self.g.layout.h)
+        );
+        self.g.set_buttons(self.buttons.clone());
     }
 
     fn done(&self) -> bool {
@@ -434,11 +458,7 @@ fuzz_target!(|data: &[u8]| {
         let arg = next();
         match op % 16 {
             // Time passes.
-            0..=2 => {
-                for _ in 0..=arg % 32 {
-                    s.frame(Vec::new());
-                }
-            }
+            0..=2 => s.pass(u32::from(arg % 32) + 1),
             // A tap on a button the last frame drew, held a while or not.
             3..=6 => {
                 if s.buttons.is_empty() {
@@ -450,9 +470,7 @@ fuzz_target!(|data: &[u8]| {
                 let index = i32::from(op >> 4 & 1);
                 s.frame(vec![Event::FingerDown { index, x, y }]);
                 if op % 16 == 6 {
-                    for _ in 0..arg >> 4 {
-                        s.frame(Vec::new());
-                    }
+                    s.pass(u32::from(arg >> 4));
                 }
                 s.frame(vec![Event::FingerUp { index }]);
             }
