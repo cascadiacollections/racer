@@ -103,6 +103,7 @@ use crate::custom::Custom;
 use crate::daily::{self, DailyRecord, Score};
 use crate::editor::store::StoreFile;
 use crate::editor::{Act, Editor, Out};
+use crate::frame::TickClock;
 use crate::haptics::Haptic;
 use crate::input::{bind, pressed, Controls, Event, Intents, SteerRamp};
 use crate::layout::{buffer_size, inset_rows, Layout, H_MIN};
@@ -333,7 +334,8 @@ pub struct Game {
     pub road_note: Option<String>,
     builder: Box<dyn Build>,
     buttons: Vec<Button>,
-    acc: f64,
+    /// Frame time not yet stepped as sim ticks.
+    sim_clock: TickClock,
     /// Builds the player's held direction up to full lock, per sim tick.
     ramp: SteerRamp,
     demo: Option<Demo>,
@@ -477,7 +479,7 @@ impl Game {
             road_note: None,
             builder,
             buttons: Vec::new(),
-            acc: 0.0,
+            sim_clock: TickClock::default(),
             ramp: SteerRamp::default(),
             demo: None,
             window: (0, 0),
@@ -1745,7 +1747,7 @@ impl Game {
         };
         self.ghost_note = None;
         self.road_note = None;
-        self.acc = 0.0;
+        self.sim_clock.reset();
         self.ramp = SteerRamp::default();
         self.touch.release_all();
         if phase == RunPhase::Forking {
@@ -1890,7 +1892,7 @@ impl Game {
         }
         self.mode = Mode::Racing;
         self.paused = false;
-        self.acc = 0.0;
+        self.sim_clock.reset();
         // The fork stepped no ticks, so a steer held into the last finish
         // would still be at full lock: a new race's first press ramps.
         self.ramp = SteerRamp::default();
@@ -2034,10 +2036,9 @@ impl Game {
         let controls = self.controls(i);
         let player = controls.quantise();
         let Some(run) = &mut self.run else { return };
-        self.acc += delta;
+        self.sim_clock.add(delta);
         let mut last = player;
-        while self.acc >= DT {
-            self.acc -= DT;
+        while self.sim_clock.take() {
             let input = match self.demo.as_mut().and_then(|d| d.bot.as_mut()) {
                 Some(bot) => bot.input(run.race()),
                 None => self.ramp.shape(player, controls.left != controls.right),
@@ -4448,44 +4449,79 @@ mod tests {
         assert_eq!(input.steer_level(), 1, "{input:?}");
     }
 
-    #[test]
-    fn the_race_is_the_same_at_30_60_90_and_120_hz() {
-        // Two seconds of play, right then left, at each refresh rate the
-        // phones run: 120 sim ticks a second whatever the frame rate, and
-        // the same race at the end. (At some rates, 144 or 165 Hz, the
-        // summed f64 frame times fall a hair short of a tick boundary, so
-        // that tick runs in the next frame with that frame's keys: the race
-        // is still its log, but the reversal lands a tick earlier.)
-        let mut ends = Vec::new();
-        for hz in [30.0, 60.0, 90.0, 120.0] {
-            let mut g = game(60.0);
-            start(&mut g);
-            let from = g.run.as_ref().unwrap().race().tick();
-            let frames = 2 * hz as usize;
-            for f in 0..frames {
-                let keys = if f < frames / 2 {
-                    vec![K::D]
-                } else {
-                    vec![K::A]
-                };
-                let i = Intents {
-                    keys_held: keys,
-                    window: (1080, 2400),
-                    entropy: 42,
-                    ..Intents::default()
-                };
-                g.tick(1.0 / hz, &i);
-            }
-            let run = g.run.as_ref().unwrap();
-            let ticks = run.race().tick() - from;
-            ends.push((hz, ticks, racer_sim::run::state_hash(run)));
+    /// One second of frames at `hz`, in one of three paces: `Even`, every
+    /// frame `1/hz`; `Uneven`, frames 30% long and short by turns; `Micros`,
+    /// whole microseconds as the engine's clock counts them (6944 and 6945
+    /// at 144 Hz), spread so the second is exact. Each pace sums to one
+    /// second.
+    fn second_of_frames(hz: u32, pace: Pace) -> Vec<f64> {
+        let n = hz as usize;
+        match pace {
+            Pace::Even => vec![1.0 / f64::from(hz); n],
+            Pace::Uneven => (0..n)
+                .map(|f| {
+                    // An odd count leaves the last frame even.
+                    let j = if f + 1 == n && n % 2 == 1 {
+                        1.0
+                    } else if f % 2 == 0 {
+                        1.3
+                    } else {
+                        0.7
+                    };
+                    j / f64::from(hz)
+                })
+                .collect(),
+            Pace::Micros => (0..n as u64)
+                .map(|f| ((f + 1) * 1_000_000 / n as u64 - f * 1_000_000 / n as u64) as f64 / 1e6)
+                .collect(),
         }
-        let (_, tick, hash) = ends[0];
+    }
+
+    #[derive(Debug, Clone, Copy)]
+    enum Pace {
+        Even,
+        Uneven,
+        Micros,
+    }
+
+    #[test]
+    fn the_race_is_the_same_at_every_refresh_rate() {
+        // Two seconds of play, right then left, at each refresh rate phones
+        // and monitors run, with even and uneven frames: 120 sim ticks a
+        // second whatever the frame rate, and the same race at the end. A
+        // tick due on a frame's last instant runs in that frame, with that
+        // frame's keys, so the reversal lands on tick 120 every time. (An
+        // f64 sum of frame times ran such a tick a frame late at 48, 144
+        // and 165 Hz: `frame::TickClock` counts whole units instead.)
+        let mut ends = Vec::new();
+        for hz in [30, 48, 50, 60, 75, 90, 120, 144, 165, 240] {
+            for pace in [Pace::Even, Pace::Uneven, Pace::Micros] {
+                let mut g = game(60.0);
+                start(&mut g);
+                let from = g.run.as_ref().unwrap().race().tick();
+                for keys in [vec![K::D], vec![K::A]] {
+                    for delta in second_of_frames(hz, pace) {
+                        let i = Intents {
+                            keys_held: keys.clone(),
+                            window: (1080, 2400),
+                            entropy: 42,
+                            ..Intents::default()
+                        };
+                        g.tick(delta, &i);
+                    }
+                }
+                let run = g.run.as_ref().unwrap();
+                let ticks = run.race().tick() - from;
+                ends.push((hz, pace, ticks, racer_sim::run::state_hash(run)));
+            }
+        }
+        let (_, _, tick, hash) = ends[0];
         assert_eq!(tick, 2 * racer_sim::TICKS_PER_SEC);
-        assert!(
-            ends.iter().all(|&(_, t, h)| (t, h) == (tick, hash)),
-            "{ends:?}"
-        );
+        let odd: Vec<_> = ends
+            .iter()
+            .filter(|&&(_, _, t, h)| (t, h) != (tick, hash))
+            .collect();
+        assert!(odd.is_empty(), "differ from 30 Hz even: {odd:?}");
     }
 
     #[test]
