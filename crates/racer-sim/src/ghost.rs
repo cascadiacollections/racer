@@ -39,6 +39,14 @@
 //! to its recorded finishing tick is rejected when it is raced
 //! ([`GhostRun::new`]).
 //!
+//! Lines are in the order the ghosts were last kept or raced against, the
+//! oldest first, and a store holds at most [`CAPACITY`] of them (of every
+//! epoch and mode): a new one past that drops the one least recently used.
+//! Every run is a new seed, so without a cap the file grew by a line (about
+//! 2.5 KB) for each track ever finished, was rewritten whole at every
+//! finish, and was read whole into memory at launch. A file from before the
+//! cap, in key order, is read oldest-first in that order and cut to the cap.
+//!
 //! # Another epoch's ghosts
 //!
 //! A line from another [`crate::SIM_EPOCH`] is not raced as it stands: its
@@ -65,6 +73,12 @@ use crate::upgrade::{Loadout, Upgrade, UPGRADES};
 /// Version of the ghost file, the header's second token. Version 1 (no
 /// mode on a line, every ghost timed) is still read.
 pub const GHOST_FILE: u32 = 2;
+
+/// The most ghosts a store keeps, this epoch's and other epochs' together.
+/// At about 2.5 KB a line, the file stays near half a megabyte. A track
+/// raced again moves to the newest end, so the tracks a player keeps coming
+/// back to (today's daily, a course, a seed retried) are the last to go.
+pub const CAPACITY: usize = 200;
 
 /// A track's identity: `(run_seed, index, branch)`.
 pub type TrackKey = (u64, u32, u8);
@@ -139,6 +153,10 @@ pub struct GhostStore {
     /// Another epoch's ghost per key and mode, with that epoch: the latest
     /// epoch's, and of one epoch the fastest. Never raced as it stands.
     older: BTreeMap<(TrackKey, Mode), (u32, Ghost)>,
+    /// Every key and mode in `best` or `older` (never both), least
+    /// recently kept or raced first: the file's line order, and the
+    /// eviction order past [`CAPACITY`].
+    order: Vec<(TrackKey, Mode)>,
 }
 
 /// What [`GhostStore::carry`] did with another epoch's ghost.
@@ -190,8 +208,26 @@ impl GhostStore {
             _ => {
                 self.best.insert((key, mode), g);
                 self.older.remove(&(key, mode));
+                self.touch(key, mode);
                 true
             }
+        }
+    }
+
+    /// Mark the ghost for `key` in `mode`, of any epoch, as just used: the
+    /// game calls it when a race starts against it, so the store keeps it
+    /// past ghosts of tracks not raced since. Nothing if there is none.
+    /// The new order is written with the next save.
+    pub fn touch(&mut self, key: TrackKey, mode: Mode) {
+        if !self.best.contains_key(&(key, mode)) && !self.older.contains_key(&(key, mode)) {
+            return;
+        }
+        self.order.retain(|&k| k != (key, mode));
+        self.order.push((key, mode));
+        while self.order.len() > CAPACITY {
+            let gone = self.order.remove(0);
+            self.best.remove(&gone);
+            self.older.remove(&gone);
         }
     }
 
@@ -213,9 +249,13 @@ impl GhostStore {
         match Ghost::of(&race, old.loadout) {
             Some(g) => {
                 self.best.insert((key, mode), g);
+                self.touch(key, mode);
                 Carry::Kept(Box::new(race))
             }
-            None => Carry::Dropped,
+            None => {
+                self.order.retain(|&k| k != (key, mode));
+                Carry::Dropped
+            }
         }
     }
 
@@ -226,21 +266,21 @@ impl GhostStore {
             Some((e, old)) if *e > epoch || (*e == epoch && old.ticks <= g.ticks) => {}
             _ => {
                 self.older.insert((key, mode), (epoch, g));
+                self.touch(key, mode);
             }
         }
     }
 
-    /// The text form (module docs): every ghost under `epoch`, then each
-    /// older ghost under its own epoch, unless this epoch already has a
-    /// ghost for its key and mode. Ordered by key, so the same store always
-    /// writes the same bytes.
+    /// The text form (module docs): each ghost of this epoch under `epoch`
+    /// and each older ghost under its own, least recently used first, so
+    /// the same store always writes the same bytes and reads back in the
+    /// same order.
     pub fn encode(&self, epoch: u32) -> String {
         let mut out = format!("racer-ghosts {GHOST_FILE}\n");
-        for (&(key, mode), g) in &self.best {
-            push_line(&mut out, epoch, key, mode, g);
-        }
-        for (&(key, mode), (e, g)) in &self.older {
-            if !self.best.contains_key(&(key, mode)) {
+        for &(key, mode) in &self.order {
+            if let Some(g) = self.best.get(&(key, mode)) {
+                push_line(&mut out, epoch, key, mode, g);
+            } else if let Some((e, g)) = self.older.get(&(key, mode)) {
                 push_line(&mut out, *e, key, mode, g);
             }
         }
@@ -575,13 +615,89 @@ mod tests {
             }
         ));
         let text = s.encode(3);
-        assert!(text.starts_with("racer-ghosts 2\ng 3 0x0000000000000007 0 0 free 00000 900 v1\n"));
+        // Oldest first: the order they were kept in, not key order.
         assert!(
-            text.contains("g 3 0x00000000deadbeef 2 1 timed 01010 "),
+            text.starts_with("racer-ghosts 2\ng 3 0x00000000deadbeef 2 1 timed 01010 "),
             "{text}"
         );
+        assert!(text.ends_with("\ng 3 0x0000000000000007 0 0 free 00000 900 v1\n"));
         assert_eq!(GhostStore::decode(&text, 3), s);
         assert_eq!(GhostStore::decode(&text, 3).encode(3), text);
+    }
+
+    /// A ghost with nothing in its log, finishing at `ticks`.
+    fn bare(ticks: u32) -> Ghost {
+        Ghost {
+            loadout: Loadout::BASE,
+            ticks,
+            log: vec![],
+        }
+    }
+
+    #[test]
+    fn the_store_keeps_the_most_recently_used_ghosts_up_to_its_capacity() {
+        let mut s = GhostStore::new();
+        let n = CAPACITY as u64 + 50;
+        for seed in 0..n {
+            assert!(s.offer((seed, 0, 0), Mode::Timed, bare(900)));
+            if seed == 3 {
+                // Seed 1 is raced again: now newer than seed 3.
+                s.touch((1, 0, 0), Mode::Timed);
+            }
+            // Seed 2 is beaten every time a track is finished: always new.
+            if seed > 2 {
+                let t = 900 - seed as u32;
+                assert!(s.offer((2, 0, 0), Mode::Timed, bare(t)));
+            }
+            assert!(s.len() <= CAPACITY);
+        }
+        assert_eq!(s.len(), CAPACITY);
+        assert!(s.get((2, 0, 0), Mode::Timed).is_some(), "kept on improving");
+        assert!(s.get((n - 1, 0, 0), Mode::Timed).is_some(), "the newest");
+        assert!(s.get((0, 0, 0), Mode::Timed).is_none(), "the oldest went");
+        assert!(s.get((1, 0, 0), Mode::Timed).is_none(), "raced, then left");
+        // The first CAPACITY - 1 seeds after 2's, and 2.
+        let first_kept = n - (CAPACITY as u64 - 1);
+        assert!(s.get((first_kept - 1, 0, 0), Mode::Timed).is_none());
+        assert!(s.get((first_kept, 0, 0), Mode::Timed).is_some());
+        // Touching a ghost that is not there changes nothing.
+        let before = s.clone();
+        s.touch((u64::MAX, 9, 9), Mode::Free);
+        assert_eq!(s, before);
+        // The order survives the file, so the next eviction is the same.
+        let text = s.encode(3);
+        assert_eq!(text.lines().count(), CAPACITY + 1);
+        let mut read = GhostStore::decode(&text, 3);
+        assert_eq!(read, s);
+        read.touch((first_kept, 0, 0), Mode::Timed);
+        assert!(read.offer((n, 0, 0), Mode::Timed, bare(900)));
+        assert!(
+            read.get((first_kept, 0, 0), Mode::Timed).is_some(),
+            "touched"
+        );
+        assert!(read.get((first_kept + 1, 0, 0), Mode::Timed).is_none());
+    }
+
+    #[test]
+    fn a_file_past_the_capacity_is_read_down_to_it_with_other_epochs_counted() {
+        // An older build wrote every ghost it ever kept, in key order.
+        let mut big = String::from("racer-ghosts 2\n");
+        for seed in 0..(CAPACITY as u64 * 3) {
+            let epoch = if seed % 2 == 0 { 3 } else { 2 };
+            push_line(&mut big, epoch, (seed, 0, 0), Mode::Timed, &bare(900));
+        }
+        let read = GhostStore::decode(&big, 3);
+        assert_eq!(read.len() + read.older_len(), CAPACITY);
+        assert!(matches!(
+            GhostStore::classify(&big, 3),
+            GhostText::Clean(c) if c == read
+        ));
+        // The last lines of the file are the ones kept.
+        let last = CAPACITY as u64 * 3 - 1;
+        assert!(read
+            .encode(3)
+            .ends_with(&format!("g 2 {last:#018x} 0 0 timed 00000 900 v1\n")));
+        assert_eq!(read.encode(3).lines().count(), CAPACITY + 1);
     }
 
     #[test]
@@ -704,8 +820,9 @@ mod tests {
             .encode(4)
             .replacen("racer-ghosts 2", "racer-ghosts 1", 1)
             .replace(" timed ", " ");
+        assert!(v1.starts_with("racer-ghosts 1\ng 4 "), "{v1}");
         assert!(
-            v1.starts_with("racer-ghosts 1\ng 4 0x0000000000000007 0 0 01010 900 v1\n"),
+            v1.ends_with("\ng 4 0x0000000000000007 0 0 01010 900 v1\n"),
             "{v1}"
         );
         let read = GhostStore::decode(&v1, 4);
@@ -929,7 +1046,8 @@ mod tests {
         let both = format!(
             "{}{}\n",
             e3.encode(3),
-            old.encode(1).lines().nth(2).unwrap()
+            // `key`'s line: it was kept first.
+            old.encode(1).lines().nth(1).unwrap()
         );
         let read = GhostStore::decode(&both, 4);
         assert_eq!(read.older_len(), 1);

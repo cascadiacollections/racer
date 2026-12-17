@@ -112,6 +112,23 @@ impl TrackCache {
     pub fn get(&self, run_seed: u64, index: u32, branch: u8) -> Option<Arc<Track>> {
         self.built.get(&(run_seed, index, branch)).cloned()
     }
+
+    /// Keep only the tracks whose key `keep` holds for. A long session
+    /// calls this between runs, or the cache holds every track it ever
+    /// built; a dropped track asked for again is built (or read) again.
+    pub fn retain(&mut self, mut keep: impl FnMut((u64, u32, u8)) -> bool) {
+        self.built.retain(|&k, _| keep(k));
+    }
+
+    /// How many tracks it holds.
+    pub fn len(&self) -> usize {
+        self.built.len()
+    }
+
+    /// Whether it holds none.
+    pub fn is_empty(&self) -> bool {
+        self.built.is_empty()
+    }
 }
 
 impl Tracks for TrackCache {
