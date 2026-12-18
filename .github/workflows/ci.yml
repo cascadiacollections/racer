@@ -644,6 +644,15 @@ jobs:
           test -s build/racer.apk
           cp build/racer.apk dist/Racer-android-arm64.apk
           ls -l dist
+      - name: Check Android assets for Cargo fingerprints
+        run: |
+          for apk in dist/*.apk; do
+            unzip -Z1 "$apk" > "$RUNNER_TEMP/apk-entries.txt"
+            if grep -E '^assets/target/.*/build/.*/fingerprint/.*[.]json$' "$RUNNER_TEMP/apk-entries.txt"; then
+              echo "::error::$apk contains Cargo build metadata"
+              exit 1
+            fi
+          done
       # The certificate digest decides whether this APK installs over an
       # existing one; print it so a key mix-up is visible in the log. The
       # manifest must name the device_power plugin, or the Kotlin AAR was not
