@@ -13,3 +13,8 @@ extend-ignore-re = ['"[0-9A-Z]{30,}"', '\b[0-9a-f]{16,}\b']
 hander = "hander"
 # Apple's Unique Device Identifier, not a misspelt UUID.
 UDID = "UDID"
+# Anthropic's Rattle language and its AnTT proof assistant.
+Rattle = "Rattle"
+rattle = "rattle"
+AnTT = "AnTT"
+antt = "antt"
