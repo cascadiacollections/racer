@@ -184,6 +184,13 @@ The race is felt as well as heard: a tap at each gate, a pulse for a boost
 and a heavy one for a spin, on the phone or on a pad that rumbles. Settings
 turns **Vibration** off; that choice is saved too.
 
+**Shake to report** is a separate Settings switch (not the vibration
+**SHAKE**). Debug and TestFlight builds start with it on; a store release
+starts with it off. A shake, or **REPORT A PROBLEM**, pauses a live race
+and asks first. The report stays on the device until you copy it or open a
+GitHub issue; a screenshot is saved at `user://bug_report.png` so you can
+attach it yourself. Nothing is sent automatically.
+
 The throttle is automatic. Keys and the original touch buttons ramp the steering to full lock
 over 200 ms, so a tap is a nudge; the stick is not ramped. On a phone the pads
 sit above Android's gesture area. Every device quantises to the same one byte

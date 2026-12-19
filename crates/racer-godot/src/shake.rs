@@ -1,0 +1,244 @@
+//! Shake-to-report detection from the accelerometer.
+//!
+//! Engine-free: the node feeds [`Input::get_accelerometer`] samples in, and
+//! this module never talks to the sim. Gravity is removed with a high-pass
+//! (a slow low-pass of the raw sample, subtracted), so a tilt or a pocket
+//! rest does not count. A shake is several direction reversals of the
+//! leftover linear acceleration, each above [`THRESHOLD`], inside
+//! [`WINDOW`] seconds, then a [`COOLDOWN`] so one gesture is one report.
+//!
+//! Nothing here is logged, saved, or mixed into a replay.
+
+/// Linear acceleration, m/s², a peak must reach after gravity is removed.
+pub const THRESHOLD: f32 = 12.0;
+/// Drop below this to end a peak, so noise around [`THRESHOLD`] is one peak.
+pub const RELEASE: f32 = 6.0;
+/// Seconds the reversals must land in.
+pub const WINDOW: f32 = 0.5;
+/// Direction reversals required inside [`WINDOW`]. Three is a back-and-forth
+/// shake, not a single bump.
+pub const REVERSALS: u8 = 3;
+/// Seconds after a trigger during which another shake is ignored.
+pub const COOLDOWN: f32 = 2.5;
+/// Time constant of the gravity low-pass, seconds. Slow enough that a tilt
+/// is absorbed, fast enough that a shake is not.
+const GRAVITY_TAU: f32 = 0.4;
+/// Shortest gap between peaks, seconds. Two samples of the same swing are
+/// one peak.
+const MIN_PEAK_GAP: f32 = 0.04;
+
+/// Running shake detector. One per node; feed every frame.
+#[derive(Clone, Debug)]
+pub struct Detector {
+    gravity: [f32; 3],
+    primed: bool,
+    time: f32,
+    in_peak: bool,
+    last_peak: f32,
+    last_sign: i8,
+    reversals: u8,
+    window_start: f32,
+    cooldown_until: f32,
+}
+
+impl Default for Detector {
+    fn default() -> Self {
+        Self {
+            gravity: [0.0; 3],
+            primed: false,
+            time: 0.0,
+            in_peak: false,
+            last_peak: -1.0,
+            last_sign: 0,
+            reversals: 0,
+            window_start: 0.0,
+            cooldown_until: 0.0,
+        }
+    }
+}
+
+impl Detector {
+    /// A detector at rest.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Feed one accelerometer sample (`x, y, z` in m/s²) and the frame's
+    /// length. `true` once, on the frame a shake completes.
+    pub fn feed(&mut self, sample: [f32; 3], dt: f32) -> bool {
+        let dt = if dt.is_finite() {
+            dt.clamp(0.001, 0.1)
+        } else {
+            0.016
+        };
+        self.time += dt;
+        if !sample.iter().all(|v| v.is_finite()) {
+            return false;
+        }
+        if !self.primed {
+            // First sample is treated as gravity, so launch does not look
+            // like a jolt of 1 g.
+            self.gravity = sample;
+            self.primed = true;
+            return false;
+        }
+        let alpha = dt / (GRAVITY_TAU + dt);
+        for (g, s) in self.gravity.iter_mut().zip(sample) {
+            *g += alpha * (s - *g);
+        }
+        let linear = [
+            sample[0] - self.gravity[0],
+            sample[1] - self.gravity[1],
+            sample[2] - self.gravity[2],
+        ];
+        let mag = (linear[0] * linear[0] + linear[1] * linear[1] + linear[2] * linear[2]).sqrt();
+        if self.in_peak {
+            if mag < RELEASE {
+                self.in_peak = false;
+            }
+            return false;
+        }
+        if mag < THRESHOLD || self.time < self.cooldown_until {
+            return false;
+        }
+        if self.time - self.last_peak < MIN_PEAK_GAP {
+            return false;
+        }
+        self.in_peak = true;
+        self.last_peak = self.time;
+        let sign = dominant_sign(linear);
+        if self.last_sign != 0 && self.time - self.window_start <= WINDOW {
+            if sign != self.last_sign {
+                self.reversals = self.reversals.saturating_add(1);
+            }
+        } else {
+            self.reversals = 0;
+            self.window_start = self.time;
+        }
+        self.last_sign = sign;
+        if self.reversals >= REVERSALS && self.time - self.window_start <= WINDOW {
+            self.cooldown_until = self.time + COOLDOWN;
+            self.reversals = 0;
+            self.last_sign = 0;
+            self.window_start = self.time;
+            return true;
+        }
+        false
+    }
+}
+
+/// Sign of the axis with the largest absolute linear acceleration.
+fn dominant_sign(linear: [f32; 3]) -> i8 {
+    let mut axis = 0;
+    let mut best = linear[0].abs();
+    for (i, v) in linear.iter().enumerate().skip(1) {
+        if v.abs() > best {
+            best = v.abs();
+            axis = i;
+        }
+    }
+    if linear[axis] >= 0.0 {
+        1
+    } else {
+        -1
+    }
+}
+
+/// Whether shake-to-report starts on when the player has not saved a choice.
+/// Debug builds and iOS TestFlight (`sandboxReceipt`) default on; a store
+/// release defaults off.
+pub fn default_enabled(debug_build: bool, testflight: bool) -> bool {
+    debug_build || testflight
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const DT: f32 = 1.0 / 60.0;
+    const REST: [f32; 3] = [0.0, -9.81, 0.0];
+
+    fn feed_n(d: &mut Detector, sample: [f32; 3], n: usize) -> bool {
+        let mut hit = false;
+        for _ in 0..n {
+            hit |= d.feed(sample, DT);
+        }
+        hit
+    }
+
+    fn shake_once(d: &mut Detector) -> bool {
+        // Alternate ±X well above the threshold, four peaks: three reversals.
+        let mut hit = false;
+        for i in 0..8 {
+            let x = if i % 2 == 0 { 22.0 } else { -22.0 };
+            // Peak, then a couple of rest frames so hysteresis releases.
+            hit |= d.feed([x, -9.81, 0.0], DT);
+            hit |= feed_n(d, REST, 4);
+        }
+        hit
+    }
+
+    #[test]
+    fn gravity_and_tilt_do_not_trigger() {
+        let mut d = Detector::new();
+        assert!(!feed_n(&mut d, REST, 120), "resting on gravity");
+        // Slow tilt from Y towards X over two seconds.
+        for i in 0..120 {
+            let t = i as f32 / 119.0;
+            let sample = [-9.81 * t, -9.81 * (1.0 - t), 0.0];
+            assert!(!d.feed(sample, DT), "tilt at step {i}");
+        }
+        // Walking-scale bob of a few m/s².
+        for i in 0..90 {
+            let y = -9.81 + if i % 10 < 5 { 2.5 } else { -2.5 };
+            assert!(!d.feed([0.4, y, 0.2], DT), "walk at step {i}");
+        }
+    }
+
+    #[test]
+    fn a_single_bump_does_not_trigger() {
+        let mut d = Detector::new();
+        feed_n(&mut d, REST, 30);
+        assert!(!d.feed([24.0, -9.81, 0.0], DT));
+        assert!(!feed_n(&mut d, REST, 40));
+    }
+
+    #[test]
+    fn several_reversals_inside_the_window_trigger() {
+        let mut d = Detector::new();
+        feed_n(&mut d, REST, 30);
+        assert!(shake_once(&mut d), "a back-and-forth shake");
+    }
+
+    #[test]
+    fn reversals_spread_past_the_window_do_not_trigger() {
+        let mut d = Detector::new();
+        feed_n(&mut d, REST, 30);
+        // One reversal every 0.3 s: three of them take longer than WINDOW.
+        let mut hit = false;
+        for i in 0..4 {
+            let x = if i % 2 == 0 { 22.0 } else { -22.0 };
+            hit |= d.feed([x, -9.81, 0.0], DT);
+            hit |= feed_n(&mut d, REST, 18);
+        }
+        assert!(!hit);
+    }
+
+    #[test]
+    fn cooldown_blocks_a_second_shake_then_allows_one() {
+        let mut d = Detector::new();
+        feed_n(&mut d, REST, 30);
+        assert!(shake_once(&mut d));
+        assert!(!shake_once(&mut d), "still in cooldown");
+        feed_n(&mut d, REST, (COOLDOWN / DT) as usize + 5);
+        assert!(shake_once(&mut d), "after cooldown");
+    }
+
+    #[test]
+    fn default_is_on_for_debug_and_testflight_only() {
+        assert!(default_enabled(true, false));
+        assert!(default_enabled(false, true));
+        assert!(default_enabled(true, true));
+        assert!(!default_enabled(false, false));
+    }
+}

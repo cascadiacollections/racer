@@ -40,6 +40,18 @@ pub enum Action {
     ToggleCalm,
     /// SETTINGS: the next unlocked car colour. Stars are not spent.
     CycleCar,
+    /// SETTINGS: shake-to-report on or off. Saved. Not the vibration SHAKE.
+    ToggleShakeReport,
+    /// SETTINGS: open the report confirmation, same as a shake.
+    ReportProblem,
+    /// Confirmation: open the report screen.
+    ConfirmReport,
+    /// Confirmation: dismiss and resume if the shake paused the race.
+    CancelReport,
+    /// Report screen: open a prefilled GitHub issue, or copy and open.
+    OpenIssue,
+    /// Report screen: leave the overlay.
+    CloseReport,
     CloseSettings,
     Left,
     Right,

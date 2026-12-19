@@ -44,7 +44,7 @@ pub const REQUIRED: &[&str] = &[
     "Time",
     // Reached without being named: the scene tree and window the node lives
     // in (`get_tree`, `get_window`, `make_input_local`) and what the texture
-    // is drawn as.
+    // is drawn as. The viewport is read for the bug-report screenshot.
     "SceneTree",
     "Viewport",
     "Window",

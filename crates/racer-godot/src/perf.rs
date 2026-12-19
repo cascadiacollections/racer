@@ -162,6 +162,20 @@ pub mod device {
         }
     }
 
+    /// Whether this iOS install is TestFlight (or another sandbox): the
+    /// App Store receipt file is named `sandboxReceipt`. `false` off iOS,
+    /// and when the receipt URL is missing.
+    pub fn testflight() -> bool {
+        #[cfg(target_os = "ios")]
+        {
+            apple::sandbox_receipt()
+        }
+        #[cfg(not(target_os = "ios"))]
+        {
+            false
+        }
+    }
+
     /// How to leave the process. iOS ignores `SceneTree::quit`, and
     /// `std::process::exit` aborts there (`exit_now`).
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -274,6 +288,62 @@ pub mod device {
             // SAFETY: a plain query with no arguments (iOS 13+).
             let bytes = unsafe { os_proc_available_memory() };
             (bytes > 0).then_some(bytes as u64)
+        }
+
+        /// `[[[NSBundle mainBundle] appStoreReceiptURL] lastPathComponent]`
+        /// equals `sandboxReceipt`. Same Objective-C runtime path as
+        /// [`thermal_state`]: no plugin, no extra frameworks beyond
+        /// Foundation, which Godot already links.
+        #[cfg(target_os = "ios")]
+        pub fn sandbox_receipt() -> bool {
+            // SAFETY: transmute to `+[NSBundle mainBundle]` (id, SEL) -> id.
+            let send_id: unsafe extern "C" fn(Id, Sel) -> Id =
+                unsafe { std::mem::transmute(objc_msgSend as unsafe extern "C" fn()) };
+            // SAFETY: transmute to `-[NSString UTF8String]` (id, SEL) ->
+            // const char *.
+            let send_utf8: unsafe extern "C" fn(Id, Sel) -> *const c_char =
+                unsafe { std::mem::transmute(objc_msgSend as unsafe extern "C" fn()) };
+
+            // SAFETY: a NUL-terminated C string literal; nil if missing.
+            let class = unsafe { objc_getClass(c"NSBundle".as_ptr()) };
+            if class.is_null() {
+                return false;
+            }
+            // SAFETY: interned selector.
+            let main_bundle = unsafe { sel_registerName(c"mainBundle".as_ptr()) };
+            // SAFETY: `class` is NSBundle and `mainBundle` is a class method
+            // with this signature. The result is not owned.
+            let bundle = unsafe { send_id(class, main_bundle) };
+            if bundle.is_null() {
+                return false;
+            }
+            // SAFETY: interned selector.
+            let receipt_url = unsafe { sel_registerName(c"appStoreReceiptURL".as_ptr()) };
+            // SAFETY: `bundle` is NSBundle; `appStoreReceiptURL` returns an
+            // NSURL or nil. Not owned.
+            let url = unsafe { send_id(bundle, receipt_url) };
+            if url.is_null() {
+                return false;
+            }
+            // SAFETY: interned selector.
+            let last = unsafe { sel_registerName(c"lastPathComponent".as_ptr()) };
+            // SAFETY: `url` is NSURL; `lastPathComponent` returns NSString
+            // or nil. Not owned.
+            let name = unsafe { send_id(url, last) };
+            if name.is_null() {
+                return false;
+            }
+            // SAFETY: interned selector.
+            let utf8 = unsafe { sel_registerName(c"UTF8String".as_ptr()) };
+            // SAFETY: `name` is NSString; UTF8String is valid until the
+            // autorelease pool drains, which is after this comparison.
+            let ptr = unsafe { send_utf8(name, utf8) };
+            if ptr.is_null() {
+                return false;
+            }
+            // SAFETY: UTF8String returns a NUL-terminated C string.
+            let bytes = unsafe { std::ffi::CStr::from_ptr(ptr) }.to_bytes();
+            bytes == b"sandboxReceipt"
         }
     }
 }

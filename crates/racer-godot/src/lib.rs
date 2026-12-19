@@ -15,6 +15,7 @@
 //! adapter    game           the one Godot node (Racer): engine events in, effects out
 //! core       app            modes, the run, pause, DEMO (engine-free)
 //!            crash          panic report (engine-free); the hook is installed in lib
+//!            shake, report  shake-to-report detection and the offline bug report
 //!            audio          which sounds play, from the sim's state
 //!            daily          the daily run: its day, seed, tracks and record
 //!            input, touch   bindings and quantisation; on-screen buttons
@@ -60,9 +61,11 @@ pub mod progress;
 pub mod project;
 pub mod raster;
 pub mod render;
+pub mod report;
 pub mod scenery;
 pub mod screens;
 pub mod season;
+pub mod shake;
 pub mod sprites;
 pub mod stars;
 pub mod tier;

@@ -28,6 +28,12 @@ pub fn frame(g: &mut Game, c: &mut Canvas, art: &Art) -> Vec<Button> {
     if g.broken() {
         return crash_screen(g, c, &l);
     }
+    if g.bug_confirm() {
+        return bug_confirm(c, &l);
+    }
+    if g.bug_report_open() {
+        return bug_report(g, c, &l);
+    }
     if g.settings {
         return settings(g, c, &l);
     }
@@ -55,13 +61,13 @@ fn settings_button(c: &mut Canvas, out: &mut Vec<Button>) {
 fn settings(g: &Game, c: &mut Canvas, l: &Layout) -> Vec<Button> {
     c.set_palette(&COLOURS);
     c.fill(INK);
-    banner(c, l.w / 2, 24, "SETTINGS", WHITE, 3);
-    c.text_centred(l.w / 2, 62, "DRIVING CONTROLS", ICE, 1);
+    banner(c, l.w / 2, 14, "SETTINGS", WHITE, 2);
+    c.text_centred(l.w / 2, 36, "DRIVING CONTROLS", ICE, 1);
     let mut out = Vec::new();
     labelled(
         c,
         &mut out,
-        Rect::new(10, 76, l.w - 20, 34),
+        Rect::new(10, 46, l.w - 20, 26),
         if g.modern_touch {
             "ONE THUMB  ON"
         } else {
@@ -70,30 +76,14 @@ fn settings(g: &Game, c: &mut Canvas, l: &Layout) -> Vec<Button> {
         Action::ToggleControls,
         true,
     );
-    if g.modern_touch {
-        // The pad under the road, with its marker following the thumb. Off,
-        // the road has the whole screen.
-        labelled(
-            c,
-            &mut out,
-            Rect::new(10, 190, l.w - 20, 30),
-            if g.touch_pad {
-                "TOUCH PAD  ON"
-            } else {
-                "TOUCH PAD  OFF"
-            },
-            Action::TogglePad,
-            false,
-        );
-    }
     for (y, text) in if g.modern_touch {
         [
-            (120, "DRAG LEFT / RIGHT TO STEER"),
-            (134, "PUSH UP TO DRIFT"),
-            (148, "PULL DOWN TO BRAKE"),
-            (162, "CENTRE TO ACCELERATE"),
+            (78, "DRAG LEFT / RIGHT TO STEER"),
+            (88, "PUSH UP TO DRIFT"),
+            (98, "PULL DOWN TO BRAKE"),
+            (108, "CENTRE TO ACCELERATE"),
             (
-                176,
+                118,
                 if g.touch_pad {
                     "TOUCH DOWN ANYWHERE BELOW HUD"
                 } else {
@@ -103,22 +93,38 @@ fn settings(g: &Game, c: &mut Canvas, l: &Layout) -> Vec<Button> {
         ]
     } else {
         [
-            (120, "ORIGINAL TOUCH BUTTONS"),
-            (134, "LEFT / RIGHT STEER"),
-            (148, "HOLD BRAKE TO SLOW"),
-            (162, "HOLD DRIFT THROUGH A TURN"),
-            (176, "KEYBOARD AND PAD ALSO WORK"),
+            (78, "ORIGINAL TOUCH BUTTONS"),
+            (88, "LEFT / RIGHT STEER"),
+            (98, "HOLD BRAKE TO SLOW"),
+            (108, "HOLD DRIFT THROUGH A TURN"),
+            (118, "KEYBOARD AND PAD ALSO WORK"),
         ]
     } {
         c.text_centred(l.w / 2, y, text, WHITE, 1);
     }
+    if g.modern_touch {
+        // The pad under the road, with its marker following the thumb. Off,
+        // the road has the whole screen.
+        labelled_small(
+            c,
+            &mut out,
+            Rect::new(10, 130, l.w - 20, 16),
+            if g.touch_pad {
+                "TOUCH PAD  ON"
+            } else {
+                "TOUCH PAD  OFF"
+            },
+            Action::TogglePad,
+        );
+    }
     // One row: the short phone has no spare column under this. Vibration
-    // and sound are separate. Mute does not turn the taps off.
+    // and sound are separate. Mute does not turn the taps off. SHAKE is
+    // vibration; shake-to-report is the row below.
     let row_w = (l.w - 24) / 2;
     labelled(
         c,
         &mut out,
-        Rect::new(10, 224, row_w, 28),
+        Rect::new(10, 150, row_w, 24),
         if g.haptics { "SHAKE ON" } else { "SHAKE OFF" },
         Action::ToggleHaptics,
         false,
@@ -126,34 +132,121 @@ fn settings(g: &Game, c: &mut Canvas, l: &Layout) -> Vec<Button> {
     labelled(
         c,
         &mut out,
-        Rect::new(14 + row_w, 224, row_w, 28),
+        Rect::new(14 + row_w, 150, row_w, 24),
         if g.sound_on { "SOUND ON" } else { "SOUND OFF" },
         Action::ToggleSound,
         false,
     );
-    // Two short plates under the switches, above DONE on the short phone.
-    // The colour word, then CALM: bats and the low-time colour hold still.
+    // Two short plates under the switches. The colour word, then CALM:
+    // bats and the low-time colour hold still.
     let plate = (l.w - 24) / 2;
     labelled_small(
         c,
         &mut out,
-        Rect::new(10, 254, plate, 14),
+        Rect::new(10, 178, plate, 14),
         g.livery.label(),
         Action::CycleCar,
     );
     labelled_small(
         c,
         &mut out,
-        Rect::new(14 + plate, 254, plate, 14),
+        Rect::new(14 + plate, 178, plate, 14),
         if g.calm { "CALM ON" } else { "CALM OFF" },
         Action::ToggleCalm,
+    );
+    labelled_small(
+        c,
+        &mut out,
+        Rect::new(10, 196, l.w - 20, 16),
+        if g.shake_to_report {
+            "SHAKE TO REPORT ON"
+        } else {
+            "SHAKE TO REPORT OFF"
+        },
+        Action::ToggleShakeReport,
+    );
+    labelled_small(
+        c,
+        &mut out,
+        Rect::new(10, 216, l.w - 20, 16),
+        "REPORT A PROBLEM",
+        Action::ReportProblem,
     );
     labelled(
         c,
         &mut out,
-        Rect::new(30, l.bottom() - 50, l.w - 60, 34),
+        Rect::new(30, l.bottom() - 42, l.w - 60, 28),
         "DONE",
         Action::CloseSettings,
+        false,
+    );
+    out
+}
+
+/// Accidental shake: pause already happened, ask before a report.
+fn bug_confirm(c: &mut Canvas, l: &Layout) -> Vec<Button> {
+    c.set_palette(&COLOURS);
+    c.fill(INK);
+    let cx = l.w / 2;
+    banner(c, cx, 40, "REPORT A PROBLEM?", WHITE, 2);
+    c.text_centred(cx, 72, "THE RACE IS PAUSED", ICE, 1);
+    c.text_centred(cx, 84, "NOTHING IS SENT", ICE, 1);
+    let mut out = Vec::new();
+    labelled(
+        c,
+        &mut out,
+        Rect::new(12, 120, l.w - 24, 36),
+        "REPORT",
+        Action::ConfirmReport,
+        true,
+    );
+    labelled(
+        c,
+        &mut out,
+        Rect::new(12, 164, l.w - 24, 36),
+        "CANCEL",
+        Action::CancelReport,
+        false,
+    );
+    out
+}
+
+/// Offline report: copy, open GitHub, screenshot path for a manual attach.
+fn bug_report(g: &Game, c: &mut Canvas, l: &Layout) -> Vec<Button> {
+    c.set_palette(&COLOURS);
+    c.fill(INK);
+    let cx = l.w / 2;
+    banner(c, cx, 20, "REPORT A PROBLEM", WHITE, 2);
+    c.text_centred(cx, 48, "NOTHING WAS SENT", ICE, 1);
+    c.text_centred(cx, 64, "SCREENSHOT SAVED AT", ICE, 1);
+    c.text_centred(cx, 76, crate::report::SCREENSHOT_PATH, WHITE, 1);
+    c.text_centred(cx, 92, "ATTACH IT IF YOU WANT", ICE, 1);
+    if let Some(note) = g.bug_note() {
+        banner(c, cx, 108, note, YELLOW, 1);
+    }
+    let mut out = Vec::new();
+    labelled(
+        c,
+        &mut out,
+        Rect::new(12, 128, l.w - 24, 32),
+        "COPY REPORT",
+        Action::CopyReport,
+        true,
+    );
+    labelled(
+        c,
+        &mut out,
+        Rect::new(12, 166, l.w - 24, 32),
+        "OPEN GITHUB ISSUE",
+        Action::OpenIssue,
+        false,
+    );
+    labelled(
+        c,
+        &mut out,
+        Rect::new(12, 204, l.w - 24, 32),
+        "DONE",
+        Action::CloseReport,
         false,
     );
     out
@@ -1351,6 +1444,23 @@ mod tests {
         assert!(has(&b, Action::ToggleSound) && has(&b, Action::ToggleHaptics));
         assert!(has(&b, Action::CycleCar));
         assert!(has(&b, Action::ToggleCalm));
+        assert!(has(&b, Action::ToggleShakeReport));
+        assert!(has(&b, Action::ReportProblem));
+        let shake_report = b
+            .iter()
+            .find(|x| x.action == Action::ToggleShakeReport)
+            .unwrap();
+        let report_btn = b
+            .iter()
+            .find(|x| x.action == Action::ReportProblem)
+            .unwrap();
+        assert!(shake_report.rect.y + shake_report.rect.h <= report_btn.rect.y);
+        let shake_w = crate::font::small_width("SHAKE TO REPORT OFF") as i32;
+        assert!(
+            shake_w <= shake_report.rect.w - 8,
+            "SHAKE TO REPORT OFF is {shake_w}px in a {}px plate",
+            shake_report.rect.w
+        );
         let car = b.iter().find(|x| x.action == Action::CycleCar).unwrap();
         let calm = b.iter().find(|x| x.action == Action::ToggleCalm).unwrap();
         assert!(car.rect.y + car.rect.h <= g.layout.bottom());
@@ -1378,6 +1488,30 @@ mod tests {
         for x in &b {
             assert!(x.rect.y + x.rect.h <= g.layout.bottom(), "{:?}", x.action);
         }
+        // The short phone, with a gesture inset: DONE still clears the
+        // report row.
+        let mut short = game();
+        step(&mut short, vec![]);
+        short.layout = crate::layout::Layout::with_inset(crate::layout::H_MIN, 16);
+        short.settings = true;
+        let (_, b) = step(&mut short, vec![]);
+        for x in &b {
+            assert!(
+                x.rect.y + x.rect.h <= short.layout.bottom(),
+                "{:?} {:?}",
+                x.action,
+                x.rect
+            );
+        }
+        let report = b
+            .iter()
+            .find(|x| x.action == Action::ReportProblem)
+            .unwrap();
+        let done = b
+            .iter()
+            .find(|x| x.action == Action::CloseSettings)
+            .unwrap();
+        assert!(report.rect.y + report.rect.h <= done.rect.y);
         out.push(("settings", c));
         g.modern_touch = false;
         let (_, b) = step(&mut g, vec![]);
@@ -1498,6 +1632,56 @@ mod tests {
         assert!(has(&b, Action::CopyReport) && has(&b, Action::Quit));
         assert!(!has(&b, Action::Start));
         assert!(c.palette_only());
+    }
+
+    #[test]
+    fn shake_confirm_and_report_screens_fit_and_use_the_palette() {
+        let mut g = game();
+        step(&mut g, vec![]);
+        g.settings = true;
+        let (_, b) = step(&mut g, vec![]);
+        let report = b
+            .iter()
+            .find(|x| x.action == Action::ReportProblem)
+            .unwrap();
+        let (x, y) = (
+            (report.rect.x + report.rect.w / 2) as f32,
+            (report.rect.y + report.rect.h / 2) as f32,
+        );
+        step(&mut g, vec![Event::FingerDown { index: 0, x, y }]);
+        step(&mut g, vec![Event::FingerUp { index: 0 }]);
+        let (c, b) = step(&mut g, vec![]);
+        assert!(g.bug_confirm());
+        assert!(has(&b, Action::ConfirmReport) && has(&b, Action::CancelReport));
+        assert!(c.palette_only());
+        for x in &b {
+            assert!(x.rect.y + x.rect.h <= g.layout.bottom(), "{:?}", x.action);
+        }
+        let confirm = b
+            .iter()
+            .find(|x| x.action == Action::ConfirmReport)
+            .unwrap();
+        let (x, y) = (
+            (confirm.rect.x + confirm.rect.w / 2) as f32,
+            (confirm.rect.y + confirm.rect.h / 2) as f32,
+        );
+        step(&mut g, vec![Event::FingerDown { index: 0, x, y }]);
+        step(&mut g, vec![Event::FingerUp { index: 0 }]);
+        let (c, b) = step(&mut g, vec![]);
+        assert!(g.bug_report_open());
+        assert!(has(&b, Action::CopyReport) && has(&b, Action::OpenIssue));
+        assert!(has(&b, Action::CloseReport));
+        assert!(c.palette_only());
+        for x in &b {
+            assert!(x.rect.y + x.rect.h <= g.layout.bottom(), "{:?}", x.action);
+        }
+        let w = crate::font::small_width("OPEN GITHUB ISSUE") as i32 * 2;
+        let issue = b.iter().find(|x| x.action == Action::OpenIssue).unwrap();
+        assert!(
+            w <= issue.rect.w - 8,
+            "OPEN GITHUB ISSUE is {w}px in a {}px plate",
+            issue.rect.w
+        );
     }
 
     #[test]

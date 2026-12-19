@@ -95,6 +95,10 @@ pub struct Intents {
     /// node reads the clock; nothing in the core or the sim does). `None`
     /// until known.
     pub today: Option<u64>,
+    /// Accelerometer, m/s², as `Input.get_accelerometer` reports it
+    /// (including gravity). `[0, 0, 0]` on a device with none. Used only
+    /// by shake-to-report; never mixed into the sim or a replay.
+    pub accel: [f32; 3],
 }
 
 impl Intents {

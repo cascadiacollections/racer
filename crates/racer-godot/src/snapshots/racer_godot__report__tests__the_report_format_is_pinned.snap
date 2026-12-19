@@ -1,0 +1,26 @@
+---
+source: crates/racer-godot/src/report.rs
+expression: "sample(Some(&ctx), &host())"
+---
+RACER BUG REPORT
+Paste this into a bug report: https://github.com/cascadiacollections/racer/issues
+Nothing was sent anywhere.
+
+version: 0.1.0
+platform: linux x86_64
+os: Android 14
+device: Pixel
+epoch: 3
+screenshot: user://bug_report.png
+mode: Racing
+seed: 0x000000000135282b
+track: 4 (index 3) branch 1
+phase: racing
+tick: 480
+loadout: engine 0 turbo 1 tyres 0 brakes 0 charger 0
+daily: 2026-10-04
+resumed: yes
+test: yes
+layout: RDEXAMPLE
+log: 5
+  v1 40:R2D 10:CB 3:L1 >1 0:R1
