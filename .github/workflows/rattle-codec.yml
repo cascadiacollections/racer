@@ -1,0 +1,55 @@
+name: rattle codec
+
+# Dual-build check of the share-code codec: rustc and proved Rattle run
+# the same vectors. Linux x86-64 only: Rattle itself is x86-64 Linux with
+# AVX2. No macOS job.
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'crates/racer-sim/src/codec.rs'
+      - 'verify/rattle-codec/**'
+      - 'tools/gen_rattle_codec.py'
+      - 'tools/rattle_codec_check.sh'
+      - '.github/workflows/rattle-codec.yml'
+      - 'rust-toolchain.toml'
+  pull_request:
+    paths:
+      - 'crates/racer-sim/src/codec.rs'
+      - 'verify/rattle-codec/**'
+      - 'tools/gen_rattle_codec.py'
+      - 'tools/rattle_codec_check.sh'
+      - '.github/workflows/rattle-codec.yml'
+      - 'rust-toolchain.toml'
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  prove:
+    name: rustc + proved rattle
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: stable
+      - name: dialect copy matches codec.rs
+        run: python3 tools/gen_rattle_codec.py --check
+      # Composite action: installs the pinned rattleup toolchain, builds
+      # the rustc harness and proved rattle, and fails on digest drift.
+      # Pinned to the v1 commit. Linux x86-64 only, matching the action.
+      - uses: KevinTCoughlin/rattle-action@223ce5595babcc962ee82311b2f341d0f110c9a8 # v1
+        with:
+          crate: verify/rattle-codec
+          rustc-crate: verify/rattle-codec/rustc-harness

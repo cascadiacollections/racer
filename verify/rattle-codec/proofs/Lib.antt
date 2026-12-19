@@ -1,0 +1,4 @@
+-- Default tactic for the codec harness. Loop invariants that the tactic
+-- cannot invent live in Invariants.antt.
+
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic

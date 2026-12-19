@@ -80,6 +80,11 @@ survey *args:
 digest:
     {{ cargo }} run --release -p racer-sim --bin determinism
 
+# Dual-build codec check: rustc and proved Rattle, same vectors, same digest.
+# Linux x86-64 with AVX2, and `rattle-run` on PATH (verify/rattle-codec/README.md).
+rattle-codec:
+    bash tools/rattle_codec_check.sh
+
 # Look at one generated track: `just trackviz 7 2 1` prints a strip chart of
 # run seed 7, track index 2, branch 1; add `--png out.png` for a picture.
 trackviz seed="1" index="0" branch="0" *flags:

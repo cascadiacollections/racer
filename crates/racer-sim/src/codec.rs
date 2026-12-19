@@ -10,6 +10,12 @@
 //!
 //! Every reader here is total: a read past the end is `None`, never a
 //! panic, and no loop runs longer than its input or a fixed bound.
+//!
+//! The same algorithm is proved in Rattle (`verify/rattle-codec`): Linux
+//! x86-64, proved mode, with contracts that the readers never panic on
+//! untrusted bytes. `layout/code.rs` stays on the rustc side: it is the
+//! layout body around this codec, and it depends on `Layout`, biomes and
+//! the rest of the sim, which is outside Rattle's dialect.
 
 /// Crockford's base32 alphabet: `0`–`9` and the letters but `I`, `L`, `O`,
 /// `U`.
@@ -59,8 +65,13 @@ impl BitWriter {
     /// Bits written so far.
     pub fn bits(&self) -> usize {
         match self.used {
-            0 => self.bytes.len() * 8,
-            u => (self.bytes.len() - 1) * 8 + u as usize,
+            0 => self.bytes.len().saturating_mul(8),
+            u => self
+                .bytes
+                .len()
+                .saturating_sub(1)
+                .saturating_mul(8)
+                .saturating_add(u as usize),
         }
     }
 
@@ -88,14 +99,17 @@ impl<'a> BitReader<'a> {
             let byte = self.bytes.get(self.pos / 8)?;
             let bit = (byte >> (7 - self.pos % 8)) & 1;
             v = (v << 1) | bit as u32;
-            self.pos += 1;
+            // A slice longer than `usize::MAX / 8` bits cannot exist, but a
+            // hostile `pos` still must not wrap: saturating keeps the reader
+            // total, and every real code stays well below that bound.
+            self.pos = self.pos.saturating_add(1);
         }
         Some(v)
     }
 
     /// Bits not yet read.
     pub fn left(&self) -> usize {
-        (self.bytes.len() * 8).saturating_sub(self.pos)
+        self.bytes.len().saturating_mul(8).saturating_sub(self.pos)
     }
 
     /// Whether what is left is under a byte of zero bits.
@@ -260,9 +274,9 @@ pub fn get_wide(r: &mut BitReader) -> Option<u64> {
 /// Bytes as Crockford base32, most significant bit first, the last
 /// character zero-padded.
 pub fn base32(bytes: &[u8]) -> String {
-    let mut out = String::with_capacity(bytes.len() * 8 / 5 + 1);
+    let mut out = String::with_capacity(bytes.len().saturating_mul(8) / 5 + 1);
     let mut acc: u32 = 0;
-    let mut bits = 0;
+    let mut bits = 0u32;
     for &b in bytes {
         acc = (acc << 8) | b as u32;
         bits += 8;
@@ -282,9 +296,9 @@ pub fn base32(bytes: &[u8]) -> String {
 /// whole byte must be zero, so every byte string has one spelling (bar
 /// case, the characters read alike and separators).
 pub fn unbase32(text: &str) -> Result<Vec<u8>, Base32Error> {
-    let mut out = Vec::with_capacity(text.len() * 5 / 8);
+    let mut out = Vec::with_capacity(text.len().saturating_mul(5) / 8);
     let mut acc: u32 = 0;
-    let mut bits = 0;
+    let mut bits = 0u32;
     for c in text.bytes() {
         let c = match c.to_ascii_uppercase() {
             b' ' | b'-' => continue,
@@ -357,7 +371,7 @@ pub fn unframe(prefix: &str, text: &str) -> Result<Vec<u8>, FrameError> {
     let body = text
         .get(..prefix.len())
         .filter(|p| p.eq_ignore_ascii_case(prefix))
-        .map(|_| &text[prefix.len()..])
+        .and_then(|_| text.get(prefix.len()..))
         .ok_or(FrameError::Prefix)?;
     let mut bytes = unbase32(body).map_err(FrameError::Base32)?;
     if bytes.len() < 3 {

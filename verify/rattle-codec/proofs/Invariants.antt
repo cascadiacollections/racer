@@ -1,0 +1,42 @@
+from RattleGenerated.Prelude use ThisTarget, ⊤
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.rattle_codec.crate.given use
+  codec-get_rice-given,
+  codec-get_gamma-given,
+  codec-unbase32-given,
+  vectors-run-given
+from Prim.Native.Nat use ℕ, ◌≤◌, ◌<◌, ◌-◌
+from std.Path use ◌≡◌
+
+abbrev pub codec-get_rice {𝓁} : codec-get_rice-given {𝓁, _}
+codec-get_rice = record {
+  loop-q = λ now. now.q ≤ 24;
+}
+
+abbrev pub codec-get_gamma {𝓁} : codec-get_gamma-given {𝓁, _}
+codec-get_gamma = record {
+  loop-r = λ now. now.zeros ≤ 32;
+}
+
+abbrev pub codec-unbase32 {𝓁} : codec-unbase32-given {𝓁, _}
+codec-unbase32 = record {
+  loop-c = λ now. now.bits ≤ 12;
+}
+
+abbrev pub vectors-run {𝓁} : vectors-run-given {𝓁, _}
+vectors-run = record {
+  loop-v = λ now. ⊤;
+  loop-k = λ now. ⊤; -- k is bound in the inner loop
+  loop-z = λ now. now.k < 32;
+  loop-v-2 = λ now. ⊤;
+  loop-v-3 = λ now. ⊤;
+  loop-v-4 = λ now. ⊤;
+  loop-v-5 = λ now. ⊤;
+  loop-k-2 = λ now. ⊤;
+  loop-v-6 = λ now. ⊤;
+  loop-len = λ now. ⊤;
+  loop-n = λ now. ⊤;
+  loop-r = λ now. now.steps ≤ 64;
+  loop-prefix = λ now. ⊤;
+}
