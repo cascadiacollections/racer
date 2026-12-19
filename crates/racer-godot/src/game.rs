@@ -86,6 +86,8 @@ const HAPTICS_FILE: &str = "haptics.txt";
 const SOUND_FILE: &str = "sound.txt";
 const CALM_FILE: &str = "calm.txt";
 const LIVERY_FILE: &str = "livery.txt";
+/// Shake-to-report: `on` or `off`. Missing uses the build default.
+const SHAKE_REPORT_FILE: &str = "shake_report.txt";
 
 /// The title music sits under the effects.
 const MUSIC_DB: f32 = -7.0;
@@ -329,6 +331,25 @@ impl INode2D for Racer {
         self.g.calm = if let Some(bad) = bad {
             if self.keep_aside(&bad) {
                 read_calm(&calm_path).0
+            } else {
+                on
+            }
+        } else {
+            on
+        };
+        let os = Os::singleton();
+        self.g.set_host(crate::report::Host {
+            os_name: os.get_name().to_string(),
+            os_version: os.get_version().to_string(),
+            device: os.get_model_name().to_string(),
+        });
+        let shake_default =
+            crate::shake::default_enabled(os.is_debug_build(), perf::device::testflight());
+        let shake_path = user_path(SHAKE_REPORT_FILE);
+        let (on, bad) = read_shake_report(&shake_path, shake_default);
+        self.g.shake_to_report = if let Some(bad) = bad {
+            if self.keep_aside(&bad) {
+                read_shake_report(&shake_path, shake_default).0
             } else {
                 on
             }
@@ -809,6 +830,23 @@ fn read_haptics(path: &std::path::Path) -> (bool, Option<std::path::PathBuf>) {
     }
 }
 
+/// Shake-to-report. `on` / `off` win; a missing file is `default_on`
+/// (debug or TestFlight). Anything else is treated as the default.
+fn read_shake_report(
+    path: &std::path::Path,
+    default_on: bool,
+) -> (bool, Option<std::path::PathBuf>) {
+    match crate::persist::opened_save(path) {
+        crate::persist::Opened::Text { text, .. } => match text.trim() {
+            "on" => (true, None),
+            "off" => (false, None),
+            _ => (default_on, None),
+        },
+        crate::persist::Opened::Missing => (default_on, None),
+        crate::persist::Opened::Unreadable { path } => (default_on, Some(path)),
+    }
+}
+
 /// `user://ghosts/ghosts.txt` as a filesystem path: the app's private data
 /// (the best per track is the player's, not playtest data, so it stays out
 /// of the runs directory).
@@ -1022,6 +1060,35 @@ impl Racer {
                 .map(|t| self.player(t.file(), MUSIC_DB))
                 .collect(),
         };
+    }
+
+    /// Viewport PNG at [`crate::report::SCREENSHOT_PATH`], overwritten each
+    /// time so disk use stays one file. Failure is logged; the report still
+    /// opens.
+    fn capture_bug_screenshot(&mut self) {
+        self.cross(2);
+        let Some(viewport) = self.base().get_viewport() else {
+            godot_warn!("racer: no viewport for the bug screenshot");
+            return;
+        };
+        self.cross(1);
+        let Some(texture) = viewport.get_texture() else {
+            godot_warn!("racer: no viewport texture for the bug screenshot");
+            return;
+        };
+        self.cross(1);
+        let Some(image) = texture.get_image() else {
+            godot_warn!("racer: could not read the viewport for the bug screenshot");
+            return;
+        };
+        self.cross(1);
+        let err = image.save_png(crate::report::SCREENSHOT_PATH);
+        if err != godot::global::Error::OK {
+            godot_warn!(
+                "racer: could not save {}: {err:?}",
+                crate::report::SCREENSHOT_PATH
+            );
+        }
     }
 
     /// Send one pulse: to the pad if a pad is what the player is using,
@@ -1350,6 +1417,9 @@ impl Racer {
             }
         }
         i.stick_x = stick;
+        self.cross(1);
+        let accel = input.get_accelerometer();
+        i.accel = [accel.x, accel.y, accel.z];
         self.cross(2);
         let os = Os::singleton();
         let size = DisplayServer::singleton().window_get_size();
@@ -1443,6 +1513,21 @@ impl Racer {
                         &format!("{}\n", livery.code()),
                         "the car colour",
                     );
+                }
+                Effect::SaveShakeReport(on) => {
+                    self.write_pref(
+                        &user_path(SHAKE_REPORT_FILE),
+                        if on { "on\n" } else { "off\n" },
+                        "shake to report",
+                    );
+                }
+                Effect::CaptureScreenshot => self.capture_bug_screenshot(),
+                Effect::OpenUrl(url) => {
+                    self.cross(1);
+                    let err = Os::singleton().shell_open(&url);
+                    if err != godot::global::Error::OK {
+                        godot_warn!("racer: could not open {url}: {err:?}");
+                    }
                 }
                 Effect::Haptic(h) => self.pulse(h),
                 Effect::Redraw => self.redraw.mark(),
@@ -1712,7 +1797,7 @@ void fragment() {
 
 #[cfg(test)]
 mod tests {
-    use super::{may_replace_pref, read_haptics};
+    use super::{may_replace_pref, read_haptics, read_shake_report};
 
     fn scratch(name: &str) -> std::path::PathBuf {
         let dir = std::env::temp_dir().join(format!("racer-haptics-{name}-{}", std::process::id()));
@@ -1766,6 +1851,19 @@ mod tests {
             !may_replace_pref(true, &path),
             "a stuck save blocks the write"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn shake_to_report_missing_file_uses_the_build_default() {
+        let dir = scratch("shake");
+        let path = dir.join("shake_report.txt");
+        assert_eq!(read_shake_report(&path, true), (true, None));
+        assert_eq!(read_shake_report(&path, false), (false, None));
+        std::fs::write(&path, "off\n").unwrap();
+        assert_eq!(read_shake_report(&path, true), (false, None));
+        std::fs::write(&path, "on\n").unwrap();
+        assert_eq!(read_shake_report(&path, false), (true, None));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

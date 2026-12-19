@@ -108,7 +108,9 @@ use crate::haptics::Haptic;
 use crate::input::{bind, pressed, Controls, Event, Intents, SteerRamp};
 use crate::layout::{buffer_size, inset_rows, Layout, H_MIN};
 use crate::render::{Decor, Held};
+use crate::report::{self, Host};
 use crate::season::{Look, Season};
+use crate::shake::Detector;
 use crate::stars;
 use crate::touch::{Action, Button, TouchPad};
 
@@ -222,6 +224,14 @@ pub enum Effect {
     /// rename `user://crash.txt` to `user://crash-old.txt`. The title stops
     /// offering it. Not deleted.
     RetireCrash,
+    /// Persist the shake-to-report setting. Never changes the sim.
+    SaveShakeReport(bool),
+    /// Capture the viewport as [`report::SCREENSHOT_PATH`], overwriting
+    /// the previous PNG.
+    CaptureScreenshot,
+    /// Open this URL in the system browser (`OS.shell_open`). The player
+    /// chose to; nothing is sent by the game.
+    OpenUrl(String),
 }
 
 impl Effect {
@@ -243,13 +253,15 @@ impl Effect {
             | Effect::Loops(_)
             | Effect::Music(_)
             | Effect::CopyText(_)
-            | Effect::ReadClipboard => true,
+            | Effect::ReadClipboard
+            | Effect::OpenUrl(_) => true,
             Effect::SaveControls(_)
             | Effect::SaveTouchPad(_)
             | Effect::SaveHaptics(_)
             | Effect::SaveSound(_)
             | Effect::SaveCalm(_)
             | Effect::SaveLivery(_)
+            | Effect::SaveShakeReport(_)
             | Effect::SaveRun { .. }
             | Effect::SaveGhosts { .. }
             | Effect::SaveStars { .. }
@@ -257,7 +269,8 @@ impl Effect {
             | Effect::Store { .. }
             | Effect::SaveProgress(_)
             | Effect::ClearProgress
-            | Effect::RetireCrash => false,
+            | Effect::RetireCrash
+            | Effect::CaptureScreenshot => false,
         }
     }
 }
@@ -313,6 +326,14 @@ pub struct Game {
     pub livery: crate::sprites::Livery,
     /// Settings overlay, accessible on the title and while paused.
     pub settings: bool,
+    /// Shake-to-report (SETTINGS). Saved. Default depends on the build;
+    /// the node sets it at launch. Tests leave the [`Game::new`] default.
+    pub shake_to_report: bool,
+    /// Host OS strings for a bug report. Set by the node.
+    pub host: Host,
+    /// Confirmation or report overlay. Outside the sim.
+    bug: BugUi,
+    shake: Detector,
     /// What is held, for drawing the pad.
     pub held: Held,
     /// Decor of the track on screen.
@@ -406,6 +427,24 @@ pub struct Game {
     resumed: bool,
 }
 
+/// Shake-to-report overlay. Not a [`Mode`]: the run stays where it was.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+enum BugUi {
+    #[default]
+    None,
+    /// "REPORT A PROBLEM?" after a shake or REPORT A PROBLEM.
+    Confirm {
+        /// The overlay paused a live race, so cancel resumes it.
+        paused_by_us: bool,
+    },
+    /// The report, with copy and GitHub buttons.
+    Report {
+        paused_by_us: bool,
+        text: String,
+        note: Option<&'static str>,
+    },
+}
+
 /// Seconds the title shows each biome before the next.
 pub const TITLE_BIOME_SECS: f64 = 6.0;
 
@@ -468,6 +507,10 @@ impl Game {
             colour_from: 0,
             livery: crate::sprites::Livery::Red,
             settings: false,
+            shake_to_report: true,
+            host: Host::default(),
+            bug: BugUi::None,
+            shake: Detector::new(),
             held: Held::default(),
             decor: Decor::default(),
             biome: Biome::Meadow,
@@ -535,6 +578,34 @@ impl Game {
     /// Whether the error screen is up.
     pub fn broken(&self) -> bool {
         self.broken
+    }
+
+    /// Whether the shake confirmation is up.
+    pub fn bug_confirm(&self) -> bool {
+        matches!(self.bug, BugUi::Confirm { .. })
+    }
+
+    /// Whether the bug report screen is up.
+    pub fn bug_report_open(&self) -> bool {
+        matches!(self.bug, BugUi::Report { .. })
+    }
+
+    /// Confirmation or report overlay.
+    pub fn bug_overlay(&self) -> bool {
+        !matches!(self.bug, BugUi::None)
+    }
+
+    /// Status line on the report screen, if any.
+    pub fn bug_note(&self) -> Option<&str> {
+        match &self.bug {
+            BugUi::Report { note, .. } => *note,
+            _ => None,
+        }
+    }
+
+    /// Host strings for the bug report, from the node at launch.
+    pub fn set_host(&mut self, host: Host) {
+        self.host = host;
     }
 
     /// The error screen's status line, if it has one.
@@ -998,7 +1069,7 @@ impl Game {
 
     /// Whether anything moves on its own this frame.
     pub fn busy(&self) -> bool {
-        if self.broken || self.settings {
+        if self.broken || self.settings || self.bug_overlay() {
             return false;
         }
         match self.mode {
@@ -1012,7 +1083,11 @@ impl Game {
 
     /// Whether the engine should idle at the menu frame rate.
     pub fn on_menu(&self) -> bool {
-        self.broken || self.settings || self.mode != Mode::Racing || self.paused
+        self.broken
+            || self.settings
+            || self.bug_overlay()
+            || self.mode != Mode::Racing
+            || self.paused
     }
 
     /// The two tracks of the coming fork, if both are built.
@@ -1057,6 +1132,7 @@ impl Game {
             // out. Let the screen sleep and stop the loops for certain.
             self.broken = true;
             self.settings = false;
+            self.bug = BugUi::None;
             self.fx.clear();
             self.touch.release_all();
             self.crash_note = None;
@@ -1151,11 +1227,113 @@ impl Game {
         }
     }
 
+    /// Feed the accelerometer. A completed shake opens the confirmation
+    /// unless that overlay, the report screen, or the crash screen is up,
+    /// or the player turned shake-to-report off.
+    fn feed_shake(&mut self, delta: f64, accel: [f32; 3]) {
+        let shook = self.shake.feed(accel, delta as f32);
+        if !shook || !self.shake_to_report || self.broken || self.bug_overlay() {
+            return;
+        }
+        self.open_bug_confirm();
+    }
+
+    /// Pause a live race if needed, capture the screenshot, and ask.
+    fn open_bug_confirm(&mut self) {
+        if self.broken || self.bug_overlay() {
+            return;
+        }
+        let mut paused_by_us = false;
+        if self.mode == Mode::Racing && !self.paused {
+            self.set_paused(true);
+            paused_by_us = true;
+        }
+        self.bug = BugUi::Confirm { paused_by_us };
+        self.touch.release_all();
+        self.fx.push(Effect::CaptureScreenshot);
+        self.fx.push(Effect::Redraw);
+    }
+
+    fn step_bug(&mut self, back: bool, confirm: bool, pause: bool) {
+        match self.bug.clone() {
+            BugUi::None => {}
+            BugUi::Confirm { paused_by_us } => {
+                if self.touch.pressed(Action::ConfirmReport) || confirm {
+                    self.open_bug_report(paused_by_us);
+                } else if self.touch.pressed(Action::CancelReport) || back || pause {
+                    self.close_bug(paused_by_us);
+                }
+            }
+            BugUi::Report {
+                paused_by_us, text, ..
+            } => {
+                if self.touch.pressed(Action::CopyReport) {
+                    self.fx.push(Effect::CopyText(text));
+                    self.set_bug_note("REPORT COPIED");
+                    self.fx.push(Effect::Redraw);
+                } else if self.touch.pressed(Action::OpenIssue) {
+                    match report::github_issue(&text) {
+                        report::IssueOpen::Prefill { url } => {
+                            self.fx.push(Effect::OpenUrl(url));
+                            self.set_bug_note("OPENED GITHUB");
+                        }
+                        report::IssueOpen::Paste { url } => {
+                            self.fx.push(Effect::CopyText(text));
+                            self.fx.push(Effect::OpenUrl(url));
+                            self.set_bug_note("COPIED, PASTE THE REPORT");
+                        }
+                    }
+                    self.fx.push(Effect::Redraw);
+                } else if self.touch.pressed(Action::CloseReport) || back || pause || confirm {
+                    self.close_bug(paused_by_us);
+                }
+            }
+        }
+    }
+
+    fn open_bug_report(&mut self, paused_by_us: bool) {
+        self.note_crash();
+        let ctx = report::context_snapshot();
+        let text = report::format_report(&report::Report {
+            version: env!("CARGO_PKG_VERSION"),
+            os: std::env::consts::OS,
+            arch: std::env::consts::ARCH,
+            epoch: racer_sim::SIM_EPOCH,
+            host: &self.host,
+            context: Some(&ctx),
+        });
+        self.bug = BugUi::Report {
+            paused_by_us,
+            text,
+            note: None,
+        };
+        self.touch.release_all();
+        self.sfx.push(Sfx::Click);
+        self.fx.push(Effect::Redraw);
+    }
+
+    fn set_bug_note(&mut self, note: &'static str) {
+        if let BugUi::Report { note: slot, .. } = &mut self.bug {
+            *slot = Some(note);
+        }
+    }
+
+    fn close_bug(&mut self, paused_by_us: bool) {
+        self.bug = BugUi::None;
+        self.touch.release_all();
+        if paused_by_us && self.paused {
+            self.set_paused(false);
+        } else {
+            self.fx.push(Effect::Redraw);
+        }
+    }
+
     fn step(&mut self, delta: f64, i: &Intents) {
         // Settings covers the title road, which rolls with this clock. Leave
         // the clock where it is while the screen is up, or closing settings
-        // jumps the road by however long it was open.
-        if !self.settings {
+        // jumps the road by however long it was open. The bug overlay is
+        // the same kind of still screen.
+        if !self.settings && !self.bug_overlay() {
             self.clock += delta;
         }
         if (i.window != self.window || i.bottom_inset != self.inset_px) && i.window.0 > 0 {
@@ -1215,6 +1393,12 @@ impl Game {
         let confirm = any(bind::CONFIRM, bind::PAD_CONFIRM);
         let pause = any(bind::PAUSE, bind::PAD_PAUSE);
 
+        self.feed_shake(delta, i.accel);
+        if self.bug_overlay() {
+            self.step_bug(back, confirm, pause);
+            return;
+        }
+
         if self.settings {
             // Redrawn when input arrived (above) or a setting changed, not
             // every frame: a still settings screen presents nothing.
@@ -1225,6 +1409,7 @@ impl Game {
                 self.sound_on,
                 self.calm,
                 self.livery,
+                self.shake_to_report,
             );
             if self.touch.pressed(Action::ToggleControls) {
                 self.modern_touch = !self.modern_touch;
@@ -1256,6 +1441,13 @@ impl Game {
             } else if self.touch.pressed(Action::CycleCar) {
                 self.cycle_livery();
                 self.touch.release_all();
+            } else if self.touch.pressed(Action::ToggleShakeReport) {
+                self.shake_to_report = !self.shake_to_report;
+                self.touch.release_all();
+                self.fx.push(Effect::SaveShakeReport(self.shake_to_report));
+            } else if self.touch.pressed(Action::ReportProblem) {
+                self.touch.release_all();
+                self.open_bug_confirm();
             } else if back || pause || confirm || self.touch.pressed(Action::CloseSettings) {
                 self.settings = false;
                 self.touch.release_all();
@@ -1269,6 +1461,7 @@ impl Game {
                         self.sound_on,
                         self.calm,
                         self.livery,
+                        self.shake_to_report,
                     )
             {
                 self.fx.push(Effect::Redraw);
@@ -4484,6 +4677,9 @@ mod tests {
         assert!(!Effect::SaveControls(true).survives_panic());
         assert!(!Effect::SaveTouchPad(false).survives_panic());
         assert!(!Effect::SaveHaptics(true).survives_panic());
+        assert!(!Effect::SaveShakeReport(true).survives_panic());
+        assert!(!Effect::CaptureScreenshot.survives_panic());
+        assert!(Effect::OpenUrl("https://example.invalid".into()).survives_panic());
         assert!(!Effect::Store {
             file: crate::editor::store::StoreFile::Slots,
             text: None,
@@ -4743,5 +4939,172 @@ mod tests {
         g.attempt = u32::MAX;
         retry(&mut g);
         assert_eq!(g.attempt, u32::MAX);
+    }
+
+    fn feed_accel(g: &mut Game, sample: [f32; 3]) -> Vec<Effect> {
+        let i = Intents {
+            window: (1080, 2400),
+            entropy: 42,
+            accel: sample,
+            ..Intents::default()
+        };
+        g.tick(1.0 / 60.0, &i)
+    }
+
+    fn shake_phone(g: &mut Game) -> Vec<Effect> {
+        let rest = [0.0, -9.81, 0.0];
+        for _ in 0..30 {
+            feed_accel(g, rest);
+        }
+        let mut fx = Vec::new();
+        for i in 0..8 {
+            let x = if i % 2 == 0 { 22.0 } else { -22.0 };
+            fx.extend(feed_accel(g, [x, -9.81, 0.0]));
+            for _ in 0..4 {
+                fx.extend(feed_accel(g, rest));
+            }
+        }
+        fx
+    }
+
+    #[test]
+    fn a_shake_pauses_the_race_and_asks_before_a_report() {
+        let mut g = game(30.0);
+        start(&mut g);
+        assert_eq!(g.mode, Mode::Racing);
+        assert!(!g.paused);
+        let fx = shake_phone(&mut g);
+        assert!(g.bug_confirm(), "shake opens the confirmation");
+        assert!(g.paused, "an accidental bump must not keep racing");
+        assert!(fx.iter().any(|e| matches!(e, Effect::CaptureScreenshot)));
+        let tick = g.run.as_ref().unwrap().race().tick();
+        for _ in 0..30 {
+            feed_accel(&mut g, [0.0, -9.81, 0.0]);
+        }
+        assert_eq!(
+            g.run.as_ref().unwrap().race().tick(),
+            tick,
+            "the paused race does not step under the overlay"
+        );
+        g.set_buttons(vec![Button {
+            rect: crate::layout::Rect::new(0, 0, 180, 200),
+            action: Action::CancelReport,
+        }]);
+        frame(
+            &mut g,
+            vec![Event::FingerDown {
+                index: 0,
+                x: 10.0,
+                y: 10.0,
+            }],
+            vec![],
+        );
+        assert!(!g.bug_overlay());
+        assert!(!g.paused, "cancel resumes the race the shake paused");
+    }
+
+    #[test]
+    fn shake_is_ignored_while_the_overlay_or_the_crash_screen_is_up() {
+        let mut g = game(30.0);
+        start(&mut g);
+        shake_phone(&mut g);
+        assert!(g.bug_confirm());
+        shake_phone(&mut g);
+        assert!(g.bug_confirm(), "a second shake does not stack overlays");
+
+        let mut g = game(30.0);
+        start(&mut g);
+        g.broken_tick(0.016, &Intents::default(), || None);
+        assert!(g.broken());
+        shake_phone(&mut g);
+        assert!(!g.bug_overlay());
+        assert!(g.broken());
+    }
+
+    #[test]
+    fn shake_to_report_off_ignores_a_shake_and_the_toggle_saves() {
+        let mut g = game(30.0);
+        g.shake_to_report = false;
+        start(&mut g);
+        shake_phone(&mut g);
+        assert!(!g.bug_overlay());
+        assert!(!g.paused);
+
+        g.settings = true;
+        g.set_buttons(vec![Button {
+            rect: crate::layout::Rect::new(0, 0, 180, 200),
+            action: Action::ToggleShakeReport,
+        }]);
+        let fx = frame(
+            &mut g,
+            vec![Event::FingerDown {
+                index: 0,
+                x: 10.0,
+                y: 10.0,
+            }],
+            vec![],
+        );
+        assert!(g.shake_to_report);
+        assert!(fx.contains(&Effect::SaveShakeReport(true)));
+    }
+
+    #[test]
+    fn confirming_a_report_copies_and_can_open_github() {
+        let mut g = game(30.0);
+        start(&mut g);
+        shake_phone(&mut g);
+        g.set_buttons(vec![Button {
+            rect: crate::layout::Rect::new(0, 0, 180, 200),
+            action: Action::ConfirmReport,
+        }]);
+        frame(
+            &mut g,
+            vec![Event::FingerDown {
+                index: 0,
+                x: 10.0,
+                y: 10.0,
+            }],
+            vec![],
+        );
+        frame(&mut g, vec![Event::FingerUp { index: 0 }], vec![]);
+        assert!(g.bug_report_open());
+        g.set_buttons(vec![Button {
+            rect: crate::layout::Rect::new(0, 0, 180, 80),
+            action: Action::CopyReport,
+        }]);
+        let fx = frame(
+            &mut g,
+            vec![Event::FingerDown {
+                index: 0,
+                x: 10.0,
+                y: 10.0,
+            }],
+            vec![],
+        );
+        let copied = fx.iter().find_map(|e| match e {
+            Effect::CopyText(t) => Some(t.as_str()),
+            _ => None,
+        });
+        let text = copied.expect("copy");
+        assert!(text.contains("RACER BUG REPORT"), "{text}");
+        assert!(text.contains("Nothing was sent anywhere."), "{text}");
+        assert!(text.contains("seed:"), "{text}");
+        assert_eq!(g.bug_note(), Some("REPORT COPIED"));
+
+        frame(&mut g, vec![Event::FingerUp { index: 0 }], vec![]);
+        g.set_buttons(vec![Button {
+            rect: crate::layout::Rect::new(0, 0, 180, 80),
+            action: Action::OpenIssue,
+        }]);
+        let fx = frame(
+            &mut g,
+            vec![Event::FingerDown {
+                index: 0,
+                x: 10.0,
+                y: 10.0,
+            }],
+            vec![],
+        );
+        assert!(fx.iter().any(|e| matches!(e, Effect::OpenUrl(_))));
     }
 }

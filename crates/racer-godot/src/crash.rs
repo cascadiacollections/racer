@@ -188,6 +188,13 @@ pub fn note(mode: &'static str, run: Option<RunView<'_>>) {
     rc.log.extend_from_slice(&run.log[have..]);
 }
 
+/// A copy of the context the hook would read, for a bug report built on
+/// the main thread after [`note`]. Engine-free tests that never call
+/// [`note`] see the default empty context.
+pub fn context_snapshot() -> Context {
+    CONTEXT.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
 /// Everything a report says.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Report<'a> {
