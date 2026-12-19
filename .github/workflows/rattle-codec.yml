@@ -31,12 +31,6 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
-  # Unofficial prebuilt of anthropics/rattle@3237c1496. The compiler hash
-  # matches independent bootstraps; the archive hash is pinned here.
-  RATTLEUP_TAG: rattle-3237c1496
-  RATTLEUP_ARCHIVE: rattle-x86_64-linux.tar.zst
-  RATTLEUP_SHA256: 71fce15c5c67b74e81a5236d9e5d1a3018adb6ad7244cd82bafa6cd810b3d78f
-  RATTLE_BIN_SHA256: f33002fbf311d44a0c1d4df229dbcbed5bdb06e401a992fb12f615fdc35747e0
 
 jobs:
   prove:
@@ -50,30 +44,12 @@ jobs:
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
           toolchain: stable
-      - name: AVX2 is required
-        run: |
-          set -eu
-          grep -qw avx2 /proc/cpuinfo
-          uname -m | grep -qx x86_64
-      - name: zstd
-        run: sudo apt-get update -qq && sudo apt-get install -y -qq zstd
-      - name: restore or install the pinned Rattle toolchain
-        env:
-          RATTLE_HOME: ${{ runner.temp }}/rattle
-        run: |
-          set -euo pipefail
-          archive="$RUNNER_TEMP/$RATTLEUP_ARCHIVE"
-          url="https://github.com/mikamika06/rattleup/releases/download/${RATTLEUP_TAG}/${RATTLEUP_ARCHIVE}"
-          curl -fsSL --retry 3 -o "$archive" "$url"
-          echo "$RATTLEUP_SHA256  $archive" | sha256sum -c -
-          mkdir -p "$RATTLE_HOME"
-          zstd -dc "$archive" | tar -xf - -C "$RUNNER_TEMP"
-          # The archive unpacks as rattle-x86_64-linux/.
-          rm -rf "$RATTLE_HOME"
-          mv "$RUNNER_TEMP/rattle-x86_64-linux" "$RATTLE_HOME"
-          echo "$RATTLE_BIN_SHA256  $RATTLE_HOME/bin/rattle" | sha256sum -c -
-          test "$(cat "$RATTLE_HOME/UPSTREAM_COMMIT")" = "3237c1496bb7566637d2bacf51c67d8c984d4e56"
-          echo "$RATTLE_HOME/bin" >> "$GITHUB_PATH"
-          echo "RATTLE_HOME=$RATTLE_HOME" >> "$GITHUB_ENV"
-      - name: rustc vectors, proved rattle, identical output
-        run: bash tools/rattle_codec_check.sh
+      - name: dialect copy matches codec.rs
+        run: python3 tools/gen_rattle_codec.py --check
+      # Composite action: installs the pinned rattleup toolchain, builds
+      # the rustc harness and proved rattle, and fails on digest drift.
+      # Pinned to the v1 commit. Linux x86-64 only, matching the action.
+      - uses: KevinTCoughlin/rattle-action@223ce5595babcc962ee82311b2f341d0f110c9a8 # v1
+        with:
+          crate: verify/rattle-codec
+          rustc-crate: verify/rattle-codec/rustc-harness

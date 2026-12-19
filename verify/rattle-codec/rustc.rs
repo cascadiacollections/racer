@@ -1,7 +1,8 @@
 //! rustc twin of the Rattle harness. Compiles the rustc codec and the
-//! same `vectors.rs`, and prints the same lines. Not a Cargo target:
-//! `tools/rattle_codec_check.sh` builds it with `rustc` so the dual
-//! build does not add a crate or a runtime dependency.
+//! same `vectors.rs`, and prints the same lines. Not a workspace
+//! member: `tools/rattle_codec_check.sh` builds it with `rustc`, and
+//! `rustc-harness/` is a detached Cargo crate for the dual-build
+//! GitHub Action. Neither adds a runtime dependency to the game.
 
 #![allow(dead_code)]
 

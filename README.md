@@ -276,9 +276,10 @@ records the decisions and measurements behind its numbers.
   benches (`cargo bench -p racer-sim --no-run`, Linux only), **typos +
   zizmor + machete** (unused dependencies), and **cargo-deny**
   (`deny.toml`).
-- **rattle codec** (`rattle-codec.yml`, Linux x86-64 only): rustc and
-  proved Rattle run the same share-code codec vectors and must print the
-  same digest. `layout/code.rs` stays on the rustc side.
+- **rattle codec** (`rattle-codec.yml`, Linux x86-64 only):
+  `KevinTCoughlin/rattle-action@v1` builds rustc and proved Rattle on
+  the same share-code codec vectors; both must print the same digest.
+  `layout/code.rs` stays on the rustc side.
 - **miri** (`cargo +nightly-2026-12-13 miri test -p racer-sim`; tests that
   spawn a process, touch the filesystem, open insta's socket, or drive a
   whole generated track are ignored under Miri) and **coverage**

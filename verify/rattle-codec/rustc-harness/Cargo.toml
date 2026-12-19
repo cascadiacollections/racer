@@ -1,0 +1,15 @@
+[package]
+name = "rattle-codec-rustc"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+# Detached from the game workspace: this harness is only the rustc side of
+# the Rattle dual-build. It compiles the real codec.rs and the shared
+# vectors, and adds no runtime dependency to cargo, gdext, or the fuzz
+# targets.
+[workspace]
+
+[[bin]]
+name = "rattle-codec-rustc"
+path = "../rustc.rs"
