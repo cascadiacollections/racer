@@ -260,7 +260,9 @@ pub fn get_exp_golomb(r: &mut BitReader, k: u32) -> Option<u32>
 /// The exp-Golomb parameter (0 to 15) that spends fewest bits on `values`,
 /// and the bits.
 pub fn best_exp_golomb_k(values: &[u32]) -> (u32, u32) {
-    (0..16)
+    // Gamma adds one to the quotient, so u32::MAX needs at least one low bit.
+    let min_k = u32::from(values.contains(&u32::MAX));
+    (min_k..16)
         .map(|k| (k, values.iter().map(|&z| exp_golomb_len(z, k)).sum::<u32>()))
         .min_by_key(|&(_, bits)| bits)
         .unwrap_or((0, 0))
