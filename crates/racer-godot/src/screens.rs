@@ -411,10 +411,10 @@ fn title(g: &Game, c: &mut Canvas, art: &Art, l: &Layout) -> Vec<Button> {
         // Over the road, clear of the daily lines and the pad, and only
         // when a checkpoint is waiting. The other buttons stay put.
         let resume = Rect::new(30, 112, l.w - 60, 22);
-        labelled(c, &mut out, resume, "RESUME", Action::ResumeRun, true);
+        labelled(c, &mut out, resume, "CONTINUE", Action::ResumeRun, true);
     }
     if g.has_last_crash() {
-        // Below RESUME when both are waiting, else in RESUME's place.
+        // Below CONTINUE when both are waiting, else in CONTINUE's place.
         let y = if g.has_resume() { 140 } else { 112 };
         let label = if g.crash_copied() {
             "CRASH COPIED"

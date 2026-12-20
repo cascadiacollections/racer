@@ -1,8 +1,8 @@
-//! The race still going when the app is sent to the background.
+//! The race still going when the app is backgrounded or closed.
 //!
-//! Focus loss writes one file, `progress.txt`, the same way the other saves
-//! are written: a temporary sibling, then a rename. It is the seed and the
-//! input log, plus the tick the current race had reached, so a later launch
+//! Focus loss and shutdown write `progress.txt` via a temporary sibling
+//! and rename. Only the committed file is eligible for Continue. It holds the
+//! seed and input log, plus the tick the current race reached, so a later launch
 //! can drive that log back through the sim and stop there. Nothing here is
 //! part of the sim. A file from another epoch, or one that does not parse,
 //! is not a checkpoint: the caller keeps those bytes aside and does not
@@ -21,21 +21,27 @@
 //! cut also takes the `state` line and the final newline with it, so [`read`]
 //! refuses the file before anything is rebuilt.
 //!
-//! Format 1 (before the `state` line) had no way to tell a whole file from
-//! a cut one. It is kept aside like a file from another epoch and is not
-//! resumed: losing one resume is better than resuming the wrong race.
+//! Older formats are kept aside: format 1 lacked a state hash and format 2
+//! did not identify the edition (which determines where a run ends).
 
+use std::io::{self, Read as _};
+use std::path::Path;
+
+use racer_sim::gen::difficulty::TRACKS;
 use racer_sim::input::Input;
 use racer_sim::layout::{race_track, Layout, CUSTOM_LOADOUT};
 use racer_sim::replay::{decode_log, encode_log, Event};
 use racer_sim::run::{state_hash, RunPhase, RunState, Tracks};
 use racer_sim::SIM_EPOCH;
 
+use crate::tier::Tier;
+
 /// The file's name, in the user data directory.
 pub const FILE: &str = "progress.txt";
 
-/// The first line. Format 1 had no `state` line and is not resumed.
-const HEADER: &str = "racer-progress 2";
+const HEADER: &str = "racer-progress 3";
+// Room for an input change on every tick of all five tracks, and a layout code.
+const MAX_BYTES: usize = 4 * 1024 * 1024;
 
 /// A race to pick up again.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -46,7 +52,7 @@ pub struct Checkpoint {
     pub seed: u64,
     /// Retries before this attempt, so a later run file keeps its name.
     pub attempt: u32,
-    /// Tick of the race on screen. Unused when [`forking`](Self::forking).
+    /// Tick of the race on screen, including the finish tick at a fork.
     pub tick: u32,
     /// Sitting on the fork, the current race already finished.
     pub forking: bool,
@@ -54,8 +60,8 @@ pub struct Checkpoint {
     pub daily: Option<u64>,
     /// A custom race's layout code, timers included when it was timed.
     pub layout: Option<String>,
-    /// A test drive: results and pause go back to the editor.
-    pub test: bool,
+    /// The edition whose race rules apply to this checkpoint.
+    pub tier: Tier,
     /// Seed plus input changes and the forks already taken.
     pub log: Vec<Event>,
     /// [`state_hash`] of the run that was left. [`restore`] checks the
@@ -82,7 +88,7 @@ impl Checkpoint {
         attempt: u32,
         daily: Option<u64>,
         layout: Option<String>,
-        test: bool,
+        tier: Tier,
     ) -> Option<Self> {
         let forking = run.phase() == RunPhase::Forking;
         if run.phase() != RunPhase::Racing && !forking {
@@ -96,7 +102,7 @@ impl Checkpoint {
             forking,
             daily,
             layout,
-            test,
+            tier,
             log: run.log(),
             state: state_hash(run),
         })
@@ -106,7 +112,7 @@ impl Checkpoint {
     /// spaces, and the state hash after it ends the file.
     pub fn encode(&self) -> String {
         format!(
-            "{HEADER}\nepoch {}\nseed {:#018x}\nattempt {}\ntick {}\nwhere {}\ndaily {}\ntest {}\nlayout {}\nlog {}\nstate {:#018x}\n",
+            "{HEADER}\nepoch {}\nseed {:#018x}\nattempt {}\ntick {}\nwhere {}\ndaily {}\ntier {}\nlayout {}\nlog {}\nstate {:#018x}\n",
             self.epoch,
             self.seed,
             self.attempt,
@@ -115,7 +121,7 @@ impl Checkpoint {
             self.daily
                 .map(|d| d.to_string())
                 .unwrap_or_else(|| "-".into()),
-            if self.test { "yes" } else { "no" },
+            if self.tier.is_shareware() { "shareware" } else { "full" },
             self.layout.as_deref().unwrap_or("-"),
             encode_log(&self.log),
             self.state,
@@ -123,9 +129,62 @@ impl Checkpoint {
     }
 }
 
+/// Read only the committed checkpoint, not an interrupted write's sibling.
+pub fn load(path: &Path) -> io::Result<Read> {
+    let meta = match std::fs::symlink_metadata(path) {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Read::Empty),
+        Err(e) => return Err(e),
+    };
+    if !meta.is_file() || meta.len() > MAX_BYTES as u64 {
+        return Ok(Read::Aside);
+    }
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)?
+        .take(MAX_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)?;
+    Ok(std::str::from_utf8(&bytes).map_or(Read::Aside, read))
+}
+
+fn remove(path: &Path) -> io::Result<bool> {
+    match std::fs::remove_file(path) {
+        Ok(()) => Ok(true),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
+/// Commit a complete checkpoint; never reuse a leftover temporary file.
+pub fn save(path: &Path, text: &str) -> io::Result<()> {
+    if text.len() > MAX_BYTES {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "checkpoint too large",
+        ));
+    }
+    remove(&path.with_extension("tmp"))?;
+    crate::persist::write_atomic(path, text)
+}
+
+/// Remove both copies; flush the directory where supported, as for a write.
+pub fn clear(path: &Path) -> io::Result<()> {
+    // Older builds can read the temp if the committed file is missing.
+    let tmp = remove(&path.with_extension("tmp"));
+    let main = remove(path);
+    if matches!(main, Ok(true)) || matches!(tmp, Ok(true)) {
+        if let Some(dir) = path.parent().and_then(|d| std::fs::File::open(d).ok()) {
+            let _ = dir.sync_all();
+        }
+    }
+    main.and(tmp).map(|_| ())
+}
+
 /// Read [`Checkpoint::encode`]'s text. Text that does not end in a newline
 /// was cut short, and is not a checkpoint.
 pub fn read(text: &str) -> Read {
+    if text.len() > MAX_BYTES {
+        return Read::Aside;
+    }
     if text.trim().is_empty() {
         return Read::Empty;
     }
@@ -167,9 +226,9 @@ pub fn read(text: &str) -> Read {
         },
         None => return Read::Aside,
     };
-    let test = match field(&mut lines, "test") {
-        Some("yes") => true,
-        Some("no") => false,
+    let tier = match field(&mut lines, "tier") {
+        Some("full") => Tier::Full,
+        Some("shareware") => Tier::Shareware,
         _ => return Read::Aside,
     };
     let layout = match field(&mut lines, "layout") {
@@ -189,7 +248,7 @@ pub fn read(text: &str) -> Read {
     if lines.any(|l| !l.trim().is_empty()) {
         return Read::Aside;
     }
-    Read::Checkpoint(Checkpoint {
+    let c = Checkpoint {
         epoch,
         seed,
         attempt,
@@ -197,10 +256,39 @@ pub fn read(text: &str) -> Read {
         forking,
         daily,
         layout,
-        test,
+        tier,
         log,
         state,
-    })
+    };
+    if c.valid_shape() {
+        Read::Checkpoint(c)
+    } else {
+        Read::Aside
+    }
+}
+
+impl Checkpoint {
+    fn valid_shape(&self) -> bool {
+        let mut index = 0;
+        for event in &self.log {
+            if let Event::Fork { branch } = *event {
+                index += 1;
+                if branch > 1 || index >= TRACKS || self.tier.run_capped(index as usize) {
+                    return false;
+                }
+            }
+        }
+        if let Some(code) = &self.layout {
+            return !self.forking
+                && index == 0
+                && self.daily.is_none()
+                && code.len() <= racer_sim::layout::MAX_CODE_CHARS;
+        }
+        (!self.forking || (index + 1 < TRACKS && !self.tier.run_capped(index as usize + 1)))
+            && self.daily.is_none_or(|day| {
+                day <= u64::from(u32::MAX) && self.seed == crate::daily::daily_seed(day)
+            })
+    }
 }
 
 fn field<'a>(lines: &mut impl Iterator<Item = &'a str>, key: &str) -> Option<&'a str> {
@@ -222,18 +310,21 @@ fn apply_race(run: &mut RunState, events: &[Event], stop: Option<u32>) -> Result
     let mut i = 0usize;
     loop {
         if run.phase() != RunPhase::Racing {
-            return if stop.is_some() {
-                Err("the race ended before its saved tick")
-            } else {
-                Ok(())
-            };
+            if stop.is_some() {
+                return Err("the race ended before its saved tick");
+            }
+            break;
         }
         let tick = run.race().tick();
         if stop.is_some_and(|t| tick >= t) {
-            return Ok(());
+            break;
         }
         if let Some(Event::Input { delta, input: next }) = events.get(i).copied() {
-            if tick == last.saturating_add(delta) {
+            let at = last.checked_add(delta).ok_or("input tick overflow")?;
+            if at < tick {
+                return Err("input not in tick order");
+            }
+            if tick == at {
                 input = next;
                 last = tick;
                 i += 1;
@@ -241,6 +332,10 @@ fn apply_race(run: &mut RunState, events: &[Event], stop: Option<u32>) -> Result
         }
         run.step(input);
     }
+    if i != events.len() {
+        return Err("input after the saved race");
+    }
+    Ok(())
 }
 
 /// The generated tracks [`restore`] asks for, in the order it drives them.
@@ -279,11 +374,14 @@ pub fn restore(c: &Checkpoint, tracks: &mut impl Tracks) -> Result<RunState, &'s
 }
 
 fn rebuild(c: &Checkpoint, tracks: &mut impl Tracks) -> Result<RunState, &'static str> {
-    if c.epoch != SIM_EPOCH {
-        return Err("another epoch");
+    if c.epoch != SIM_EPOCH || !c.valid_shape() {
+        return Err("incompatible checkpoint");
     }
     if let Some(code) = &c.layout {
         let layout = Layout::from_code(code).map_err(|_| "layout")?;
+        if layout.hash() != c.seed {
+            return Err("wrong layout seed");
+        }
         let (track, _) = race_track(&layout).map_err(|_| "track")?;
         let mut run = RunState::single(c.seed, track, CUSTOM_LOADOUT);
         apply_race(&mut run, &c.log, Some(c.tick))?;
@@ -323,7 +421,7 @@ fn rebuild(c: &Checkpoint, tracks: &mut impl Tracks) -> Result<RunState, &'stati
             }
             None => {
                 if c.forking {
-                    if run.phase() != RunPhase::Forking {
+                    if run.phase() != RunPhase::Forking || run.race().tick() != c.tick {
                         return Err("expected a fork");
                     }
                 } else if run.phase() != RunPhase::Racing || run.race().tick() != c.tick {
@@ -374,7 +472,7 @@ mod tests {
             forking: false,
             daily: None,
             layout: None,
-            test: false,
+            tier: Tier::Full,
             log: vec![
                 Event::Input {
                     delta: 1,
@@ -406,7 +504,7 @@ mod tests {
     #[test]
     fn a_mid_race_checkpoint_is_the_same_run_again() {
         let track = strip();
-        let mut run = RunState::new(7, &mut Same(track)).unwrap();
+        let mut run = RunState::new(crate::daily::daily_seed(20_744), &mut Same(track)).unwrap();
         let mut input = Input::NEUTRAL;
         for t in 0..80 {
             if t == 15 {
@@ -418,7 +516,7 @@ mod tests {
             run.step(input);
         }
         assert_eq!(run.phase(), RunPhase::Racing);
-        let c = Checkpoint::capture(&run, 2, Some(20_744), None, false).unwrap();
+        let c = Checkpoint::capture(&run, 2, Some(20_744), None, Tier::Full).unwrap();
         let text = c.encode();
         let Read::Checkpoint(back) = read(&text) else {
             panic!("did not read back");
@@ -431,6 +529,41 @@ mod tests {
     }
 
     #[test]
+    fn a_custom_checkpoint_rebuilds_the_exact_timed_or_free_road() {
+        let timed = racer_sim::layout::bundled::layouts().remove(0);
+        for layout in [timed.clone(), timed.unproven()] {
+            let (track, timed) = race_track(&layout).unwrap();
+            let mut run = RunState::single(layout.hash(), track, CUSTOM_LOADOUT);
+            for _ in 0..100 {
+                run.step(Input::from_keys(false, true, false, false));
+            }
+            let c = Checkpoint::capture(&run, 0, None, Some(layout.to_code().unwrap()), Tier::Full)
+                .unwrap();
+            let Read::Checkpoint(c) = read(&c.encode()) else {
+                panic!("checkpoint did not parse");
+            };
+            let restored = restore(&c, &mut Same(strip())).unwrap();
+            assert_eq!(state_hash(&run), state_hash(&restored));
+            assert_eq!(!restored.race().track().allot_ticks().is_empty(), timed);
+        }
+    }
+
+    #[test]
+    fn an_input_event_past_the_saved_tick_cannot_be_silently_ignored() {
+        let mut run = RunState::new(7, &mut Same(strip())).unwrap();
+        run.step(Input::NEUTRAL);
+        let mut c = Checkpoint::capture(&run, 0, None, None, Tier::Full).unwrap();
+        c.log.push(Event::Input {
+            delta: c.tick,
+            input: Input::NEUTRAL,
+        });
+        assert_eq!(
+            restore(&c, &mut Same(strip())).err(),
+            Some("input after the saved race")
+        );
+    }
+
+    #[test]
     fn a_fork_checkpoint_is_the_same_fork_again() {
         let track = strip();
         let mut run = RunState::new(3, &mut Same(track)).unwrap();
@@ -440,7 +573,7 @@ mod tests {
             n += 1;
         }
         assert_eq!(run.phase(), RunPhase::Forking, "the drag strip finishes");
-        let c = Checkpoint::capture(&run, 0, None, None, false).unwrap();
+        let c = Checkpoint::capture(&run, 0, None, None, Tier::Full).unwrap();
         let Read::Checkpoint(back) = read(&c.encode()) else {
             panic!("did not read back");
         };
@@ -456,16 +589,17 @@ mod tests {
         assert!(matches!(read("   \n"), Read::Empty));
         assert!(matches!(read("not a checkpoint\n"), Read::Aside));
         assert!(matches!(read("racer-progress 1\n"), Read::Aside));
+        assert!(matches!(read("racer-progress 2\n"), Read::Aside));
         let track = strip();
         let mut run = RunState::new(1, &mut Same(track)).unwrap();
         run.step(Input::NEUTRAL);
-        let mut c = Checkpoint::capture(&run, 0, None, None, false).unwrap();
+        let mut c = Checkpoint::capture(&run, 0, None, None, Tier::Full).unwrap();
         c.epoch = SIM_EPOCH.wrapping_add(1);
         assert!(
             matches!(read(&c.encode()), Read::Aside),
             "another epoch is kept aside, not resumed"
         );
-        let mut text = Checkpoint::capture(&run, 0, None, None, false)
+        let mut text = Checkpoint::capture(&run, 0, None, None, Tier::Full)
             .unwrap()
             .encode();
         text.push_str("extra\n");
@@ -487,7 +621,7 @@ mod tests {
     #[test]
     fn a_checkpoint_cut_anywhere_is_not_a_checkpoint() {
         let run = busy_run(300);
-        let text = Checkpoint::capture(&run, 0, None, None, false)
+        let text = Checkpoint::capture(&run, 0, None, None, Tier::Full)
             .unwrap()
             .encode();
         for cut in 0..text.len() {
@@ -505,7 +639,7 @@ mod tests {
         // Format 1 is format 2 without the state line: whole or cut, it
         // cannot be told apart, so it is not resumed.
         let run = busy_run(120);
-        let text = Checkpoint::capture(&run, 0, None, None, false)
+        let text = Checkpoint::capture(&run, 0, None, None, Tier::Full)
             .unwrap()
             .encode();
         let body = text.split_once('\n').unwrap().1;
@@ -518,7 +652,7 @@ mod tests {
     #[test]
     fn a_checkpoint_that_rebuilds_another_run_is_refused() {
         let run = busy_run(200);
-        let mut c = Checkpoint::capture(&run, 0, None, None, false).unwrap();
+        let mut c = Checkpoint::capture(&run, 0, None, None, Tier::Full).unwrap();
         // A log that lost its last input change still parses and still
         // drives to the saved tick, on a different line.
         c.log.pop();
@@ -551,7 +685,7 @@ mod tests {
             }
         }
         assert_eq!(run.phase(), RunPhase::Racing);
-        let text = Checkpoint::capture(&run, 0, None, None, false)
+        let text = Checkpoint::capture(&run, 0, None, None, Tier::Full)
             .unwrap()
             .encode();
         // Cut between two tokens of the log: every token left is whole,

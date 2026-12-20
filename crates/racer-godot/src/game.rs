@@ -444,6 +444,8 @@ impl INode2D for Racer {
     }
 
     fn exit_tree(&mut self) {
+        // A native window close need not send focus-out before teardown.
+        self.suspend_play();
         self.end_bench("closed");
         // Stop every voice while the audio driver is still running. Godot
         // schedules a fade-out on the mixer thread rather than releasing
@@ -561,9 +563,7 @@ impl INode2D for Racer {
                 if what == CanvasItemNotification::APPLICATION_PAUSED {
                     self.end_bench("paused");
                 }
-                self.events.clear();
-                let fx = self.g.focus_lost();
-                self.apply(fx);
+                self.suspend_play();
             }
             CanvasItemNotification::WM_WINDOW_FOCUS_IN
             | CanvasItemNotification::APPLICATION_FOCUS_IN
@@ -688,6 +688,14 @@ impl Racer {
         }
     }
 
+    fn suspend_play(&mut self) {
+        self.events.clear();
+        if !crash::panicked() {
+            let fx = self.g.focus_lost();
+            self.apply(fx);
+        }
+    }
+
     /// Leave the app. iOS ignores `SceneTree::quit` and aborts in `exit`,
     /// so it uses the same immediate exit as the benchmark (`process_exit`).
     fn leave(&mut self) {
@@ -696,7 +704,10 @@ impl Racer {
             == perf::device::ProcessExit::Immediate
         {
             #[cfg(target_os = "ios")]
-            perf::device::exit_now();
+            {
+                self.suspend_play();
+                perf::device::exit_now();
+            }
         }
         #[cfg(not(target_os = "ios"))]
         self.base().get_tree().quit();
@@ -728,24 +739,6 @@ impl Racer {
 /// Whether the one-thumb pad is shown: `on` or `off`, in the user data
 /// directory. Missing means off.
 const TOUCH_PAD_FILE: &str = "touch-pad.txt";
-
-/// What a file kept aside means to the player.
-#[derive(Clone, Copy)]
-enum Aside {
-    /// A record (daily, ghosts, runs, settings): SAVED DATA KEPT ASIDE.
-    Damaged,
-    /// The race checkpoint: COULD NOT RESUME.
-    Checkpoint,
-}
-
-impl Aside {
-    fn note(self, g: &mut Game) {
-        match self {
-            Aside::Damaged => g.note_damaged_save(),
-            Aside::Checkpoint => g.note_resume_refused(),
-        }
-    }
-}
 
 fn user_path(name: &str) -> std::path::PathBuf {
     let dir = ProjectSettings::singleton()
@@ -1174,11 +1167,6 @@ impl Racer {
     /// Move `path` to a `.corrupt` sidecar. False if it could not be moved:
     /// further saves are held so the bytes stay put.
     fn keep_aside(&mut self, path: &std::path::Path) -> bool {
-        self.keep_aside_as(path, Aside::Damaged)
-    }
-
-    /// [`Self::keep_aside`], saying `why` to the player.
-    fn keep_aside_as(&mut self, path: &std::path::Path, why: Aside) -> bool {
         match crate::persist::keep_aside(path) {
             Ok(dest) => {
                 godot_warn!(
@@ -1186,7 +1174,7 @@ impl Racer {
                     path.display(),
                     dest.display()
                 );
-                why.note(&mut self.g);
+                self.g.note_damaged_save();
                 true
             }
             Err(e) => {
@@ -1195,7 +1183,7 @@ impl Racer {
                     path.display()
                 );
                 self.hold_saves = true;
-                why.note(&mut self.g);
+                self.g.note_damaged_save();
                 false
             }
         }
@@ -1207,27 +1195,18 @@ impl Racer {
     /// not be moved — in that case it is still at `path` and must not be
     /// replaced.
     fn take_save(&mut self, path: &std::path::Path) -> Option<(std::path::PathBuf, String)> {
-        self.take_save_as(path, Aside::Damaged)
-    }
-
-    /// [`Self::take_save`], saying `why` for a file kept aside.
-    fn take_save_as(
-        &mut self,
-        path: &std::path::Path,
-        why: Aside,
-    ) -> Option<(std::path::PathBuf, String)> {
         use crate::persist::Opened;
         match crate::persist::opened_save(path) {
             Opened::Text { path, text } => Some((path, text)),
             Opened::Missing => None,
             Opened::Unreadable { path: bad } => {
-                if !self.keep_aside_as(&bad, why) {
+                if !self.keep_aside(&bad) {
                     return None;
                 }
                 match crate::persist::opened_save(path) {
                     Opened::Text { path, text } => Some((path, text)),
                     Opened::Unreadable { path: bad } => {
-                        self.keep_aside_as(&bad, why);
+                        self.keep_aside(&bad);
                         None
                     }
                     Opened::Missing => None,
@@ -1272,48 +1251,38 @@ impl Racer {
     /// told COULD NOT RESUME, not that saved data was damaged: their
     /// ghosts and daily record are untouched.
     fn load_progress(&mut self) {
-        let Some((path, text)) =
-            self.take_save_as(&user_path(crate::progress::FILE), Aside::Checkpoint)
-        else {
-            return;
-        };
-        match crate::progress::read(&text) {
-            crate::progress::Read::Checkpoint(c) => self.g.offer_resume(c),
-            crate::progress::Read::Empty => {}
-            crate::progress::Read::Aside => {
-                self.keep_aside_as(&path, Aside::Checkpoint);
+        use crate::progress::{self, Read};
+        let path = user_path(progress::FILE);
+        match progress::load(&path) {
+            Ok(Read::Checkpoint(c)) if c.tier == self.g.tier => self.g.offer_resume(c),
+            Ok(Read::Empty) => {}
+            Ok(Read::Aside | Read::Checkpoint(_)) => {
+                self.g.note_resume_refused();
+                if std::fs::symlink_metadata(&path).is_ok_and(|m| m.is_file()) {
+                    if let Err(e) = crate::persist::keep_aside(&path) {
+                        godot_warn!("racer: could not keep {} aside: {e}", path.display());
+                    }
+                }
+            }
+            Err(e) => {
+                self.g.note_resume_refused();
+                godot_warn!("racer: could not load {}: {e}", path.display());
             }
         }
     }
 
     fn save_progress(&mut self, text: &str) {
-        if self.hold_saves {
-            godot_warn!("racer: not writing the checkpoint, a damaged save is still in place");
-            return;
-        }
         let path = user_path(crate::progress::FILE);
-        if matches!(
-            crate::persist::opened_save(&path),
-            crate::persist::Opened::Unreadable { .. }
-        ) {
-            godot_warn!("racer: not replacing unreadable {}", path.display());
-            return;
-        }
-        if let Err(e) = write_atomic(&path, text) {
+        if let Err(e) = crate::progress::save(&path, text) {
             godot_warn!("racer: could not save {}: {e}", path.display());
         }
     }
 
     fn clear_progress(&mut self) {
         let path = user_path(crate::progress::FILE);
-        if matches!(
-            crate::persist::opened_save(&path),
-            crate::persist::Opened::Unreadable { .. }
-        ) {
-            return;
+        if let Err(e) = crate::progress::clear(&path) {
+            godot_warn!("racer: could not retire {}: {e}", path.display());
         }
-        let _ = std::fs::remove_file(&path);
-        let _ = std::fs::remove_file(path.with_extension("tmp"));
     }
 
     fn load_saved_livery(&mut self) {
@@ -1804,6 +1773,54 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn only_a_committed_checkpoint_can_survive_a_restart() {
+        use crate::progress::{self, Checkpoint, Read};
+        let dir = scratch("progress");
+        let path = dir.join(progress::FILE);
+        let tmp = path.with_extension("tmp");
+        let layout = racer_sim::layout::bundled::layouts().remove(0);
+        let (track, _) = racer_sim::layout::race_track(&layout).unwrap();
+        let mut run = racer_sim::run::RunState::single(
+            layout.hash(),
+            track,
+            racer_sim::layout::CUSTOM_LOADOUT,
+        );
+        let take = |r: &racer_sim::run::RunState| {
+            Checkpoint::capture(
+                r,
+                0,
+                None,
+                Some(layout.to_code().unwrap()),
+                Default::default(),
+            )
+            .unwrap()
+        };
+        let old = take(&run);
+        run.step(racer_sim::input::Input::NEUTRAL);
+        let next = take(&run);
+
+        std::fs::write(&tmp, old.encode()).unwrap();
+        assert_eq!(progress::load(&path).unwrap(), Read::Empty);
+        progress::save(&path, &old.encode()).unwrap();
+        assert!(!tmp.exists());
+        std::fs::write(&tmp, next.encode()).unwrap(); // process died before rename
+        assert_eq!(progress::load(&path).unwrap(), Read::Checkpoint(old));
+        progress::save(&path, &next.encode()).unwrap();
+        assert_eq!(
+            progress::load(&path).unwrap(),
+            Read::Checkpoint(next.clone())
+        );
+        std::fs::write(&tmp, next.encode()).unwrap();
+        std::fs::write(&path, [0xff, 0xfe]).unwrap();
+        assert_eq!(progress::load(&path).unwrap(), Read::Aside);
+        progress::clear(&path).unwrap();
+        progress::clear(&path).unwrap();
+        assert_eq!(progress::load(&path).unwrap(), Read::Empty);
+        assert!(!tmp.exists());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

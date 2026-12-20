@@ -140,6 +140,7 @@ impl Shared {
 pub struct Worker {
     shared: Arc<Shared>,
     rx: Receiver<Done>,
+    threads: Vec<std::thread::JoinHandle<()>>,
     /// Every key asked for, to send each once.
     asked: BTreeSet<Key>,
     /// The keys asked for by [`Build::request`] (or promoted to it).
@@ -158,24 +159,26 @@ impl Worker {
 
     /// Spawn `n` workers (at least one) getting tracks from `source`.
     pub fn with(n: usize, source: Source) -> Worker {
-        let shared = Arc::new(Shared::default());
         let (done, rx) = channel::<Done>();
-        for i in 0..n.max(1) {
-            let (shared, done, source) = (shared.clone(), done.clone(), source.clone());
-            std::thread::Builder::new()
-                .name(format!("racer-tracks-{i}"))
-                .spawn(move || work(&shared, &done, &*source))
-                .expect("spawn a track builder");
-        }
-        Worker {
-            shared,
+        let mut worker = Worker {
+            shared: Arc::new(Shared::default()),
             rx,
+            threads: Vec::new(),
             asked: BTreeSet::new(),
             requested: BTreeSet::new(),
             built: Vec::new(),
             refused: Vec::new(),
             proved: Vec::new(),
+        };
+        for i in 0..n.max(1) {
+            let (shared, done, source) = (worker.shared.clone(), done.clone(), source.clone());
+            let thread = std::thread::Builder::new()
+                .name(format!("racer-tracks-{i}"))
+                .spawn(move || work(&shared, &done, &*source))
+                .expect("spawn a track builder");
+            worker.threads.push(thread);
         }
+        worker
     }
 
     /// Sort what has finished into tracks and proofs.
@@ -214,6 +217,12 @@ impl Drop for Worker {
     fn drop(&mut self) {
         self.shared.with(|q| q.closed = true);
         self.shared.wake.notify_all();
+        // Godot can unload the GDExtension immediately after dropping the
+        // game. No worker may still be executing its code at that point.
+        // Closed workers exit after their current job, not queued work.
+        for thread in self.threads.drain(..) {
+            let _ = thread.join();
+        }
     }
 }
 
@@ -335,6 +344,42 @@ impl<F: FnMut(Key) -> Track> Build for Inline<F> {
 mod tests {
     use super::*;
     use racer_sim::run::Tracks;
+
+    #[test]
+    fn dropping_the_builder_waits_for_in_flight_work_but_not_the_queue() {
+        use std::sync::Barrier;
+        use std::time::Duration;
+        let (started, seen) = channel();
+        let (finished, result) = channel();
+        let release = Arc::new(Barrier::new(2));
+        let gate = release.clone();
+        let mut w = Worker::with(
+            1,
+            Arc::new(move |key| {
+                started.send(key).unwrap();
+                gate.wait();
+                finished.send(key).unwrap();
+                Err(())
+            }),
+        );
+        let shared = w.shared.clone();
+        let opener = std::thread::spawn(move || {
+            let queues = shared.queues.lock().unwrap();
+            drop(shared.wake.wait_while(queues, |q| !q.closed).unwrap());
+            release.wait();
+        });
+        let key = (7, 0, 0);
+        w.request(key);
+        assert_eq!(seen.recv_timeout(Duration::from_secs(5)).unwrap(), key);
+        w.prefetch((7, 1, 0));
+        drop(w);
+        assert_eq!(result.try_recv().unwrap(), key, "in-flight job finished");
+        assert_eq!(
+            seen.try_recv(),
+            Err(std::sync::mpsc::TryRecvError::Disconnected)
+        );
+        opener.join().unwrap();
+    }
 
     #[test]
     fn the_worker_builds_what_generate_builds() {

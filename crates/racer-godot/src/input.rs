@@ -139,6 +139,8 @@ pub mod bind {
     pub const PAD_PAUSE: &[Pad] = &[Pad::Start, Pad::Back];
     /// DAILY on the title (keys: a typed `D`).
     pub const PAD_DAILY: &[Pad] = &[Pad::North];
+    /// START a new run even when the confirm button would Continue.
+    pub const PAD_NEW_RUN: &[Pad] = &[Pad::West];
     pub const MENU_LEFT: &[Key] = &[Key::Left, Key::A];
     pub const MENU_RIGHT: &[Key] = &[Key::Right, Key::D];
     pub const MENU_UP: &[Key] = &[Key::Up, Key::W];

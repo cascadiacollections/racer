@@ -1037,6 +1037,7 @@ impl Game {
         // arm ends it this frame. Switching to the title here would let
         // this frame's confirm start a new run.
         if self.mode == Mode::Building
+            && self.demo.is_none()
             && self
                 .resume
                 .as_ref()
@@ -1491,6 +1492,9 @@ impl Game {
         let was = self.mode;
         if back {
             self.back();
+            if self.mode == Mode::Title {
+                return;
+            }
         }
         let back = back && self.mode == was;
         match self.mode {
@@ -1503,12 +1507,18 @@ impl Game {
                 if self.has_last_crash() && (self.touch.pressed(Action::CopyReport) || typed(b'C'))
                 {
                     self.copy_last_crash();
-                } else if confirm || self.touch.pressed(Action::Start) {
+                } else if self.touch.pressed(Action::Start)
+                    || typed(b'N')
+                    || any(&[], bind::PAD_NEW_RUN)
+                {
                     self.sfx.push(Sfx::Click);
                     self.start(i.entropy, false);
-                } else if self.touch.pressed(Action::ResumeRun) {
+                } else if self.has_resume() && (confirm || self.touch.pressed(Action::ResumeRun)) {
                     self.sfx.push(Sfx::Click);
                     self.resume_saved();
+                } else if confirm {
+                    self.sfx.push(Sfx::Click);
+                    self.start(i.entropy, false);
                 } else if let Some(day) = self.today.filter(|_| daily) {
                     self.sfx.push(Sfx::Click);
                     self.start_daily(day);
@@ -1520,7 +1530,7 @@ impl Game {
                 }
             }
             Mode::Building => {
-                if self.resume.is_some() {
+                if self.resume.is_some() && self.demo.is_none() {
                     self.try_finish_resume();
                 } else {
                     let key = (self.seed, 0, 0);
@@ -1580,23 +1590,37 @@ impl Game {
         }
     }
 
-    /// A checkpoint of the race on screen, if one is still going.
+    /// Whether there is a checkpoint to offer on the title.
     pub fn has_resume(&self) -> bool {
         self.resume.is_some()
     }
 
-    /// Remember `c` for the title's RESUME. A launch after the process was
-    /// killed offers it; a live return does not need to.
+    /// Remember `c` for the title's Continue. Do not change the run cap
+    /// by resuming a checkpoint made in the other edition.
     pub fn offer_resume(&mut self, c: crate::progress::Checkpoint) {
-        self.resume = Some(c);
+        if c.tier == self.tier {
+            self.resume = Some(c);
+        } else {
+            self.note_resume_refused();
+        }
     }
 
-    /// The window lost focus or the app was sent to the background: let go
-    /// of every finger, pause a race, and keep the race so a killed process
-    /// can be resumed.
+    fn retire_progress(&mut self) {
+        self.resume = None;
+        self.fx.push(Effect::ClearProgress);
+    }
+
+    fn tracks_progress(&self) -> bool {
+        self.demo.is_none() && !self.custom.as_ref().is_some_and(|c| c.test)
+    }
+
+    /// Focus loss, background or shutdown: release controls, pause a live
+    /// race and checkpoint it so another process can resume it.
     pub fn focus_lost(&mut self) -> Vec<Effect> {
         self.touch.release_all();
+        self.held = Held::default();
         self.ramp = SteerRamp::default();
+        self.sim_clock.reset();
         if self.mode == Mode::Racing && self.celebrate.take().is_some() {
             // A finish held on the road is decided but not yet saved: no
             // checkpoint covers it (the old one would offer the race
@@ -1608,18 +1632,21 @@ impl Game {
             self.paused = true;
             self.fx.push(Effect::KeepScreenOn(false));
         }
-        if self.demo.is_none() && matches!(self.mode, Mode::Racing | Mode::Fork) {
+        if self.tracks_progress() && matches!(self.mode, Mode::Racing | Mode::Fork) {
             if let Some(run) = &self.run {
-                let layout = self.custom.as_ref().and_then(|c| c.layout.to_code().ok());
-                let test = self.custom.as_ref().is_some_and(|c| c.test);
-                if let Some(c) = crate::progress::Checkpoint::capture(
-                    run,
-                    self.attempt,
-                    self.daily,
-                    layout,
-                    test,
-                ) {
-                    self.fx.push(Effect::SaveProgress(c.encode()));
+                // A custom road must carry its code. If it cannot encode,
+                // do not accidentally save it as a generated run.
+                let layout = self.custom.as_ref().map(|c| c.layout.to_code()).transpose();
+                if let Ok(layout) = layout {
+                    if let Some(c) = crate::progress::Checkpoint::capture(
+                        run,
+                        self.attempt,
+                        self.daily,
+                        layout,
+                        self.tier,
+                    ) {
+                        self.fx.push(Effect::SaveProgress(c.encode()));
+                    }
                 }
             }
         }
@@ -1766,14 +1793,15 @@ impl Game {
             0 => format!("{kind}-{:016x}.txt", f.replay.run_seed),
             n => format!("{kind}-{:016x}-{n}.txt", f.replay.run_seed),
         };
+        // Retire before filing an ending: an interrupted shutdown must
+        // not offer an already filed race again.
+        if self.tracks_progress() {
+            self.retire_progress();
+        }
         self.fx.push(Effect::SaveRun {
             name,
             text: encode_run(&f),
         });
-        // The run is on disk as a finished file. The checkpoint would
-        // offer it again as if it were still going.
-        self.resume = None;
-        self.fx.push(Effect::ClearProgress);
     }
 
     fn go_to_title(&mut self) {
@@ -1864,7 +1892,7 @@ impl Game {
                     self.fail_resume();
                     return;
                 };
-                match crate::custom::Custom::of(layout, None, c.test) {
+                match crate::custom::Custom::of(layout, None, false) {
                     Ok(custom) => Some(custom),
                     Err(_) => {
                         self.fail_resume();
@@ -1891,8 +1919,7 @@ impl Game {
     }
 
     fn fail_resume(&mut self) {
-        self.resume = None;
-        self.fx.push(Effect::ClearProgress);
+        self.retire_progress();
         if self.mode != Mode::Title {
             self.go_to_title();
         } else {
@@ -1992,8 +2019,9 @@ impl Game {
     pub fn start_seed(&mut self, seed: u64, demo: bool) {
         self.save_note = None;
         self.resumed = false;
-        self.resume = None;
-        self.fx.push(Effect::ClearProgress);
+        if !demo {
+            self.retire_progress();
+        }
         self.seed = seed;
         self.forget_tracks(seed);
         if self.road_refused((seed, 0, 0)) {
@@ -2031,6 +2059,9 @@ impl Game {
     /// Race `c`'s layout alone, at once: a custom race (DESIGN §9.6).
     pub fn start_custom(&mut self, c: Custom) {
         self.go_to_title();
+        if !c.test {
+            self.retire_progress();
+        }
         self.attempt = 0;
         self.seed = c.layout.hash();
         self.run = Some(RunState::single(self.seed, c.track.clone(), CUSTOM_LOADOUT));
@@ -2313,6 +2344,14 @@ impl Game {
         let timed = !run.race().track().allot_ticks().is_empty();
         let done = run.results().len();
         if matches!(phase, RunPhase::Forking | RunPhase::Won) {
+            // A terminal finish is no longer resumable, even during its
+            // presentation hold, before the result replay is written.
+            if self.celebrate.is_none()
+                && self.tracks_progress()
+                && (phase == RunPhase::Won || self.ends_at_fork(done))
+            {
+                self.retire_progress();
+            }
             self.record_best();
             self.record_stars();
         } else if phase == RunPhase::Lost {
@@ -2494,6 +2533,7 @@ mod tests {
     use super::*;
     use crate::builder::{Inline, Key};
     use crate::input::Key as K;
+    use crate::tier::Tier;
     use racer_sim::track::fixtures;
 
     /// A builder that hands out the drag strip with `allot` seconds per
@@ -2662,11 +2702,146 @@ mod tests {
             }],
             vec![],
         );
-        assert!(fx.iter().any(|e| matches!(e, Effect::ClearProgress)));
+        let retire = fx
+            .iter()
+            .position(|e| matches!(e, Effect::ClearProgress))
+            .unwrap();
+        let replay = fx
+            .iter()
+            .position(|e| matches!(e, Effect::SaveRun { .. }))
+            .unwrap();
+        assert!(retire < replay);
+        assert!(!again.has_resume());
+        assert!(!again
+            .focus_lost()
+            .iter()
+            .any(|e| matches!(e, Effect::SaveProgress(_))));
+    }
+
+    #[test]
+    fn continuing_a_daily_through_a_fork_keeps_the_same_attempt_score_and_replay() {
+        let day = 20_744;
+        let mut live = game(30.0);
+        live.tier = Tier::Shareware;
+        live.start_daily(day);
+        frame(&mut live, vec![], vec![]);
+        for _ in 0..20 {
+            frame(&mut live, vec![], vec![K::Right]);
+        }
+        let text = live
+            .focus_lost()
+            .into_iter()
+            .find_map(|e| match e {
+                Effect::SaveProgress(text) => Some(text),
+                _ => None,
+            })
+            .unwrap();
+        let crate::progress::Read::Checkpoint(c) = crate::progress::read(&text) else {
+            panic!("not a checkpoint");
+        };
+        let mut resumed = game(30.0);
+        resumed.tier = Tier::Shareware;
+        resumed.load_daily(&live.daily_record.encode());
+        resumed.offer_resume(c);
+        frame(&mut resumed, vec![Event::Key(K::Enter)], vec![]);
+        let fx = frame(&mut resumed, vec![], vec![]);
+        assert_eq!(resumed.mode, Mode::Racing);
+        assert_eq!(resumed.daily_record, live.daily_record);
+        assert!(!fx.iter().any(|e| matches!(e, Effect::SaveDaily { .. })));
+        frame(&mut live, vec![Event::Key(K::Enter)], vec![]); // unpause, no ticks
+
+        let mut result_effects = Vec::new();
+        for _ in 0..4000 {
+            let events = vec![Event::Key(K::Enter)]; // choose the easy fork, skip the finish hold
+            let a = frame(&mut live, events.clone(), vec![]);
+            let b = frame(&mut resumed, events, vec![]);
+            assert_eq!(live.mode, resumed.mode);
+            let a_run = live.run.as_ref().unwrap();
+            let b_run = resumed.run.as_ref().unwrap();
+            assert_eq!(a_run.race().tick(), b_run.race().tick());
+            assert_eq!(a_run.log(), b_run.log());
+            assert_eq!(a_run.results(), b_run.results());
+            if live.mode == Mode::Results {
+                let saved = |fx: Vec<Effect>| {
+                    fx.into_iter()
+                        .filter(|e| {
+                            matches!(
+                                e,
+                                Effect::SaveRun { .. }
+                                    | Effect::SaveDaily { .. }
+                                    | Effect::ClearProgress
+                            )
+                        })
+                        .collect::<Vec<_>>()
+                };
+                result_effects = saved(a);
+                assert_eq!(result_effects, saved(b));
+                break;
+            }
+        }
+        assert_eq!(live.mode, Mode::Results);
+        assert_eq!(live.daily_record.tries, 1);
+        assert_eq!(live.daily_record.best.unwrap().cleared, 2);
+        assert_eq!(live.daily_record, resumed.daily_record);
         assert!(matches!(
-            crate::progress::read("garbage"),
-            crate::progress::Read::Aside
+            result_effects.first(),
+            Some(Effect::ClearProgress)
         ));
+        assert!(result_effects
+            .iter()
+            .any(|e| matches!(e, Effect::SaveRun { .. })));
+    }
+
+    #[test]
+    fn a_new_race_retires_the_offer_but_demo_and_editor_test_drives_leave_it_alone() {
+        let mut live = game(30.0);
+        start(&mut live);
+        let c = crate::progress::Checkpoint::capture(
+            live.run.as_ref().unwrap(),
+            0,
+            None,
+            None,
+            Tier::Full,
+        )
+        .unwrap();
+        let mut wrong_edition = game(30.0);
+        wrong_edition.tier = Tier::Shareware;
+        wrong_edition.offer_resume(c.clone());
+        assert!(!wrong_edition.has_resume());
+
+        let mut g = game(30.0);
+        g.offer_resume(c.clone());
+        g.start_seed(c.seed, true); // even a demo of the same road is not a Continue
+        let fx = frame(&mut g, vec![], vec![]);
+        assert_eq!(g.mode, Mode::Racing);
+        assert!(g.demo() && g.has_resume());
+        assert!(!fx.contains(&Effect::ClearProgress));
+        assert!(!g
+            .focus_lost()
+            .iter()
+            .any(|e| matches!(e, Effect::SaveProgress(_))));
+        frame(&mut g, vec![Event::Back], vec![]);
+        assert_eq!(g.mode, Mode::Title);
+        assert!(g.has_resume());
+
+        let layout = racer_sim::layout::bundled::layouts().remove(0);
+        g.start_custom(crate::custom::Custom::of(layout.clone(), None, true).unwrap());
+        assert!(g.has_resume());
+        assert!(!g
+            .focus_lost()
+            .iter()
+            .any(|e| matches!(e, Effect::ClearProgress | Effect::SaveProgress(_))));
+        g.start_custom(crate::custom::Custom::of(layout, None, false).unwrap());
+        let fx = frame(&mut g, vec![], vec![]);
+        assert!(!g.has_resume());
+        assert!(fx.contains(&Effect::ClearProgress));
+
+        let mut g = game(30.0);
+        g.offer_resume(c);
+        let fx = frame(&mut g, vec![Event::Key(K::Char(b'N'))], vec![]);
+        assert_eq!(g.mode, Mode::Building);
+        assert!(!g.has_resume());
+        assert!(fx.contains(&Effect::ClearProgress));
     }
 
     #[test]
@@ -2677,7 +2852,7 @@ mod tests {
         for _ in 0..200 {
             run.step(racer_sim::input::Input::NEUTRAL);
         }
-        let mut c = crate::progress::Checkpoint::capture(&run, 0, None, None, false).unwrap();
+        let mut c = crate::progress::Checkpoint::capture(&run, 0, None, None, Tier::Full).unwrap();
         c.state ^= 1; // rebuilds a race other than the one left
         let mut g = Game::new(Box::new(Inline::new(|k: Key| {
             Generate
@@ -2725,7 +2900,7 @@ mod tests {
             n += 1;
         }
         assert_eq!(run.phase(), RunPhase::Forking, "the bot clears track 0");
-        let c = crate::progress::Checkpoint::capture(&run, 0, None, None, false).unwrap();
+        let c = crate::progress::Checkpoint::capture(&run, 0, None, None, Tier::Full).unwrap();
         let crate::progress::Read::Checkpoint(c) = crate::progress::read(&c.encode()) else {
             panic!("not a checkpoint");
         };
@@ -2834,7 +3009,7 @@ mod tests {
         assert_eq!(run.phase(), RunPhase::Racing);
         let hash = state_hash(&run);
         let tick = run.race().tick();
-        let c = crate::progress::Checkpoint::capture(&run, 0, None, None, false).unwrap();
+        let c = crate::progress::Checkpoint::capture(&run, 0, None, None, Tier::Full).unwrap();
 
         let open = Rc::new(Cell::new(false));
         let builds = Rc::new(Cell::new(0));
