@@ -47,8 +47,9 @@ stripped template: the published `godot-templates-ios` release, or a local
    CSV. The overlay is not in a release build; the CSV is the timing record.
 5. Do not compare that soak with `just ios-bench 60 mobile` on the stripped
    archive. That launch dies in `command_bind_push_constants`.
-6. Save and resume: start a real run, leave, force-quit, launch again. The
-   run file should still be there.
+6. Save and resume: start a real run, background it, then relaunch after
+   the process is reclaimed. CONTINUE should return to the same corner and
+   timer. After finishing the run, CONTINUE should no longer appear.
 
 `just ios` without `release` stays on the official debug template and does
 not need `ios.zip`. A release export that printed the official-template

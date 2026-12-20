@@ -147,11 +147,11 @@ the one already on the device, or uninstall first.
    (`just ios-launch`), confirm a multiply-blended canvas sprite or effect is
    not darker than the same scene on 4.7.2. iOS ships Compatibility, which
    is the renderer GH-124838 changed, so this check is the iOS path too.
-4. **Save and resume.** Start a real run (not DEMO), quit to the title or
-   leave mid-race so the run is written, force-stop, and launch again. The
-   run file under the app's `runs` directory must still be there
-   (`user://runs`, which on Android is the external files dir
-   `just pull-runs` reads).
+4. **Save and resume.** Start a real run (not DEMO). Close the desktop
+   window mid-race, or background the mobile app before it is reclaimed.
+   Relaunch and choose CONTINUE: it should return to the same corner and
+   timer. Then choose QUIT in the pause menu and relaunch again: CONTINUE
+   should be gone, with the abandoned run in the separate `runs` directory.
 
 ## Sizes
 

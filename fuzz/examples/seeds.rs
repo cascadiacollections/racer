@@ -287,13 +287,7 @@ mod saves {
             ));
         }
         let code = layout.map(|l| l.to_code().expect("a code"));
-        if let Some(c) = Checkpoint::capture(
-            &live,
-            i as u32,
-            i.is_multiple_of(2).then_some(20_800),
-            code,
-            false,
-        ) {
+        if let Some(c) = Checkpoint::capture(&live, i as u32, None, code, Default::default()) {
             write(
                 "saves",
                 &format!("progress-{i}"),

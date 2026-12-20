@@ -198,6 +198,22 @@ sit above Android's gesture area. Every device quantises to the same one byte
 per tick (seven steering levels, brake, drift), so a replay cannot tell them
 apart.
 
+### Continue a race
+
+Closing the game normally or sending it to the background saves one local
+checkpoint. If the OS reclaims the backgrounded process, pick **CONTINUE**
+on the title (or press Enter / A) to return to the same simulation tick or
+fork. **START** (`N` / X), **DAILY** and starting a course replace the old
+checkpoint. **QUIT** in the pause menu or Back at a fork abandons the run;
+it does not suspend it. Finished and abandoned runs still have separate
+replay files.
+
+Continue supports generated runs, dailies, and timed or free-drive courses
+in the same edition and simulation epoch. It does not save demos, editor
+test drives, or editor context. Older checkpoint formats and unreadable
+checkpoints are not offered. A forced kill without a background or shutdown
+notification can lose progress since the last successful save.
+
 ## How tracks are proven
 
 Every track is proven before it is shown: not "probably drivable", but driven,
