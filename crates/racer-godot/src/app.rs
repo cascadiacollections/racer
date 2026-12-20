@@ -1826,6 +1826,20 @@ impl Game {
         self.fx.push(Effect::Redraw);
     }
 
+    /// Start the attract sequence once, after loading saves and handling
+    /// launch flags. Recovery messages must stay visible on the title.
+    pub fn start_opening_demo(&mut self, entropy: u64) -> bool {
+        if self.mode != Mode::Title
+            || self.has_last_crash()
+            || self.save_note.is_some()
+            || self.road_note.is_some()
+        {
+            return false;
+        }
+        self.start(entropy, true);
+        self.demo()
+    }
+
     fn start(&mut self, entropy: u64, demo: bool) {
         self.attempt = 0;
         self.start_seed(mix64(entropy).max(1), demo);
@@ -3319,6 +3333,47 @@ mod tests {
         assert!(g.run.as_ref().unwrap().race().car().x < 0.0);
         frame(&mut g, vec![Event::FingerUp { index: 0 }], vec![]);
         assert!(!g.held.left);
+    }
+
+    #[test]
+    fn opening_goes_straight_to_the_live_demo_and_a_tap_opens_the_title() {
+        let mut g = game(60.0);
+        assert!(g.start_opening_demo(42));
+        assert_eq!(g.mode, Mode::Building);
+        assert!(g.demo());
+        let fx = frame(&mut g, vec![], vec![]);
+        assert_eq!(g.mode, Mode::Racing);
+        assert!(!fx.contains(&Effect::ClearProgress));
+        assert!(!g.start_opening_demo(43));
+        frame(
+            &mut g,
+            vec![Event::FingerDown {
+                index: 0,
+                x: 90.0,
+                y: 100.0,
+            }],
+            vec![],
+        );
+        assert_eq!(g.mode, Mode::Title);
+        assert!(!g.demo());
+    }
+
+    #[test]
+    fn opening_can_be_skipped_while_loading_and_never_hides_a_recovery_notice() {
+        let mut g = game(60.0);
+        assert!(g.start_opening_demo(42));
+        frame(&mut g, vec![Event::Key(K::Enter)], vec![]);
+        assert_eq!(g.mode, Mode::Title);
+        assert!(!g.demo());
+
+        g.note_resume_refused();
+        assert!(!g.start_opening_demo(42));
+        let mut g = game(60.0);
+        g.note_damaged_save();
+        assert!(!g.start_opening_demo(42));
+        let mut g = game(60.0);
+        g.set_last_crash(Some("report".into()));
+        assert!(!g.start_opening_demo(42));
     }
 
     #[test]

@@ -163,6 +163,11 @@ derived from it. F-Droid still signs the APK, and the preset keeps
 
 ## Controls
 
+The opening splash runs while the first road builds, then reveals a live,
+silent demo. Tap or press a key or pad button during either to open the title.
+The demo leaves **CONTINUE** intact. A recovery notice goes straight to the
+title. **Calm** keeps the splash still and cuts directly to the demo.
+
 | | Touch | Keys | Pad |
 |---|---|---|---|
 | Steer | Drag left/right from your touch-down point | `←` `→` or `A` `D` | left stick or d-pad |
