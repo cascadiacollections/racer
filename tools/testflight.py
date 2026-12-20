@@ -1,10 +1,14 @@
 #!/usr/bin/env python3
 """Build a signed iOS archive; optionally upload for TestFlight testing.
 
-What to Test is read from ios/WhatToTest.en-US.txt. xcodebuild's upload
-does not send that field to App Store Connect; the text is checked, copied
-next to the archive, and printed so it can be pasted after Apple processes
-the build. The release export's custom template is resolved first
+What to Test is read from ios/WhatToTest.en-US.txt. The text is checked,
+copied next to the archive, and printed. After `xcrun altool` upload
+succeeds and an App Store Connect API key is configured, the script polls
+for the new build and writes the notes to the en-US betaBuildLocalization.
+xcodebuild's own upload does not send that field. When the API key is
+unset, or the build does not appear before the poll timeout, the upload
+still succeeds and the notes can be pasted from the staged file. The
+release export's custom template is resolved first
 (tools/godot_template.py prepare-ios): a pinned or locally built stripped
 ios.zip, or the official Godot template of the pinned version with a warning.
 
@@ -40,6 +44,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -57,6 +62,12 @@ IOS_TARGET = "aarch64-apple-ios"
 WHAT_TO_TEST = ROOT / "ios" / "WhatToTest.en-US.txt"
 # App Store Connect rejects a longer What to Test field.
 WHAT_TO_TEST_MAX = 4000
+WHAT_TO_TEST_LOCALE = "en-US"
+# Newly uploaded builds usually appear within a few minutes. Polling
+# refreshes the App Store Connect JWT before Apple's twenty-minute expiry.
+BUILD_POLL_TIMEOUT_SEC = 20 * 60
+BUILD_POLL_INTERVAL_SEC = 20
+ASC_JWT_REFRESH_SEC = 15 * 60
 
 def run(*args, **kwargs):
     kwargs.setdefault("cwd", ROOT)
@@ -1352,6 +1363,225 @@ def upload_ipa(ipa: Path, *, key_id: str, issuer: str, key_path: Path, home: Pat
             path.unlink(missing_ok=True)
 
 
+def staged_what_to_test_path(build_number: str) -> Path:
+    return ROOT / "build" / "testflight" / build_number / "WhatToTest.en-US.txt"
+
+
+def what_to_test_fallback_message(build_number: str, staged_notes: Path | None = None) -> str:
+    """Non-fatal note after a successful upload that did not send What to Test."""
+    path = staged_notes if staged_notes is not None else staged_what_to_test_path(build_number)
+    try:
+        rel = path.relative_to(ROOT)
+    except ValueError:
+        rel = path
+    return (
+        f"Upload succeeded. What to Test was not sent to App Store Connect. "
+        f"Paste the notes from {rel}."
+    )
+
+
+def print_what_to_test_fallback(build_number: str, staged_notes: Path | None = None) -> None:
+    print(what_to_test_fallback_message(build_number, staged_notes), flush=True)
+
+
+def asc_credentials_configured() -> bool:
+    """True when the App Store Connect API key triple is fully set."""
+    return bool(app_store_connect_auth_flags())
+
+
+def asc_fetch_from_env(*, now=None, sign=None):
+    """App Store Connect fetch that refreshes the JWT. The token is not printed."""
+    key_id = os.environ["APP_STORE_CONNECT_API_KEY_ID"].strip()
+    issuer = os.environ["APP_STORE_CONNECT_ISSUER_ID"].strip()
+    key_path = Path(os.environ["APP_STORE_CONNECT_API_KEY_PATH"].strip())
+    token = ""
+    made = 0.0
+
+    def fetch(method: str, path: str, body: dict | None) -> dict:
+        nonlocal token, made
+        clock = time.time() if now is None else float(now())
+        if not token or clock - made >= ASC_JWT_REFRESH_SEC:
+            token = asc_jwt(key_path, key_id, issuer, now=int(clock), sign=sign)
+            made = clock
+        url = path if path.startswith("https://") else ASC_API + path
+        return asc_json(method, url, token, body)
+
+    return fetch
+
+
+def lookup_app_id(fetch) -> str:
+    """App Store Connect app id for this bundle. filter[app] uses that id."""
+    payload = fetch(
+        "GET",
+        f"/v1/apps?filter[bundleId]={urllib.parse.quote(BUNDLE)}",
+        None,
+    )
+    rows = payload.get("data") or []
+    if not rows or not isinstance(rows[0], dict):
+        raise SystemExit(f"error: App Store Connect has no app for bundle id {BUNDLE}")
+    return _require_resource_id(rows[0].get("id"), "app id")
+
+
+def builds_query(*, app_id: str, short_version: str, build_number: str) -> str:
+    """GET /v1/builds filtered by app, marketing version, and CFBundleVersion."""
+    return (
+        "/v1/builds?"
+        f"filter[app]={urllib.parse.quote(app_id)}"
+        f"&filter[version]={urllib.parse.quote(build_number)}"
+        f"&filter[preReleaseVersion.version]={urllib.parse.quote(short_version)}"
+        "&filter[preReleaseVersion.platform]=IOS"
+        "&limit=10"
+    )
+
+
+def matching_build_id(payload: dict, *, build_number: str) -> str | None:
+    """The uploaded build's id when the list names this CFBundleVersion."""
+    for item in payload.get("data") or []:
+        if not isinstance(item, dict):
+            continue
+        attrs = item.get("attributes") if isinstance(item.get("attributes"), dict) else {}
+        version = attrs.get("version")
+        if version not in (None, build_number):
+            continue
+        ident = item.get("id")
+        if isinstance(ident, str) and _ASC_RESOURCE_ID.fullmatch(ident):
+            return ident
+    return None
+
+
+def poll_uploaded_build(
+    fetch,
+    *,
+    app_id: str,
+    short_version: str,
+    build_number: str,
+    timeout: float = BUILD_POLL_TIMEOUT_SEC,
+    interval: float = BUILD_POLL_INTERVAL_SEC,
+    monotonic=time.monotonic,
+    sleep=time.sleep,
+) -> str | None:
+    """Wait until App Store Connect lists the uploaded build, or timeout."""
+    query = builds_query(
+        app_id=app_id, short_version=short_version, build_number=build_number,
+    )
+    deadline = monotonic() + timeout
+    while True:
+        found = matching_build_id(fetch("GET", query, None), build_number=build_number)
+        if found is not None:
+            return found
+        remaining = deadline - monotonic()
+        if remaining <= 0:
+            return None
+        sleep(min(interval, remaining))
+
+
+def en_us_localization_id(payload: dict) -> str | None:
+    """betaBuildLocalization id whose locale is en-US, if Apple already created one."""
+    for item in payload.get("data") or []:
+        if not isinstance(item, dict):
+            continue
+        attrs = item.get("attributes") if isinstance(item.get("attributes"), dict) else {}
+        if attrs.get("locale") != WHAT_TO_TEST_LOCALE:
+            continue
+        ident = item.get("id")
+        if isinstance(ident, str) and _ASC_RESOURCE_ID.fullmatch(ident):
+            return ident
+    return None
+
+
+def beta_build_localization_patch(loc_id: str, notes: str) -> dict:
+    return {
+        "data": {
+            "type": "betaBuildLocalizations",
+            "id": loc_id,
+            "attributes": {"whatsNew": notes},
+        }
+    }
+
+
+def beta_build_localization_create(*, build_id: str, notes: str) -> dict:
+    return {
+        "data": {
+            "type": "betaBuildLocalizations",
+            "attributes": {"locale": WHAT_TO_TEST_LOCALE, "whatsNew": notes},
+            "relationships": {
+                "build": {"data": {"type": "builds", "id": build_id}},
+            },
+        }
+    }
+
+
+def set_what_to_test(fetch, *, build_id: str, notes: str) -> str:
+    """Write What to Test on the build. PATCH when en-US exists, otherwise POST.
+
+    Returns "PATCH" or "POST".
+    """
+    ident = _require_resource_id(build_id, "build id")
+    payload = fetch("GET", f"/v1/builds/{ident}/betaBuildLocalizations", None)
+    loc_id = en_us_localization_id(payload if isinstance(payload, dict) else {})
+    if loc_id is not None:
+        fetch(
+            "PATCH",
+            f"/v1/betaBuildLocalizations/{loc_id}",
+            beta_build_localization_patch(loc_id, notes),
+        )
+        return "PATCH"
+    fetch(
+        "POST",
+        "/v1/betaBuildLocalizations",
+        beta_build_localization_create(build_id=ident, notes=notes),
+    )
+    return "POST"
+
+
+def publish_what_to_test(
+    *,
+    notes: str,
+    build_number: str,
+    short_version: str,
+    staged_notes: Path | None = None,
+    fetch=None,
+    timeout: float = BUILD_POLL_TIMEOUT_SEC,
+    interval: float = BUILD_POLL_INTERVAL_SEC,
+    monotonic=time.monotonic,
+    sleep=time.sleep,
+) -> bool:
+    """Send What to Test after a successful upload.
+
+    Missing API credentials and a poll timeout print a fallback and return
+    False. The IPA is already in App Store Connect in both cases.
+    """
+    notes_path = staged_notes if staged_notes is not None else staged_what_to_test_path(build_number)
+    if fetch is None:
+        print_what_to_test_fallback(build_number, notes_path)
+        return False
+    print(
+        f"Waiting for App Store Connect to list build {build_number} "
+        f"({short_version}) so What to Test can be set",
+        flush=True,
+    )
+    app_id = lookup_app_id(fetch)
+    build_id = poll_uploaded_build(
+        fetch,
+        app_id=app_id,
+        short_version=short_version,
+        build_number=build_number,
+        timeout=timeout,
+        interval=interval,
+        monotonic=monotonic,
+        sleep=sleep,
+    )
+    if build_id is None:
+        print_what_to_test_fallback(build_number, notes_path)
+        return False
+    action = set_what_to_test(fetch, build_id=build_id, notes=notes)
+    print(
+        f"What to Test for build {build_number} sent to App Store Connect ({action})",
+        flush=True,
+    )
+    return True
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--upload", action="store_true", help="upload the archive to TestFlight (internal-only unless --external is set)")
@@ -1459,6 +1689,10 @@ def main():
     with info.open("rb") as f:
         metadata = plistlib.load(f)
     metadata["CFBundleVersion"] = args.build_number
+    short_version = metadata.get("CFBundleShortVersionString")
+    if not isinstance(short_version, str) or not short_version.strip():
+        raise SystemExit("error: Info.plist has no CFBundleShortVersionString")
+    short_version = short_version.strip()
     # Neither game requests camera, microphone, or photo access.
     for key in ("NSCameraUsageDescription", "NSMicrophoneUsageDescription", "NSPhotoLibraryUsageDescription"):
         if metadata.get(key) == "":
@@ -1481,9 +1715,9 @@ def main():
     print(f"What to Test for build {args.build_number} ({staged_notes.relative_to(ROOT)}):", flush=True)
     print(notes, flush=True)
     print(
-        "The upload does not send What to Test. After Apple finishes processing, "
-        "paste the text above into the build's TestFlight What to Test field "
-        "before submitting it for Beta App Review.",
+        "The notes above are copied next to the archive as a backup. "
+        "After a successful upload with an App Store Connect API key, "
+        "they are sent to the build's en-US What to Test field.",
         flush=True,
     )
     # A distribution archive always exports an IPA, so a run with upload left
@@ -1519,6 +1753,14 @@ def main():
             )
         if args.upload:
             print("Uploaded. Wait for Apple processing, then assign the build to a TestFlight group.")
+            fetch = asc_fetch_from_env() if asc_credentials_configured() else None
+            publish_what_to_test(
+                notes=notes,
+                build_number=args.build_number,
+                short_version=short_version,
+                staged_notes=staged_notes,
+                fetch=fetch,
+            )
         else:
             print(f"Exported {exported_ipa(export_dir)} (not uploaded)", flush=True)
 

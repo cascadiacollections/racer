@@ -1418,6 +1418,281 @@ class TestFlightCITests(unittest.TestCase):
         self.assertIn("paths-ignore", workflow)
         self.assertIn('"altool"', source)
         self.assertIn("destination=export", source)
+        self.assertIn("/v1/betaBuildLocalizations", source)
+        self.assertIn("betaBuildLocalizations", source)
+        self.assertIn("publish_what_to_test", source)
+        self.assertIn("what-to-test", workflow)
+        self.assertIn("App Store Connect API", doc)
+        self.assertIn("WhatToTest.en-US.txt", doc)
+
+
+def _notes() -> str:
+    return tf.read_what_to_test()
+
+
+class WhatToTestUploadTests(unittest.TestCase):
+    """App Store Connect What to Test upload. HTTP is mocked; nothing talks to Apple."""
+
+    def setUp(self) -> None:
+        self.notes = _notes()
+        self.build = "2500.01.02"
+        self.short = "0.1.0"
+        self.app_id = "6826945227"
+        self.build_id = "BUILD123"
+        self.loc_id = "LOCENUS"
+        self.calls: list[tuple[str, str, dict | None]] = []
+        self.clock = 0.0
+        self.slept: list[float] = []
+
+    def monotonic(self) -> float:
+        return self.clock
+
+    def sleep(self, seconds: float) -> None:
+        self.slept.append(seconds)
+        self.clock += seconds
+
+    def fetch_factory(self, handler):
+        def fetch(method, path, body):
+            self.calls.append((method, path, body))
+            return handler(method, path, body)
+
+        return fetch
+
+    def app_and_build(self, *, builds, localizations, write=None):
+        def handler(method, path, body):
+            if path.startswith("/v1/apps?"):
+                self.assertIn("filter[bundleId]=com.cascadiacollections.racer", path)
+                return {"data": [{"id": self.app_id, "type": "apps"}]}
+            if path.startswith("/v1/builds?"):
+                self.assertIn(f"filter[app]={self.app_id}", path)
+                self.assertIn(f"filter[version]={self.build}", path)
+                self.assertIn(f"filter[preReleaseVersion.version]={self.short}", path)
+                self.assertIn("filter[preReleaseVersion.platform]=IOS", path)
+                payload = builds.pop(0) if builds else {"data": []}
+                return payload
+            if path == f"/v1/builds/{self.build_id}/betaBuildLocalizations":
+                self.assertEqual(method, "GET")
+                return localizations
+            if write is not None:
+                return write(method, path, body)
+            raise AssertionError((method, path, body))
+
+        return handler
+
+    def test_polls_until_the_uploaded_build_appears(self) -> None:
+        builds = [
+            {"data": []},
+            {"data": []},
+            {"data": [{
+                "id": self.build_id,
+                "type": "builds",
+                "attributes": {"version": self.build, "processingState": "PROCESSING"},
+            }]},
+        ]
+
+        def write(method, path, body):
+            self.assertEqual(method, "POST")
+            self.assertEqual(path, "/v1/betaBuildLocalizations")
+            return {"data": {"id": "NEWLOC"}}
+
+        fetch = self.fetch_factory(self.app_and_build(
+            builds=builds,
+            localizations={"data": []},
+            write=write,
+        ))
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            sent = tf.publish_what_to_test(
+                notes=self.notes,
+                build_number=self.build,
+                short_version=self.short,
+                fetch=fetch,
+                timeout=60,
+                interval=5,
+                monotonic=self.monotonic,
+                sleep=self.sleep,
+            )
+        self.assertTrue(sent)
+        self.assertEqual(self.slept, [5, 5])
+        build_gets = [path for method, path, _body in self.calls if path.startswith("/v1/builds?")]
+        self.assertEqual(len(build_gets), 3)
+        self.assertIn("POST", [method for method, _path, _body in self.calls])
+        self.assertIn("What to Test for build 2500.01.02 sent", buf.getvalue())
+
+    def test_posts_en_us_localization_when_absent(self) -> None:
+        builds = [{"data": [{
+            "id": self.build_id,
+            "attributes": {"version": self.build},
+        }]}]
+        posted: list[dict] = []
+
+        def write(method, path, body):
+            self.assertEqual(method, "POST")
+            self.assertEqual(path, "/v1/betaBuildLocalizations")
+            posted.append(body)
+            return {"data": {"id": "NEWLOC"}}
+
+        fetch = self.fetch_factory(self.app_and_build(
+            builds=builds,
+            localizations={"data": [{
+                "id": "LOCFR",
+                "attributes": {"locale": "fr-FR", "whatsNew": "autre"},
+            }]},
+            write=write,
+        ))
+        with contextlib.redirect_stdout(io.StringIO()):
+            sent = tf.publish_what_to_test(
+                notes=self.notes,
+                build_number=self.build,
+                short_version=self.short,
+                fetch=fetch,
+                timeout=10,
+                interval=1,
+                monotonic=self.monotonic,
+                sleep=self.sleep,
+            )
+        self.assertTrue(sent)
+        self.assertEqual(len(posted), 1)
+        data = posted[0]["data"]
+        self.assertEqual(data["type"], "betaBuildLocalizations")
+        self.assertEqual(data["attributes"]["locale"], "en-US")
+        self.assertEqual(data["attributes"]["whatsNew"], self.notes)
+        self.assertEqual(data["relationships"]["build"]["data"], {"type": "builds", "id": self.build_id})
+        self.assertNotIn("PATCH", [method for method, _path, _body in self.calls])
+
+    def test_patches_en_us_localization_when_present(self) -> None:
+        builds = [{"data": [{
+            "id": self.build_id,
+            "attributes": {"version": self.build},
+        }]}]
+        patched: list[tuple[str, dict]] = []
+
+        def write(method, path, body):
+            self.assertEqual(method, "PATCH")
+            patched.append((path, body))
+            return {"data": {"id": self.loc_id}}
+
+        fetch = self.fetch_factory(self.app_and_build(
+            builds=builds,
+            localizations={"data": [
+                {"id": "LOCFR", "attributes": {"locale": "fr-FR"}},
+                {"id": self.loc_id, "attributes": {"locale": "en-US", "whatsNew": "old"}},
+            ]},
+            write=write,
+        ))
+        with contextlib.redirect_stdout(io.StringIO()):
+            sent = tf.publish_what_to_test(
+                notes=self.notes,
+                build_number=self.build,
+                short_version=self.short,
+                fetch=fetch,
+                timeout=10,
+                interval=1,
+                monotonic=self.monotonic,
+                sleep=self.sleep,
+            )
+        self.assertTrue(sent)
+        self.assertEqual(len(patched), 1)
+        path, body = patched[0]
+        self.assertEqual(path, f"/v1/betaBuildLocalizations/{self.loc_id}")
+        self.assertEqual(body["data"]["id"], self.loc_id)
+        self.assertEqual(body["data"]["type"], "betaBuildLocalizations")
+        self.assertEqual(body["data"]["attributes"]["whatsNew"], self.notes)
+        self.assertNotIn("POST", [method for method, _path, _body in self.calls])
+
+    def test_timeout_prints_a_non_fatal_paste_fallback(self) -> None:
+        fetch = self.fetch_factory(self.app_and_build(
+            builds=[],
+            localizations={"data": []},
+        ))
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            sent = tf.publish_what_to_test(
+                notes=self.notes,
+                build_number=self.build,
+                short_version=self.short,
+                fetch=fetch,
+                timeout=10,
+                interval=4,
+                monotonic=self.monotonic,
+                sleep=self.sleep,
+            )
+        self.assertFalse(sent)
+        text = buf.getvalue()
+        self.assertIn("Upload succeeded", text)
+        self.assertIn(f"build/testflight/{self.build}/WhatToTest.en-US.txt", text)
+        self.assertNotIn("PATCH", [method for method, _path, _body in self.calls])
+        self.assertNotIn("POST", [method for method, _path, _body in self.calls])
+        self.assertGreaterEqual(self.clock, 10)
+
+    def test_missing_api_key_prints_a_non_fatal_paste_fallback(self) -> None:
+        buf = io.StringIO()
+        with mock.patch.dict(os.environ, {}, clear=True):
+            self.assertFalse(tf.asc_credentials_configured())
+            with contextlib.redirect_stdout(buf):
+                sent = tf.publish_what_to_test(
+                    notes=self.notes,
+                    build_number=self.build,
+                    short_version=self.short,
+                    fetch=None,
+                )
+        self.assertFalse(sent)
+        text = buf.getvalue()
+        self.assertIn("Upload succeeded", text)
+        self.assertIn(f"build/testflight/{self.build}/WhatToTest.en-US.txt", text)
+        self.assertEqual(self.calls, [])
+
+    def test_publish_does_not_print_the_api_key_or_jwt(self) -> None:
+        der = bytes([0x30, 0x44, 0x02, 0x20]) + (b"\x11" * 32) + bytes([0x02, 0x20]) + (b"\x22" * 32)
+        token_holder: list[str] = []
+
+        def fake_asc_json(method, url, token, body=None, opener=None):
+            token_holder.append(token)
+            if "/v1/apps?" in url:
+                return {"data": [{"id": self.app_id}]}
+            if "/v1/builds?" in url:
+                return {"data": [{"id": self.build_id, "attributes": {"version": self.build}}]}
+            if url.endswith("/betaBuildLocalizations"):
+                return {"data": []}
+            if method == "POST":
+                return {"data": {"id": "NEWLOC"}}
+            raise AssertionError((method, url, body))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            key = Path(tmp) / "AuthKey.p8"
+            key.write_text(
+                "-----BEGIN PRIVATE KEY-----\nSECRETKEYMATERIAL\n-----END PRIVATE KEY-----\n",
+                encoding="utf-8",
+            )
+            env = {
+                "APP_STORE_CONNECT_API_KEY_ID": "AB12CD34EF",
+                "APP_STORE_CONNECT_ISSUER_ID": "00000000-0000-0000-0000-000000000000",
+                "APP_STORE_CONNECT_API_KEY_PATH": str(key),
+            }
+            buf = io.StringIO()
+            with mock.patch.dict(os.environ, env, clear=True), \
+                    mock.patch.object(tf, "asc_json", side_effect=fake_asc_json), \
+                    contextlib.redirect_stdout(buf), \
+                    contextlib.redirect_stderr(buf):
+                fetch = tf.asc_fetch_from_env(now=lambda: 1_700_000_000, sign=lambda _data: der)
+                sent = tf.publish_what_to_test(
+                    notes=self.notes,
+                    build_number=self.build,
+                    short_version=self.short,
+                    fetch=fetch,
+                    timeout=10,
+                    interval=1,
+                    monotonic=self.monotonic,
+                    sleep=self.sleep,
+                )
+        self.assertTrue(sent)
+        self.assertTrue(token_holder)
+        output = buf.getvalue()
+        self.assertNotIn("SECRETKEYMATERIAL", output)
+        self.assertNotIn("PRIVATE KEY", output)
+        for token in token_holder:
+            self.assertNotIn(token, output)
+            self.assertEqual(token.count("."), 2)
 
 
 class PlatformPatches(unittest.TestCase):
