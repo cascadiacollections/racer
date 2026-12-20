@@ -15,6 +15,8 @@ func _ready() -> void:
 	_apply_power_cap()
 	if is_instance_valid(racer):
 		racer.set_runs_dir(_runs_dir())
+		if racer.start_opening_demo():
+			add_child(preload("res://godot/splash.gd").new(racer))
 
 
 func _apply_power_cap() -> void:

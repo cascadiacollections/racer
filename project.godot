@@ -19,8 +19,12 @@ config_version=5
 [application]
 
 config/name="racer"
-; Editor and window icon, and the fallback Android launcher icon: the title
-; screen's road and car. Opaque RGB. Launcher sizes are set on the Android
+; Continue the same picture in godot/splash.gd until the demo road is ready.
+boot_splash/image="res://art/splash.png"
+boot_splash/bg_color=Color(0.0627451, 0.0705882, 0.109804, 1)
+boot_splash/fullsize=true
+boot_splash/use_filter=false
+; The coupe at sunset. Opaque RGB. Launcher sizes are set on the Android
 ; presets; fastlane's listing icon is the 512 derived from this file.
 config/icon="res://art/icon_1024.png"
 run/main_scene="res://godot/main.tscn"

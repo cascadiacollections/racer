@@ -874,6 +874,33 @@ impl Racer {
         }
     }
 
+    /// Called by the scene root after platform save paths are known.
+    #[func]
+    fn start_opening_demo(&mut self) -> bool {
+        let entropy = (Time::singleton().get_unix_time_from_system() * 1e6) as u64;
+        self.g.start_opening_demo(entropy)
+    }
+
+    #[func]
+    fn opening_demo_active(&self) -> bool {
+        self.g.demo() && !self.g.broken() && !self.g.bug_overlay()
+    }
+
+    #[func]
+    fn opening_demo_loading(&self) -> bool {
+        self.g.mode == Mode::Building
+    }
+
+    #[func]
+    fn calm_mode(&self) -> bool {
+        self.g.calm
+    }
+
+    #[func]
+    fn direct_screen_flip(&self) -> bool {
+        self.flip_y
+    }
+
     #[func]
     fn set_platform_fps_cap(&mut self, cap: i32) {
         if cap == self.platform_cap {
