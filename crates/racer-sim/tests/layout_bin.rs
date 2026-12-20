@@ -1,5 +1,4 @@
-//! The `layout` bin's `check --verify`: what it says about a proof that
-//! re-proves to something else.
+//! Command-line behavior of the `layout` binary.
 
 use std::process::{Command, Output};
 
@@ -17,6 +16,22 @@ fn check(code: &str) -> Output {
         .args(["check", code])
         .output()
         .unwrap()
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "spawns the layout bin; Miri cannot run subprocesses")]
+fn export_rejects_track_selectors_that_would_wrap() {
+    // These values used to truncate to index 0 and branch 0 respectively.
+    for (flag, value) in [("--index", "4294967296"), ("--branch", "256")] {
+        let out = Command::new(env!("CARGO_BIN_EXE_layout"))
+            .args(["export", "--seed", "0", flag, value])
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(2), "{flag} {value}: {stderr}");
+        assert!(stderr.contains("no such track"), "{flag} {value}: {stderr}");
+        assert!(out.stdout.is_empty(), "{flag} {value} exported a layout");
+    }
 }
 
 /// After an epoch bump every course reads `Stale` and re-proves; whether its

@@ -163,17 +163,20 @@ fn export(args: &[String]) {
         let mut val = || it.next().cloned().unwrap_or_else(|| usage("missing value"));
         match a.as_str() {
             "--seed" => seed = Some(parse_u64(&val())),
-            "--index" => index = parse_u64(&val()) as u32,
-            "--branch" => branch = parse_u64(&val()) as u8,
+            "--index" => index = parse_u64(&val()),
+            "--branch" => branch = parse_u64(&val()),
             "--name" => name = val().to_ascii_uppercase(),
             other => usage(&format!("unknown flag {other}")),
         }
     }
     let seed = seed.unwrap_or_else(|| usage("--seed is required"));
-    if index >= racer_sim::gen::difficulty::TRACKS || branch > 1 || (index == 0 && branch == 1) {
+    if index >= u64::from(racer_sim::gen::difficulty::TRACKS)
+        || branch > 1
+        || (index == 0 && branch == 1)
+    {
         usage("no such track");
     }
-    let f = fork(seed, index, branch);
+    let f = fork(seed, index as u32, branch as u8);
     let mut layout = f.layout;
     layout.name = name;
     if let Err(p) = layout.structure() {
