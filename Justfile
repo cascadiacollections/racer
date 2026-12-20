@@ -1,6 +1,10 @@
 default:
     @just --list
 
+# Build and test the Rust simulation in local rootless Podman (see tools/podman-headless.md).
+podman-headless:
+    bash tools/podman-headless.sh
+
 # The pinned toolchain (rust-toolchain.toml), put first on PATH for every
 # cargo call: a Homebrew or system Rust earlier on PATH has neither the
 # pinned toolchain nor an Android std. On PATH, not just called by its full
