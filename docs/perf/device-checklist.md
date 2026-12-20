@@ -58,3 +58,29 @@ warning is not the stripped engine.
 Record which template zip you used (its sha256 if you have it), the phone,
 iOS version, the bench mean/p95/p99, and the worst thermal state. Those are
 the device results. This repository does not have them yet.
+
+## Checkpoint acceptance — outstanding
+
+These cases need physical devices. Record build, edition, OS, hardware,
+and the track, timer and upgrades before and after each relaunch. Preserve
+the original saves and use an isolated test profile for incompatible files.
+
+- [ ] **iOS / TestFlight** — Build 2545.1.24 corresponds to merge
+  `d0d923e12336cb60f14694e2eb76db0d73a0423f` (#153, format 3). Resume a
+  same-edition save from that build after background reclamation, both
+  mid-race and paused. Separately upgrade from 2544.23.37 with a complete
+  format-2 save. Expect COULD NOT RESUME, the original bytes kept aside
+  and no Continue offer. That format carries no edition.
+- [ ] **Android** — Test the actual full and shareware exports. Background
+  each during a race and at the first fork, let the process exit, then
+  relaunch. Close during the opening demo and verify Continue survives.
+  With test copies across the two package IDs, check both mismatched
+  directions are kept aside. Shareware must end after track two.
+- [ ] **Steam Deck** — In Gaming Mode, use the controller to suspend and
+  wake, then try normal exit and relaunch while racing, paused, at a fork
+  and just after picking an upgrade. Verify the same choice or upgrade
+  stack and a clean shutdown while the next roads are building.
+- [ ] **All three** — Continue a later daily attempt across UTC midnight.
+  Check the original date and attempt, no extra try, and a fresh daily
+  for the new day. Finish and abandon separate runs, repeat background
+  and close, then verify exactly one replay per ending and no stale Continue.

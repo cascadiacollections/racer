@@ -2732,49 +2732,161 @@ mod tests {
             .any(|e| matches!(e, Effect::SaveProgress(_))));
     }
 
-    #[test]
-    fn continuing_a_daily_through_a_fork_keeps_the_same_attempt_score_and_replay() {
-        let day = 20_744;
-        let mut live = game(30.0);
-        live.tier = Tier::Shareware;
-        live.start_daily(day);
-        frame(&mut live, vec![], vec![]);
-        for _ in 0..20 {
-            frame(&mut live, vec![], vec![K::Right]);
-        }
-        let text = live
-            .focus_lost()
-            .into_iter()
-            .find_map(|e| match e {
-                Effect::SaveProgress(text) => Some(text),
-                _ => None,
-            })
-            .unwrap();
-        let crate::progress::Read::Checkpoint(c) = crate::progress::read(&text) else {
-            panic!("not a checkpoint");
+    fn same_run(live: &Game, resumed: &Game) {
+        use racer_sim::run::state_hash;
+        assert_eq!(live.mode, resumed.mode);
+        let a = live.run.as_ref().unwrap();
+        let b = resumed.run.as_ref().unwrap();
+        assert_eq!(state_hash(a), state_hash(b));
+        assert_eq!(a.race().tick(), b.race().tick());
+        assert_eq!(a.log(), b.log());
+        assert_eq!(a.results(), b.results());
+        assert_eq!(a.loadout(), b.loadout());
+        assert_eq!(Replay::of(a), Replay::of(b));
+    }
+
+    fn suspend_twice(g: &mut Game) -> crate::progress::Checkpoint {
+        let save = |g: &mut Game| {
+            let fx = g.focus_lost();
+            assert!(!fx.contains(&Effect::ClearProgress));
+            assert!(run_names(&fx).is_empty());
+            fx.into_iter()
+                .find_map(|e| match e {
+                    Effect::SaveProgress(text) => Some(text),
+                    _ => None,
+                })
+                .unwrap()
         };
+        let text = save(g);
+        assert_eq!(save(g), text, "repeated suspension");
+        let crate::progress::Read::Checkpoint(c) = crate::progress::read(&text) else {
+            panic!("invalid save")
+        };
+        c
+    }
+
+    fn restart(g: &mut Game, live: &Game) {
+        let c = suspend_twice(g);
+        assert_eq!(c.forking, live.mode == Mode::Fork);
+        let (mut fresh, keys) = asked_game(live.tier);
+        fresh.offer_resume(c);
+        fresh.resume_saved();
+        frame(&mut fresh, vec![], vec![]);
+        same_run(live, &fresh);
+        assert!(keys
+            .borrow()
+            .iter()
+            .all(|k| !live.tier.run_capped(k.1 as usize)));
+        *g = fresh;
+    }
+
+    #[test]
+    fn restarting_on_both_sides_of_each_fork_keeps_upgrades_caps_and_replay() {
+        use racer_sim::upgrade::{fork_upgrades, Loadout};
+
+        // Choose a seed where taking right then left stacks the same upgrade.
+        let seed = (1..100)
+            .find(|&s| fork_upgrades(s, 1)[1] == fork_upgrades(s, 2)[0])
+            .unwrap();
+        for tier in [Tier::Full, Tier::Shareware] {
+            let (mut live, _) = asked_game(tier);
+            let (mut resumed, _) = asked_game(tier);
+            for g in [&mut live, &mut resumed] {
+                g.start_seed(seed, false);
+                frame(g, vec![], vec![]);
+            }
+            let mut expected = Loadout::BASE;
+            let count = if tier.is_shareware() {
+                crate::tier::SHAREWARE_TRACKS
+            } else {
+                racer_sim::gen::difficulty::TRACKS as usize
+            };
+            for index in 1..count {
+                race_on(&mut live, 0);
+                race_on(&mut resumed, 0);
+                assert_eq!(live.mode, Mode::Fork);
+                restart(&mut resumed, &live);
+
+                let branch = index % 2;
+                expected = expected.with(fork_upgrades(seed, index as u32)[branch]);
+                for g in [&mut live, &mut resumed] {
+                    g.fork_sel = branch as u8;
+                    frame(g, vec![Event::Key(K::Enter)], vec![]);
+                    assert_eq!(g.mode, Mode::Racing);
+                }
+                restart(&mut resumed, &live);
+                assert_eq!(resumed.run.as_ref().unwrap().loadout(), expected);
+            }
+            let finish = |g: &mut Game| {
+                let fx = race_on(g, usize::MAX);
+                assert_eq!(g.mode, Mode::Results);
+                assert_eq!(g.shareware_ended(), tier.is_shareware());
+                assert_eq!(g.run.as_ref().unwrap().results().len(), count);
+                assert_eq!(
+                    endings(&fx),
+                    [if tier.is_shareware() {
+                        Ending::Quit
+                    } else {
+                        Ending::Won
+                    }]
+                );
+                fx.into_iter()
+                    .filter(|e| matches!(e, Effect::SaveRun { .. }))
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(finish(&mut live), finish(&mut resumed));
+            same_run(&live, &resumed);
+        }
+    }
+
+    #[test]
+    fn continuing_a_daily_after_utc_midnight_keeps_the_same_attempt_score_and_replay() {
+        let midnight = 20_745.0 * 86_400.0;
+        let day = daily::day_of(midnight - 1.0);
+        let third_try = || {
+            let mut g = game(30.0);
+            g.tier = Tier::Shareware;
+            g.today = Some(day);
+            g.daily_record.start(day);
+            g.daily_record.start(day);
+            start_daily_racing(&mut g, day);
+            for _ in 0..20 {
+                frame(&mut g, vec![], vec![K::Right]);
+            }
+            g
+        };
+        let mut live = third_try();
+        let c = suspend_twice(&mut third_try());
         let mut resumed = game(30.0);
         resumed.tier = Tier::Shareware;
         resumed.load_daily(&live.daily_record.encode());
+        assert_eq!(c.attempt, 2);
         resumed.offer_resume(c);
+        for g in [&mut live, &mut resumed] {
+            g.tick(
+                0.0,
+                &Intents {
+                    today: Some(daily::day_of(midnight)),
+                    ..Intents::default()
+                },
+            );
+        }
         frame(&mut resumed, vec![Event::Key(K::Enter)], vec![]);
         let fx = frame(&mut resumed, vec![], vec![]);
         assert_eq!(resumed.mode, Mode::Racing);
         assert_eq!(resumed.daily_record, live.daily_record);
+        assert_eq!(resumed.daily, Some(day));
+        assert_eq!(resumed.attempt, 2);
+        assert_eq!(resumed.today, Some(day + 1));
+        same_run(&live, &resumed);
         assert!(!fx.iter().any(|e| matches!(e, Effect::SaveDaily { .. })));
-        frame(&mut live, vec![Event::Key(K::Enter)], vec![]); // unpause, no ticks
 
         let mut result_effects = Vec::new();
         for _ in 0..4000 {
             let events = vec![Event::Key(K::Enter)]; // choose the easy fork, skip the finish hold
             let a = frame(&mut live, events.clone(), vec![]);
             let b = frame(&mut resumed, events, vec![]);
-            assert_eq!(live.mode, resumed.mode);
-            let a_run = live.run.as_ref().unwrap();
-            let b_run = resumed.run.as_ref().unwrap();
-            assert_eq!(a_run.race().tick(), b_run.race().tick());
-            assert_eq!(a_run.log(), b_run.log());
-            assert_eq!(a_run.results(), b_run.results());
+            same_run(&live, &resumed);
             if live.mode == Mode::Results {
                 let saved = |fx: Vec<Effect>| {
                     fx.into_iter()
@@ -2794,16 +2906,27 @@ mod tests {
             }
         }
         assert_eq!(live.mode, Mode::Results);
-        assert_eq!(live.daily_record.tries, 1);
+        assert_eq!(live.daily_record.tries, 3);
+        assert_eq!(resumed.daily_record.on(day + 1).tries, 0);
+        assert_eq!(resumed.daily_best(), None);
         assert_eq!(live.daily_record.best.unwrap().cleared, 2);
         assert_eq!(live.daily_record, resumed.daily_record);
         assert!(matches!(
             result_effects.first(),
             Some(Effect::ClearProgress)
         ));
-        assert!(result_effects
+        let replay = result_effects
             .iter()
-            .any(|e| matches!(e, Effect::SaveRun { .. })));
+            .find_map(|e| match e {
+                Effect::SaveRun { name, text } => {
+                    assert!(name.ends_with("-2.txt"));
+                    Some(racer_sim::replay::decode_run(text).unwrap())
+                }
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(replay.daily, Some(daily::date(day)));
+        assert_eq!(replay.replay, Replay::of(live.run.as_ref().unwrap()));
     }
 
     #[test]
@@ -2825,15 +2948,14 @@ mod tests {
 
         let mut g = game(30.0);
         g.offer_resume(c.clone());
-        g.start_seed(c.seed, true); // even a demo of the same road is not a Continue
+        assert!(g.start_opening_demo(42));
+        assert_eq!(g.seed, c.seed); // even a demo of the same road is not a Continue
         let fx = frame(&mut g, vec![], vec![]);
         assert_eq!(g.mode, Mode::Racing);
         assert!(g.demo() && g.has_resume());
         assert!(!fx.contains(&Effect::ClearProgress));
-        assert!(!g
-            .focus_lost()
-            .iter()
-            .any(|e| matches!(e, Effect::SaveProgress(_))));
+        assert_suspension_writes_no_run_or_checkpoint(&mut g);
+        assert_eq!(g.resume.as_ref(), Some(&c));
         frame(&mut g, vec![Event::Back], vec![]);
         assert_eq!(g.mode, Mode::Title);
         assert!(g.has_resume());
@@ -2841,10 +2963,8 @@ mod tests {
         let layout = racer_sim::layout::bundled::layouts().remove(0);
         g.start_custom(crate::custom::Custom::of(layout.clone(), None, true).unwrap());
         assert!(g.has_resume());
-        assert!(!g
-            .focus_lost()
-            .iter()
-            .any(|e| matches!(e, Effect::ClearProgress | Effect::SaveProgress(_))));
+        assert_suspension_writes_no_run_or_checkpoint(&mut g);
+        assert_eq!(g.resume.as_ref(), Some(&c));
         g.start_custom(crate::custom::Custom::of(layout, None, false).unwrap());
         let fx = frame(&mut g, vec![], vec![]);
         assert!(!g.has_resume());
@@ -3709,6 +3829,8 @@ mod tests {
             .collect();
         assert_eq!(saved.len(), 1, "the abandoned run was not saved");
         assert!(saved[0].contains("ending quit"));
+        assert!(fx.contains(&Effect::ClearProgress));
+        assert_suspension_writes_no_run_or_checkpoint(&mut g);
     }
 
     #[test]
@@ -4123,6 +4245,15 @@ mod tests {
             .collect()
     }
 
+    fn assert_suspension_writes_no_run_or_checkpoint(g: &mut Game) {
+        for _ in 0..2 {
+            assert!(!g.focus_lost().iter().any(|e| matches!(
+                e,
+                Effect::SaveProgress(_) | Effect::ClearProgress | Effect::SaveRun { .. }
+            )));
+        }
+    }
+
     #[test]
     fn leaving_the_app_on_a_held_win_saves_the_win() {
         // Killed in the background during the hold, the won run used to be
@@ -4135,6 +4266,7 @@ mod tests {
         assert!(!fx.iter().any(|e| matches!(e, Effect::SaveProgress(_))));
         assert_eq!(g.mode, Mode::Results);
         assert!(!g.paused);
+        assert_suspension_writes_no_run_or_checkpoint(&mut g);
     }
 
     #[test]

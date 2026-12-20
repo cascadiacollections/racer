@@ -356,9 +356,8 @@ impl INode2D for Racer {
         } else {
             on
         };
-        self.load_progress();
         self.setup_audio();
-        self.dev_flags();
+        self.configure_launch();
         godot_print!(
             "racer: sim epoch {} ({:#018x})",
             racer_sim::SIM_EPOCH,
@@ -956,11 +955,9 @@ impl Racer {
         godot_print!("racer: direct to screen {direct}");
     }
 
-    /// Act on the developer flags (`cli.rs`): `--racer-season` forces a
-    /// season on or off; `--racer-layout` starts a
-    /// custom race on a code or a layout file. The layout is verified
-    /// (proven again, tens of milliseconds) before it races timed.
-    fn dev_flags(&mut self) {
+    /// Resolve the edition, load the checkpoint, then act on launch flags.
+    /// `--racer-layout` verifies the course before starting a timed race.
+    fn configure_launch(&mut self) {
         let os = Os::singleton();
         let args: Vec<String> = os
             .get_cmdline_args()
@@ -976,6 +973,15 @@ impl Racer {
             .into_iter()
             .chain(crate::profiling::launch_args())
             .collect();
+        let dev = crate::cli::DevArgs::parse(&args);
+        self.g.tier = crate::tier::Tier::detect(os.has_feature("shareware"), dev.shareware);
+        if self.g.tier.is_shareware() {
+            godot_print!("racer: shareware edition");
+        }
+        // A mismatched save is moved aside immediately. Compare it with
+        // the effective edition before any launch mode can start a race.
+        self.load_progress();
+
         // A fixed-seed bot run makes on-device profiling captures comparable.
         // This entry point is absent from ordinary builds.
         #[cfg(feature = "profiling")]
@@ -995,12 +1001,6 @@ impl Racer {
                 self.direct_to_screen();
                 self.start_check_scene();
             }
-        }
-        let dev = crate::cli::DevArgs::parse(&args);
-        self.g.tier =
-            crate::tier::Tier::detect(Os::singleton().has_feature("shareware"), dev.shareware);
-        if self.g.tier.is_shareware() {
-            godot_print!("racer: shareware edition");
         }
         if dev.bench {
             let seconds = dev.bench_seconds.unwrap_or(perf::BENCH_SECONDS);
@@ -1833,13 +1833,22 @@ mod tests {
         assert_eq!(progress::load(&path).unwrap(), Read::Empty);
         progress::save(&path, &old.encode()).unwrap();
         assert!(!tmp.exists());
-        std::fs::write(&tmp, next.encode()).unwrap(); // process died before rename
-        assert_eq!(progress::load(&path).unwrap(), Read::Checkpoint(old));
-        progress::save(&path, &next.encode()).unwrap();
-        assert_eq!(
-            progress::load(&path).unwrap(),
-            Read::Checkpoint(next.clone())
-        );
+        let loaded = || progress::load(&path).unwrap();
+        // A crash before rename leaves either a partial or a complete sibling.
+        let pending = next.encode();
+        for bytes in [&pending[..pending.len() / 2], &pending] {
+            std::fs::write(&tmp, bytes).unwrap();
+            assert_eq!(loaded(), Read::Checkpoint(old.clone()));
+        }
+        // After rename only the new commit counts, even if a later
+        // interrupted write leaves a valid older sibling.
+        std::fs::rename(&tmp, &path).unwrap();
+        assert_eq!(loaded(), Read::Checkpoint(next.clone()));
+        std::fs::write(&tmp, old.encode()).unwrap();
+        assert_eq!(loaded(), Read::Checkpoint(next.clone()));
+        progress::save(&path, &pending).unwrap();
+        assert!(!tmp.exists());
+        assert_eq!(loaded(), Read::Checkpoint(next.clone()));
         std::fs::write(&tmp, next.encode()).unwrap();
         std::fs::write(&path, [0xff, 0xfe]).unwrap();
         assert_eq!(progress::load(&path).unwrap(), Read::Aside);

@@ -635,6 +635,31 @@ mod tests {
     }
 
     #[test]
+    fn a_complete_legacy_save_does_not_identify_an_edition() {
+        let run = busy_run(120);
+        let current = Checkpoint::capture(&run, 0, None, None, Tier::Full)
+            .unwrap()
+            .encode();
+        assert!(matches!(read(&current), Read::Checkpoint(_)));
+        // The format-2 writer put the editor test flag here. Both values
+        // have a complete log and a valid state hash, neither names a tier.
+        for flag in ["test no", "test yes"] {
+            let legacy = current
+                .replace(HEADER, "racer-progress 2")
+                .replace("tier full", flag);
+            assert_eq!(read(&legacy), Read::Aside);
+        }
+        for bad in [
+            "",
+            "tier demo\n",
+            "tier full\ntier shareware\n",
+            "test no\n",
+        ] {
+            assert_eq!(read(&current.replace("tier full\n", bad)), Read::Aside);
+        }
+    }
+
+    #[test]
     fn a_format_1_checkpoint_is_kept_aside() {
         // Format 1 is format 2 without the state line: whole or cut, it
         // cannot be told apart, so it is not resumed.
