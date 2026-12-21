@@ -177,10 +177,16 @@ impl TrackStore {
         };
         let mut files: Vec<(SystemTime, PathBuf)> = Vec::new();
         for e in dir.flatten() {
+            let Ok(metadata) = e.metadata() else {
+                continue;
+            };
+            if !metadata.is_file() {
+                continue;
+            }
             let path = e.path();
             let name = e.file_name();
             let name = name.to_string_lossy();
-            let age = e.metadata().and_then(|m| m.modified()).ok();
+            let age = metadata.modified().ok();
             if name.ends_with(".tmp") {
                 // Another worker's write in progress is seconds old at most.
                 let stale = age
@@ -383,6 +389,35 @@ mod tests {
             ]
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn directories_do_not_count_toward_the_track_limit() {
+        let dir = scratch("ignore-directories");
+        let store = TrackStore::with_capacity(&dir, 2);
+        let mut track = racer_sim::track::fixtures::drag_strip();
+        track.set_allotments(vec![120]);
+        let first = (1, 0, 0);
+        let second = (2, 0, 0);
+        assert!(store.save(first, &track));
+        std::fs::File::options()
+            .write(true)
+            .open(store.path(first))
+            .unwrap()
+            .set_modified(SystemTime::UNIX_EPOCH)
+            .unwrap();
+        let subdir = dir.join("notes.trk");
+        std::fs::create_dir(&subdir).unwrap();
+        assert!(store.save(second, &track));
+
+        let both_tracks_remain = store.load(first).is_some() && store.load(second).is_some();
+        let directory_remains = subdir.is_dir();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(
+            both_tracks_remain,
+            "two track files fit in a two-file cache"
+        );
+        assert!(directory_remains);
     }
 
     #[test]
