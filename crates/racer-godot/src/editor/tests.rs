@@ -799,6 +799,47 @@ fn undo_after_opening_a_slot_does_not_save_over_it_unasked() {
     assert_eq!(g.editor.slots.get(2).unwrap().layout.as_ref(), Some(&b));
 }
 
+#[test]
+fn undo_and_redo_restore_the_home_of_identical_saved_layouts() {
+    let mut g = game();
+    let layout = bundled::layouts().remove(0);
+    let mut slots = Slots::default();
+    slots.put(1, &layout, Some("first".into()));
+    slots.put(2, &layout, Some("second".into()));
+    g.load_layouts(slots.encode().as_deref(), None);
+    step(&mut g, vec![]);
+    tap(&mut g, Action::Tracks);
+    tap(&mut g, edit(Act::Row(4)));
+    tap(&mut g, edit(Act::Item(Item::Name)));
+    assert_eq!(
+        (g.editor.slot, g.editor.origin.as_deref()),
+        (Some(1), Some("first"))
+    );
+
+    tap(&mut g, edit(Act::Menu));
+    tap(&mut g, edit(Act::Item(Item::Leave)));
+    tap(&mut g, edit(Act::Row(5)));
+    tap(&mut g, edit(Act::Item(Item::Name)));
+    assert_eq!(
+        (g.editor.slot, g.editor.origin.as_deref()),
+        (Some(2), Some("second"))
+    );
+
+    tap(&mut g, edit(Act::Undo));
+    assert_eq!(
+        (g.editor.slot, g.editor.origin.as_deref()),
+        (Some(1), Some("first"))
+    );
+    assert_eq!(g.editor.draft.layout, layout);
+
+    tap(&mut g, edit(Act::Redo));
+    assert_eq!(
+        (g.editor.slot, g.editor.origin.as_deref()),
+        (Some(2), Some("second"))
+    );
+    assert_eq!(g.editor.draft.layout, layout);
+}
+
 /// UNDO (or anything that replaces the draft) starts the prover's
 /// job numbers again at 1, so the answer to a PROVE still on the worker is
 /// taken as the answer to the next PROVE, of another road.

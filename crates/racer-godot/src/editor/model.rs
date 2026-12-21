@@ -811,11 +811,14 @@ impl History {
     /// step, so UNDO brings the old draft back, and with it `home`, the
     /// home it had: the new draft's slot is not the old draft's to save
     /// over.
-    pub fn replace(&mut self, draft: &mut Draft, with: Draft, home: Home) {
-        if *draft == with {
+    pub fn replace(&mut self, draft: &mut Draft, home: &mut Home, with: Draft, new_home: Home) {
+        if *draft == with && *home == new_home {
             return;
         }
-        self.push(std::mem::replace(draft, with), Some(home));
+        self.push(
+            std::mem::replace(draft, with),
+            Some(std::mem::replace(home, new_home)),
+        );
         self.redo.clear();
         self.last = None;
     }

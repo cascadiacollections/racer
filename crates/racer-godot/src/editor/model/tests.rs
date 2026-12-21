@@ -283,7 +283,7 @@ fn undo_and_redo_are_exact_and_a_run_of_presses_is_one_step() {
     // Replacing the draft is one step too.
     let mut d3 = Draft::blank();
     let mut h3 = History::default();
-    h3.replace(&mut d3, course(), (None, None));
+    h3.replace(&mut d3, &mut (None, None), course(), (None, None));
     assert!(h3.undo(&mut d3, &mut (None, None)));
     assert_eq!(d3, Draft::blank());
     // The history is bounded.
@@ -385,8 +385,8 @@ fn a_replaced_draft_comes_back_with_its_home() {
     let mut home: Home = (Some(1), Some("ONE".into()));
     // Opened from slot 2, then renamed (a step that holds no home), then
     // saved in slot 3.
-    h.replace(&mut d, course(), home.clone());
-    home = (Some(2), None);
+    h.replace(&mut d, &mut home, course(), (Some(2), None));
+    assert_eq!(home, (Some(2), None));
     assert!(h.apply(&mut d, &Edit::Name("B".into())));
     home.0 = Some(3);
     // Undoing the name is the same draft, at home where it is now.
