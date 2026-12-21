@@ -1421,9 +1421,14 @@ class TestFlightCITests(unittest.TestCase):
         self.assertIn("/v1/betaBuildLocalizations", source)
         self.assertIn("betaBuildLocalizations", source)
         self.assertIn("publish_what_to_test", source)
+        self.assertIn("resolve_marketing_version", source)
+        self.assertIn("usable_marketing_version", source)
+        self.assertIn("$(MARKETING_VERSION)", source)
         self.assertIn("what-to-test", workflow)
         self.assertIn("App Store Connect API", doc)
         self.assertIn("WhatToTest.en-US.txt", doc)
+        self.assertIn("application/short_version", (ROOT / "export_presets.cfg").read_text(encoding="utf-8"))
+        self.assertEqual(tf.preset_short_version(), "0.1.0")
 
 
 def _notes() -> str:
@@ -1621,6 +1626,7 @@ class WhatToTestUploadTests(unittest.TestCase):
         text = buf.getvalue()
         self.assertIn("Upload succeeded", text)
         self.assertIn(f"build/testflight/{self.build}/WhatToTest.en-US.txt", text)
+        self.assertIn("what-to-test", text)
         self.assertNotIn("PATCH", [method for method, _path, _body in self.calls])
         self.assertNotIn("POST", [method for method, _path, _body in self.calls])
         self.assertGreaterEqual(self.clock, 10)
@@ -1640,6 +1646,7 @@ class WhatToTestUploadTests(unittest.TestCase):
         text = buf.getvalue()
         self.assertIn("Upload succeeded", text)
         self.assertIn(f"build/testflight/{self.build}/WhatToTest.en-US.txt", text)
+        self.assertIn("what-to-test", text)
         self.assertEqual(self.calls, [])
 
     def test_publish_does_not_print_the_api_key_or_jwt(self) -> None:
@@ -1693,6 +1700,180 @@ class WhatToTestUploadTests(unittest.TestCase):
         for token in token_holder:
             self.assertNotIn(token, output)
             self.assertEqual(token.count("."), 2)
+
+    def test_http_500_after_upload_is_non_fatal(self) -> None:
+        def handler(method, path, body):
+            raise SystemExit(
+                "error: App Store Connect API returned HTTP 500: "
+                "An unexpected error occurred.: An unexpected error occurred on the server side. "
+                "If this issue continues, contact us at https://developer.apple.com/contact/."
+            )
+
+        fetch = self.fetch_factory(handler)
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            sent = tf.publish_what_to_test(
+                notes=self.notes,
+                build_number=self.build,
+                short_version=self.short,
+                fetch=fetch,
+                timeout=10,
+                interval=1,
+                monotonic=self.monotonic,
+                sleep=self.sleep,
+            )
+        self.assertFalse(sent)
+        text = buf.getvalue()
+        self.assertIn("warning:", text)
+        self.assertIn("HTTP 500", text)
+        self.assertIn("unexpected error occurred", text)
+        self.assertIn("Upload succeeded", text)
+        self.assertIn(f"build/testflight/{self.build}/WhatToTest.en-US.txt", text)
+        self.assertIn("what-to-test", text)
+        self.assertNotIn("PATCH", [method for method, _path, _body in self.calls])
+        self.assertNotIn("POST", [method for method, _path, _body in self.calls])
+
+    def test_network_error_after_upload_is_non_fatal(self) -> None:
+        def handler(method, path, body):
+            raise SystemExit("error: could not reach the App Store Connect API")
+
+        fetch = self.fetch_factory(handler)
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            sent = tf.publish_what_to_test(
+                notes=self.notes,
+                build_number=self.build,
+                short_version=self.short,
+                fetch=fetch,
+                timeout=10,
+                interval=1,
+                monotonic=self.monotonic,
+                sleep=self.sleep,
+            )
+        self.assertFalse(sent)
+        text = buf.getvalue()
+        self.assertIn("warning:", text)
+        self.assertIn("could not reach the App Store Connect API", text)
+        self.assertIn("Upload succeeded", text)
+        self.assertIn(f"build/testflight/{self.build}/WhatToTest.en-US.txt", text)
+
+    def test_unresolved_marketing_version_is_not_sent(self) -> None:
+        def handler(method, path, body):
+            raise AssertionError("placeholder marketing version must not reach App Store Connect")
+
+        fetch = self.fetch_factory(handler)
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            sent = tf.publish_what_to_test(
+                notes=self.notes,
+                build_number=self.build,
+                short_version="$(MARKETING_VERSION)",
+                fetch=fetch,
+                timeout=10,
+                interval=1,
+                monotonic=self.monotonic,
+                sleep=self.sleep,
+            )
+        self.assertFalse(sent)
+        self.assertEqual(self.calls, [])
+        text = buf.getvalue()
+        self.assertIn("$(MARKETING_VERSION)", text)
+        self.assertIn("Upload succeeded", text)
+        self.assertIn(f"build/testflight/{self.build}/WhatToTest.en-US.txt", text)
+        with self.assertRaises(SystemExit) as raised:
+            tf.builds_query(
+                app_id=self.app_id,
+                short_version="$(MARKETING_VERSION)",
+                build_number=self.build,
+            )
+        self.assertIn("MARKETING_VERSION", str(raised.exception))
+        query = tf.builds_query(
+            app_id=self.app_id,
+            short_version=self.short,
+            build_number=self.build,
+        )
+        self.assertIn("filter[preReleaseVersion.version]=0.1.0", query)
+        self.assertNotIn("MARKETING_VERSION", query)
+
+
+class MarketingVersionTests(unittest.TestCase):
+    """Godot leaves $(MARKETING_VERSION) in the exported plist until archive."""
+
+    def write_plist(self, path: Path, short: object) -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("wb") as handle:
+            plistlib.dump({"CFBundleShortVersionString": short, "CFBundleVersion": "1"}, handle)
+
+    def test_placeholders_are_rejected(self) -> None:
+        self.assertIsNone(tf.usable_marketing_version("$(MARKETING_VERSION)"))
+        self.assertIsNone(tf.usable_marketing_version("${MARKETING_VERSION}"))
+        self.assertIsNone(tf.usable_marketing_version("$MARKETING_VERSION"))
+        self.assertIsNone(tf.usable_marketing_version("  "))
+        self.assertIsNone(tf.usable_marketing_version(None))
+        self.assertEqual(tf.usable_marketing_version(" 0.1.0 "), "0.1.0")
+
+    def test_exported_godot_plist_placeholder_falls_back_to_the_preset(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            exported = root / "Racer-Info.plist"
+            self.write_plist(exported, "$(MARKETING_VERSION)")
+            presets = root / "export_presets.cfg"
+            presets.write_text('application/short_version="0.1.0"\n', encoding="utf-8")
+            self.assertIsNone(tf.plist_short_version(exported))
+            version = tf.resolve_marketing_version(exported_plist=exported, presets=presets)
+        self.assertEqual(version, "0.1.0")
+
+    def test_archived_app_plist_wins_over_the_exported_placeholder(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            exported = root / "Racer-Info.plist"
+            self.write_plist(exported, "$(MARKETING_VERSION)")
+            archive = root / "Racer.xcarchive"
+            archived = tf.archived_app_info_plist(archive)
+            self.write_plist(archived, "0.1.0")
+            presets = root / "export_presets.cfg"
+            presets.write_text('application/short_version="9.9.9"\n', encoding="utf-8")
+            version = tf.resolve_marketing_version(
+                archive=archive,
+                exported_plist=exported,
+                presets=presets,
+            )
+        self.assertEqual(version, "0.1.0")
+
+    def test_archive_application_properties_are_used_when_the_app_plist_is_missing(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            archive = Path(tmp) / "Racer.xcarchive"
+            archive.mkdir()
+            with (archive / "Info.plist").open("wb") as handle:
+                plistlib.dump(
+                    {"ApplicationProperties": {"CFBundleShortVersionString": "0.1.0"}},
+                    handle,
+                )
+            version = tf.resolve_marketing_version(archive=archive, presets=Path(tmp) / "missing.cfg")
+        self.assertEqual(version, "0.1.0")
+
+    def test_an_unresolved_archive_and_preset_are_an_error(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            exported = root / "Racer-Info.plist"
+            self.write_plist(exported, "$(MARKETING_VERSION)")
+            presets = root / "export_presets.cfg"
+            presets.write_text('application/short_version="$(MARKETING_VERSION)"\n', encoding="utf-8")
+            with self.assertRaises(SystemExit) as raised:
+                tf.resolve_marketing_version(exported_plist=exported, presets=presets)
+        self.assertIn("marketing version", str(raised.exception))
+        self.assertNotIn("$(MARKETING_VERSION)", str(raised.exception))
+
+    def test_the_repo_preset_short_version_is_resolved(self) -> None:
+        self.assertEqual(tf.preset_short_version(), "0.1.0")
+        preset = (ROOT / "export_presets.cfg").read_text(encoding="utf-8")
+        self.assertIn('application/short_version="0.1.0"', preset)
+        source = (ROOT / "tools" / "testflight.py").read_text(encoding="utf-8")
+        self.assertNotIn(
+            'short_version = metadata.get("CFBundleShortVersionString")',
+            source,
+        )
+        self.assertIn("resolve_marketing_version(", source)
 
 
 class PlatformPatches(unittest.TestCase):

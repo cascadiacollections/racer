@@ -5,9 +5,13 @@ What to Test is read from ios/WhatToTest.en-US.txt. The text is checked,
 copied next to the archive, and printed. After `xcrun altool` upload
 succeeds and an App Store Connect API key is configured, the script polls
 for the new build and writes the notes to the en-US betaBuildLocalization.
-xcodebuild's own upload does not send that field. When the API key is
-unset, or the build does not appear before the poll timeout, the upload
-still succeeds and the notes can be pasted from the staged file. The
+xcodebuild's own upload does not send that field. Godot 4.8 writes
+$(MARKETING_VERSION) into the exported Info.plist; the marketing version
+is read from the archived app after xcodebuild, or from the iOS preset,
+and an unresolved $(...) placeholder is never sent to App Store Connect.
+When the API key is unset, the build does not appear before the poll
+timeout, or a post-upload App Store Connect call fails, the upload still
+succeeds and the notes can be pasted from the staged file. The
 release export's custom template is resolved first
 (tools/godot_template.py prepare-ios): a pinned or locally built stripped
 ios.zip, or the official Godot template of the pinned version with a warning.
@@ -1376,12 +1380,137 @@ def what_to_test_fallback_message(build_number: str, staged_notes: Path | None =
         rel = path
     return (
         f"Upload succeeded. What to Test was not sent to App Store Connect. "
-        f"Paste the notes from {rel}."
+        f"Paste the notes from {rel} or the what-to-test workflow artifact."
     )
 
 
 def print_what_to_test_fallback(build_number: str, staged_notes: Path | None = None) -> None:
     print(what_to_test_fallback_message(build_number, staged_notes), flush=True)
+
+
+def what_to_test_warning_detail(detail: object) -> str:
+    """Error text for a post-upload What to Test warning. Secrets stay redacted."""
+    text = str(detail).replace("\n", " ").strip()
+    if text.startswith("error: "):
+        text = text[len("error: "):]
+    return _redact(text) if text else "App Store Connect did not accept What to Test"
+
+
+def print_what_to_test_api_failure(
+    detail: object,
+    build_number: str,
+    staged_notes: Path | None = None,
+) -> None:
+    """Warn that What to Test failed after a successful upload, then print the paste fallback."""
+    print(
+        f"warning: What to Test was not sent: {what_to_test_warning_detail(detail)}",
+        flush=True,
+    )
+    print_what_to_test_fallback(build_number, staged_notes)
+
+
+# Godot 4.8's exported Info.plist keeps Xcode build-setting placeholders
+# until xcodebuild archive substitutes them. $(MARKETING_VERSION) is the
+# short version; ${CURRENT_PROJECT_VERSION} is the same shape.
+_UNRESOLVED_BUILD_SETTING = re.compile(
+    r"\$\([^)]*\)|\$\{[^}]*\}|\$[A-Za-z_][A-Za-z0-9_]*"
+)
+_PRESET_SHORT_VERSION = re.compile(
+    r'^application/short_version="([^"\n]+)"',
+    re.M,
+)
+
+
+def usable_marketing_version(value: object) -> str | None:
+    """A marketing version that can be sent as preReleaseVersion.version.
+
+    Empty values and unresolved Xcode placeholders such as
+    $(MARKETING_VERSION) are rejected.
+    """
+    if not isinstance(value, str):
+        return None
+    text = value.strip()
+    if not text or _UNRESOLVED_BUILD_SETTING.search(text):
+        return None
+    return text
+
+
+def plist_short_version(path: Path) -> str | None:
+    """CFBundleShortVersionString from a plist, or None when it is missing or unresolved."""
+    if not path.is_file():
+        return None
+    try:
+        with path.open("rb") as handle:
+            metadata = plistlib.load(handle)
+    except Exception:
+        return None
+    if not isinstance(metadata, dict):
+        return None
+    return usable_marketing_version(metadata.get("CFBundleShortVersionString"))
+
+
+def archive_application_short_version(archive: Path) -> str | None:
+    """CFBundleShortVersionString from the xcarchive ApplicationProperties."""
+    info = archive / "Info.plist"
+    if not info.is_file():
+        return None
+    try:
+        with info.open("rb") as handle:
+            metadata = plistlib.load(handle)
+    except Exception:
+        return None
+    if not isinstance(metadata, dict):
+        return None
+    props = metadata.get("ApplicationProperties")
+    if not isinstance(props, dict):
+        return None
+    return usable_marketing_version(props.get("CFBundleShortVersionString"))
+
+
+def archived_app_info_plist(archive: Path) -> Path:
+    return archive / "Products" / "Applications" / f"{APP}.app" / "Info.plist"
+
+
+def preset_short_version(presets: Path | None = None) -> str | None:
+    """iOS application/short_version from export_presets.cfg."""
+    path = ROOT / "export_presets.cfg" if presets is None else presets
+    if not path.is_file():
+        return None
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError:
+        return None
+    match = _PRESET_SHORT_VERSION.search(text)
+    if match is None:
+        return None
+    return usable_marketing_version(match.group(1))
+
+
+def resolve_marketing_version(
+    *,
+    archive: Path | None = None,
+    exported_plist: Path | None = None,
+    presets: Path | None = None,
+) -> str:
+    """The marketing version App Store Connect stores as preReleaseVersion.version.
+
+    Prefer the archived app, which has Xcode's substituted Info.plist, then
+    the xcarchive ApplicationProperties, then a resolved exported plist, then
+    the iOS preset. An unresolved $(...) placeholder is never returned.
+    """
+    candidates: list[str | None] = []
+    if archive is not None:
+        candidates.append(plist_short_version(archived_app_info_plist(archive)))
+        candidates.append(archive_application_short_version(archive))
+    if exported_plist is not None:
+        candidates.append(plist_short_version(exported_plist))
+    candidates.append(preset_short_version(presets))
+    for value in candidates:
+        if value:
+            return value
+    raise SystemExit(
+        "error: could not resolve a marketing version without an Xcode placeholder"
+    )
 
 
 def asc_credentials_configured() -> bool:
@@ -1424,11 +1553,17 @@ def lookup_app_id(fetch) -> str:
 
 def builds_query(*, app_id: str, short_version: str, build_number: str) -> str:
     """GET /v1/builds filtered by app, marketing version, and CFBundleVersion."""
+    version = usable_marketing_version(short_version)
+    if version is None:
+        raise SystemExit(
+            "error: marketing version "
+            f"{short_version!r} is not a resolved App Store version"
+        )
     return (
         "/v1/builds?"
         f"filter[app]={urllib.parse.quote(app_id)}"
         f"&filter[version]={urllib.parse.quote(build_number)}"
-        f"&filter[preReleaseVersion.version]={urllib.parse.quote(short_version)}"
+        f"&filter[preReleaseVersion.version]={urllib.parse.quote(version)}"
         "&filter[preReleaseVersion.platform]=IOS"
         "&limit=10"
     )
@@ -1548,33 +1683,49 @@ def publish_what_to_test(
 ) -> bool:
     """Send What to Test after a successful upload.
 
-    Missing API credentials and a poll timeout print a fallback and return
-    False. The IPA is already in App Store Connect in both cases.
+    Missing API credentials, an unresolved marketing version, a poll timeout,
+    and an App Store Connect API or network error print a fallback and return
+    False. The IPA is already in App Store Connect in those cases.
     """
     notes_path = staged_notes if staged_notes is not None else staged_what_to_test_path(build_number)
     if fetch is None:
         print_what_to_test_fallback(build_number, notes_path)
         return False
+    version = usable_marketing_version(short_version)
+    if version is None:
+        print_what_to_test_api_failure(
+            f"marketing version {short_version!r} is not a resolved App Store version",
+            build_number,
+            notes_path,
+        )
+        return False
     print(
         f"Waiting for App Store Connect to list build {build_number} "
-        f"({short_version}) so What to Test can be set",
+        f"({version}) so What to Test can be set",
         flush=True,
     )
-    app_id = lookup_app_id(fetch)
-    build_id = poll_uploaded_build(
-        fetch,
-        app_id=app_id,
-        short_version=short_version,
-        build_number=build_number,
-        timeout=timeout,
-        interval=interval,
-        monotonic=monotonic,
-        sleep=sleep,
-    )
-    if build_id is None:
-        print_what_to_test_fallback(build_number, notes_path)
+    try:
+        app_id = lookup_app_id(fetch)
+        build_id = poll_uploaded_build(
+            fetch,
+            app_id=app_id,
+            short_version=version,
+            build_number=build_number,
+            timeout=timeout,
+            interval=interval,
+            monotonic=monotonic,
+            sleep=sleep,
+        )
+        if build_id is None:
+            print_what_to_test_fallback(build_number, notes_path)
+            return False
+        action = set_what_to_test(fetch, build_id=build_id, notes=notes)
+    except SystemExit as exc:
+        print_what_to_test_api_failure(exc, build_number, notes_path)
         return False
-    action = set_what_to_test(fetch, build_id=build_id, notes=notes)
+    except (urllib.error.URLError, TimeoutError, OSError) as exc:
+        print_what_to_test_api_failure(exc, build_number, notes_path)
+        return False
     print(
         f"What to Test for build {build_number} sent to App Store Connect ({action})",
         flush=True,
@@ -1689,10 +1840,9 @@ def main():
     with info.open("rb") as f:
         metadata = plistlib.load(f)
     metadata["CFBundleVersion"] = args.build_number
-    short_version = metadata.get("CFBundleShortVersionString")
-    if not isinstance(short_version, str) or not short_version.strip():
-        raise SystemExit("error: Info.plist has no CFBundleShortVersionString")
-    short_version = short_version.strip()
+    # Godot 4.8 leaves CFBundleShortVersionString as $(MARKETING_VERSION)
+    # until xcodebuild archive substitutes MARKETING_VERSION. Resolve the
+    # uploaded marketing version from the archived app after that.
     # Neither game requests camera, microphone, or photo access.
     for key in ("NSCameraUsageDescription", "NSMicrophoneUsageDescription", "NSPhotoLibraryUsageDescription"):
         if metadata.get(key) == "":
@@ -1753,6 +1903,15 @@ def main():
             )
         if args.upload:
             print("Uploaded. Wait for Apple processing, then assign the build to a TestFlight group.")
+            try:
+                short_version = resolve_marketing_version(
+                    archive=archive,
+                    exported_plist=info,
+                )
+            except SystemExit as exc:
+                print_what_to_test_api_failure(exc, args.build_number, staged_notes)
+                return
+            print(f"marketing version: {short_version}", flush=True)
             fetch = asc_fetch_from_env() if asc_credentials_configured() else None
             publish_what_to_test(
                 notes=notes,
