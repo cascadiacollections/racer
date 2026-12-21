@@ -111,9 +111,6 @@ impl DailyRecord {
         let Ok(epoch) = epoch.parse::<u32>() else {
             return DailyText::Damaged;
         };
-        if epoch != racer_sim::SIM_EPOCH {
-            return DailyText::OtherEpoch;
-        }
         let best = match (cleared, ticks) {
             ("-", "-") => None,
             _ => {
@@ -126,6 +123,9 @@ impl DailyRecord {
         let (Ok(day), Ok(tries)) = (day.parse(), tries.parse()) else {
             return DailyText::Damaged;
         };
+        if epoch != racer_sim::SIM_EPOCH {
+            return DailyText::OtherEpoch;
+        }
         DailyText::Record(DailyRecord { day, tries, best })
     }
 
@@ -280,6 +280,22 @@ mod tests {
             DailyRecord::classify(&text),
             DailyText::Record(DailyRecord::decode(&text))
         );
+    }
+
+    #[test]
+    fn only_well_formed_records_can_be_from_another_epoch() {
+        let other_epoch = racer_sim::SIM_EPOCH + 1;
+        for fields in [
+            format!("bad {other_epoch} 2 - -"),
+            format!("100 {other_epoch} bad - -"),
+            format!("100 {other_epoch} 2 3 -"),
+            format!("100 {other_epoch} 2 - 9000"),
+        ] {
+            let text = format!("racer-daily 1\n{fields}\n");
+            assert_eq!(DailyRecord::classify(&text), DailyText::Damaged, "{fields}");
+        }
+        let text = format!("racer-daily 1\n100 {other_epoch} 2 3 9000\n");
+        assert_eq!(DailyRecord::classify(&text), DailyText::OtherEpoch);
     }
 
     #[test]
