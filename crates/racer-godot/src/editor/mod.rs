@@ -359,11 +359,14 @@ impl Editor {
         trusted: bool,
         build: &mut dyn Build,
     ) -> Vec<Out> {
-        let home = (self.slot, self.origin.take());
-        self.history
-            .replace(&mut self.draft, Draft::new(layout), home);
-        self.origin = origin;
-        self.slot = slot;
+        let mut home = (self.slot, self.origin.take());
+        self.history.replace(
+            &mut self.draft,
+            &mut home,
+            Draft::new(layout),
+            (slot, origin),
+        );
+        (self.slot, self.origin) = home;
         self.sel = 0;
         self.sticky = None;
         let needs = self.prover.reload(&self.draft.layout, trusted);
@@ -840,8 +843,10 @@ impl Editor {
                 out
             }
             Item::Discard => {
-                let home = (self.slot.take(), self.origin.take());
-                self.history.replace(&mut self.draft, Draft::blank(), home);
+                let mut home = (self.slot, self.origin.take());
+                self.history
+                    .replace(&mut self.draft, &mut home, Draft::blank(), (None, None));
+                (self.slot, self.origin) = home;
                 self.prover.reload(&self.draft.layout, true);
                 self.sel = 0;
                 self.show_edit();
