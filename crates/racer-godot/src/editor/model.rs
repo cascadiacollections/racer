@@ -21,12 +21,13 @@
 //! of presses of the same edit on the same run is one step.
 
 use racer_sim::biome::Biome;
+use racer_sim::bot::control::lane_x;
 use racer_sim::dmath;
 use racer_sim::layout::{
     Layout, AUTHORED_FLAGS, CURVE_MAX, HALF_WIDTH_RANGE, MAX_GATES, MAX_OBJECTS, MAX_SEGMENTS,
     MAX_TRAFFIC, PITCH_MAX, TRAFFIC_MIN_START,
 };
-use racer_sim::track::{flags, Object, ObjectKind, Segment, Surface, SEG_LEN};
+use racer_sim::track::{flags, Object, ObjectKind, Segment, Surface, SEG_LEN, VERGE};
 use racer_sim::traffic::TrafficCar;
 
 use super::view;
@@ -53,8 +54,14 @@ pub const POST_EVERY: u32 = 3;
 pub const POST_OUT: f64 = 1.0;
 /// A placed traffic car's speed, decimetres a second (18 m/s).
 pub const CAR_SPEED_DMS: u16 = 180;
-/// Lanes a car or a rock is placed in, centimetres from the centre line.
+/// Lanes a car or a rock is placed in, centimetres from the centre line,
+/// on a default 6 m half-width road.
 pub const LANES_CM: [i16; 3] = [-400, 0, 400];
+
+/// Centre of lane `lane` (0..=2) on a road of half width `hw`, centimetres.
+fn lane_cm(lane: usize, hw: f64) -> i16 {
+    dmath::round(lane_x(lane.min(2), hw) * 100.0) as i16
+}
 
 /// Which side of the road.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -477,9 +484,11 @@ impl Draft {
             }
             &Edit::Rock { run, lane } => {
                 let (a, b) = self.run_range(run);
+                let seg = (a + b) / 2;
+                let hw = self.layout.segments[seg].half_width();
                 let o = Object {
-                    seg: ((a + b) / 2) as u32,
-                    x_cm: LANES_CM[lane.min(2)],
+                    seg: seg as u32,
+                    x_cm: lane_cm(lane, hw),
                     kind: ObjectKind::Rock,
                 };
                 if self.layout.objects.len() >= MAX_OBJECTS || self.layout.objects.contains(&o) {
@@ -498,10 +507,13 @@ impl Draft {
                 let Some(z0_dm) = self.car_start(run) else {
                     return false;
                 };
+                let seg =
+                    ((z0_dm as f64 / 10.0 / SEG_LEN) as usize).min(self.layout.segments.len() - 1);
+                let hw = self.layout.segments[seg].half_width();
                 let car = TrafficCar {
                     z0_dm,
                     speed_dms: CAR_SPEED_DMS,
-                    lane_cm: LANES_CM[lane.min(2)],
+                    lane_cm: lane_cm(lane, hw),
                 };
                 if self.layout.traffic.len() >= MAX_TRAFFIC || self.layout.traffic.contains(&car) {
                     return false;
@@ -626,9 +638,10 @@ impl Draft {
     }
 
     /// After the road narrowed on `a..b`, move objects there back inside
-    /// the verge and posts to the new edge.
+    /// the verge, posts to the new edge, and cars back onto the road.
     fn fit_to_road(&mut self, a: usize, b: usize) {
         let segs = &self.layout.segments;
+        let verge_cm = dmath::round(VERGE * 100.0) as i32;
         for o in &mut self.layout.objects {
             let i = o.seg as usize;
             if !(a..b).contains(&i) {
@@ -638,7 +651,19 @@ impl Draft {
             if o.kind == ObjectKind::Post && o.x().abs() > hw {
                 let x = (hw + POST_OUT).copysign(o.x());
                 o.x_cm = dmath::round(x * 100.0) as i16;
+            } else {
+                let limit = (segs[i].half_width_cm as i32 + verge_cm).min(i16::MAX as i32) as i16;
+                o.x_cm = o.x_cm.clamp(-limit, limit);
             }
+        }
+        let n = segs.len();
+        for c in &mut self.layout.traffic {
+            let i = ((c.z_at(0) / SEG_LEN) as usize).min(n - 1);
+            if !(a..b).contains(&i) {
+                continue;
+            }
+            let limit = segs[i].half_width_cm as i16;
+            c.lane_cm = c.lane_cm.clamp(-limit, limit);
         }
     }
 
