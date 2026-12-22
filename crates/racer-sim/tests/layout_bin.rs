@@ -34,6 +34,19 @@ fn export_rejects_track_selectors_that_would_wrap() {
     }
 }
 
+#[test]
+#[cfg_attr(miri, ignore = "spawns the layout bin; Miri cannot run subprocesses")]
+fn survey_rejects_zero_seeds_instead_of_panicking() {
+    let out = Command::new(env!("CARGO_BIN_EXE_layout"))
+        .args(["survey", "--seeds", "0"])
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(2), "{stderr}");
+    assert!(stderr.contains("--seeds"), "{stderr}");
+    assert!(out.stdout.is_empty(), "survey printed output for 0 seeds");
+}
+
 /// After an epoch bump every course reads `Stale` and re-proves; whether its
 /// timers moved is the question. A stale or bad stamp on unchanged timers
 /// is "same timers", not "other timers", and still fails the check.
