@@ -49,7 +49,7 @@ use racer_sim::layout::{Layout, CUSTOM_LOADOUT};
 use racer_sim::race::{Phase, Race};
 use racer_sim::replay::{decode_run, Ending};
 use racer_sim::rng::substream;
-use racer_sim::run::{RunState, TrackCache, Tracks};
+use racer_sim::run::{RunPhase, RunState, TrackCache, Tracks};
 use racer_sim::track::Track;
 use racer_sim::upgrade::Loadout;
 use racer_sim::{SIM_EPOCH, TICKS_PER_SEC};
@@ -264,9 +264,10 @@ fn main() -> ExitCode {
                 }
                 Some((track, _)) => (bot_on(track, seed, loadout), Kind::Custom),
             };
-            // A free drive has no timer to run out of: its margin is the
-            // race cap's, so only its time and spins mean anything.
-            let out = r.margin == 0;
+            // A photo finish crosses the gate with zero ticks left and still
+            // clears (`RunPhase::Won` / `RunPhase::Forking`); only the final
+            // track of a `RunPhase::Lost` run timed out.
+            let out = run.phase() == RunPhase::Lost && i == last;
             println!(
                 "  {}/{}    {:6.1}s {:6.2}s {:5}{} | {:>8}/{TRIALS} {:9.2}s {:5.2}s",
                 r.index + 1,

@@ -153,3 +153,127 @@ fn playstats_refuses_no_input() {
         .unwrap();
     assert_eq!(out.status.code(), Some(2));
 }
+
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "writes temp files and spawns the playstats bin; Miri cannot run filesystem or subprocess tests"
+)]
+fn playstats_does_not_count_a_photo_finish_as_time_up() {
+    use racer_sim::input::Input;
+    use racer_sim::layout::{Layout, Proof, CUSTOM_LOADOUT};
+    use racer_sim::track::Segment;
+
+    // A short straight custom layout with one gate. Measure how many ticks a
+    // neutral straight drive takes to finish it.
+    let base = Layout {
+        name: "PHOTO".into(),
+        segments: vec![Segment::default(); 140],
+        checkpoints: vec![130],
+        ..Layout::default()
+    };
+    let untimed = Arc::new(base.track().unwrap());
+    let mut probe = RunState::single(base.hash(), untimed, CUSTOM_LOADOUT);
+    while probe.phase() == RunPhase::Racing {
+        probe.step(Input::NEUTRAL);
+    }
+    assert_eq!(probe.phase(), RunPhase::Won);
+    let finish_ticks = probe.results()[0].ticks;
+
+    // Setting the timer to exactly `finish_ticks` produces a photo finish:
+    // the race finishes (`RunPhase::Won`) with `margin == 0`.
+    let mut photo_layout = base.clone();
+    photo_layout.proof = Some(Proof {
+        allot_ticks: vec![finish_ticks],
+        epoch: racer_sim::SIM_EPOCH,
+        stamp: 0,
+    });
+    let photo_track = Arc::new(photo_layout.raced_track().unwrap());
+    let mut photo_run = RunState::single(photo_layout.hash(), photo_track, CUSTOM_LOADOUT);
+    while photo_run.phase() == RunPhase::Racing {
+        photo_run.step(Input::NEUTRAL);
+    }
+    assert_eq!(photo_run.phase(), RunPhase::Won);
+    assert_eq!(photo_run.results()[0].margin, 0);
+
+    // One tick less actually runs out of time (`RunPhase::Lost`).
+    let mut lost_layout = base;
+    lost_layout.proof = Some(Proof {
+        allot_ticks: vec![finish_ticks - 1],
+        epoch: racer_sim::SIM_EPOCH,
+        stamp: 0,
+    });
+    let lost_track = Arc::new(lost_layout.raced_track().unwrap());
+    let mut lost_run = RunState::single(lost_layout.hash(), lost_track, CUSTOM_LOADOUT);
+    while lost_run.phase() == RunPhase::Racing {
+        lost_run.step(Input::NEUTRAL);
+    }
+    assert_eq!(lost_run.phase(), RunPhase::Lost);
+
+    let dir = std::env::temp_dir().join(format!("racer-playstats-photo-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let photo_path = dir.join("run-photo.txt");
+    let lost_path = dir.join("run-lost.txt");
+    std::fs::write(
+        &photo_path,
+        encode_run(&RunFile {
+            epoch: racer_sim::SIM_EPOCH,
+            ending: Ending::Won,
+            replay: Replay::of(&photo_run),
+            layout: Some(photo_layout.to_code().unwrap()),
+            daily: None,
+        }),
+    )
+    .unwrap();
+    std::fs::write(
+        &lost_path,
+        encode_run(&RunFile {
+            epoch: racer_sim::SIM_EPOCH,
+            ending: Ending::Lost,
+            replay: Replay::of(&lost_run),
+            layout: Some(lost_layout.to_code().unwrap()),
+            daily: None,
+        }),
+    )
+    .unwrap();
+
+    let photo_out = Command::new(env!("CARGO_BIN_EXE_playstats"))
+        .arg(&photo_path)
+        .output()
+        .unwrap();
+    let lost_out = Command::new(env!("CARGO_BIN_EXE_playstats"))
+        .arg(&lost_path)
+        .output()
+        .unwrap();
+    std::fs::remove_dir_all(&dir).ok();
+
+    let photo_text = String::from_utf8_lossy(&photo_out.stdout);
+    assert!(photo_out.status.success(), "{photo_text}");
+    assert!(
+        !photo_text.contains("  OUT"),
+        "a photo finish cleared the finish line and must not be marked OUT:\n{photo_text}"
+    );
+    let photo_summary = photo_text
+        .lines()
+        .find(|l| l.trim_start().starts_with("custom "))
+        .expect("custom summary row");
+    assert!(
+        photo_summary.contains("    0%"),
+        "photo finish must count as 0% player outs:\n{photo_summary}"
+    );
+
+    let lost_text = String::from_utf8_lossy(&lost_out.stdout);
+    assert!(lost_out.status.success(), "{lost_text}");
+    assert!(
+        lost_text.contains("  OUT"),
+        "a time-up race must still be marked OUT:\n{lost_text}"
+    );
+    let lost_summary = lost_text
+        .lines()
+        .find(|l| l.trim_start().starts_with("custom "))
+        .expect("custom summary row");
+    assert!(
+        lost_summary.contains("  100%"),
+        "time-up race must count as 100% player outs:\n{lost_summary}"
+    );
+}
