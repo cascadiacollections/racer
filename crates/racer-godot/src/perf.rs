@@ -530,12 +530,22 @@ pub struct Bench {
     done: bool,
 }
 
+/// Cap initial frame preallocation at one hour of 60 Hz samples so a large
+/// `--racer-bench-seconds` cannot overflow `Vec::with_capacity` or OOM at
+/// startup; `rows` still grows dynamically if a soak runs longer.
+const MAX_PREALLOC_SECONDS: f64 = 3600.0;
+
 impl Bench {
     pub fn new(seconds: f64) -> Bench {
+        let prealloc = if seconds.is_finite() && seconds > 0.0 {
+            (seconds.min(MAX_PREALLOC_SECONDS) * 61.0) as usize
+        } else {
+            0
+        };
         Bench {
             seconds,
             started: Instant::now(),
-            rows: Vec::with_capacity((seconds * 61.0) as usize),
+            rows: Vec::with_capacity(prealloc),
             done: false,
         }
     }
@@ -791,6 +801,21 @@ mod tests {
         assert!(!b.finish_if_due());
         b.record(Sample::default());
         assert!(b.rows.is_empty(), "nothing is recorded after the end");
+    }
+
+    #[test]
+    fn a_large_or_non_finite_bench_duration_does_not_overflow_capacity() {
+        let args = crate::cli::DevArgs::parse(&[
+            "--racer-bench".into(),
+            "--racer-bench-seconds=1e30".into(),
+        ]);
+        let seconds = args.bench_seconds.expect("finite positive duration parses");
+        let bench = Bench::new(seconds);
+        assert!(bench.rows.capacity() <= 3600 * 61);
+        for edge in [1e9, f64::INFINITY, f64::NAN, -10.0] {
+            let bench = Bench::new(edge);
+            assert!(bench.rows.capacity() <= 3600 * 61, "{edge}");
+        }
     }
 
     #[cfg(target_os = "macos")]
