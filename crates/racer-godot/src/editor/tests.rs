@@ -1100,3 +1100,49 @@ fn undoing_a_biome_while_proving_keeps_the_proof_when_it_comes() {
     assert!(matches!(g.editor.prover.state, ProofState::Proven(_)));
     assert_eq!(g.editor.draft.layout.proof, course.proof);
 }
+
+#[test]
+fn forking_a_generated_track_keeps_its_biome() {
+    use racer_sim::biome::Biome;
+
+    // FROM SEED on track index 1 (Coast) must keep Coast, not reset to Meadow.
+    let mut g = game();
+    open_editor(&mut g);
+    tap(&mut g, edit(Act::Menu));
+    tap(&mut g, edit(Act::Item(Item::Seed)));
+    keys(&mut g, &[K::Char(b'4'), K::Char(b'2')]);
+    tap(&mut g, edit(Act::Index(1)));
+    tap(&mut g, edit(Act::Branch));
+    keys(&mut g, &[K::Enter]);
+    settle(&mut g);
+    assert_eq!(g.editor.page, Page::Edit);
+    assert_eq!(
+        g.editor.draft.layout.biome,
+        Biome::of_track(1),
+        "FROM SEED lost track 2's biome"
+    );
+
+    // FORK THIS TRACK on track index 1 (Coast) during a generated run must keep Coast too.
+    let mut g = game_with(60.0);
+    step(&mut g, vec![]);
+    keys(&mut g, &[K::Enter]);
+    // Finish track 0 (drag strip) to reach the fork screen, then pick road 0 -> track 1.
+    while g.mode != Mode::Fork {
+        step(&mut g, vec![]);
+    }
+    keys(&mut g, &[K::Enter]);
+    while g.mode != Mode::Racing {
+        step(&mut g, vec![]);
+    }
+    assert_eq!(g.run.as_ref().unwrap().index(), 1);
+    assert_eq!(g.biome, Biome::of_track(1));
+    keys(&mut g, &[K::Escape]);
+    assert!(g.paused);
+    tap(&mut g, Action::ForkTrack);
+    assert_eq!((g.mode, g.editor.page), (Mode::Editor, Page::Edit));
+    assert_eq!(
+        g.editor.draft.layout.biome,
+        Biome::of_track(1),
+        "FORK THIS TRACK lost track 2's biome"
+    );
+}
