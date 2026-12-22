@@ -4833,6 +4833,47 @@ mod tests {
     }
 
     #[test]
+    fn a_forgotten_seed_can_be_rebuilt_through_the_worker_for_a_new_run_or_from_seed() {
+        let mut strip = fixtures::drag_strip();
+        let n = strip.checkpoints().len();
+        strip.set_allotments(vec![racer_sim::ticks(30.0); n]);
+        let track = Arc::new(strip);
+        let source: crate::builder::Source = Arc::new(move |_: Key| Ok(track.clone()));
+        let mut g = Game::new(Box::new(crate::builder::Worker::with(1, source)));
+
+        let wait_until = |g: &mut Game, pred: &dyn Fn(&Game) -> bool| {
+            for _ in 0..200 {
+                frame(g, vec![], vec![]);
+                if pred(g) {
+                    return true;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            false
+        };
+
+        // Run seed 10, then start seed 20 so `forget_tracks` evicts seed 10.
+        g.start_seed(10, false);
+        assert!(wait_until(&mut g, &|g| g.mode == Mode::Racing));
+        assert!(g.built((10, 0, 0)));
+        g.go_to_title();
+
+        g.start_seed(20, false);
+        assert!(wait_until(&mut g, &|g| g.mode == Mode::Racing));
+        assert!(!g.built((10, 0, 0)), "seed 10 was evicted from the cache");
+        g.go_to_title();
+
+        // Asking for seed 10 again (as FROM SEED or a replay/retry does)
+        // must not wedge on BUILDING TRACK.
+        g.start_seed(10, false);
+        assert!(
+            wait_until(&mut g, &|g| g.mode == Mode::Racing),
+            "forgotten seed stayed stuck in {:?}",
+            g.mode
+        );
+    }
+
+    #[test]
     fn racing_a_track_again_keeps_its_ghost_newest_in_the_store() {
         let mut probe = one_finish();
         start(&mut probe);
