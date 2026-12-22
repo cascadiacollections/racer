@@ -219,7 +219,11 @@ pub fn keep_aside_damaged_runs(dir: &Path) -> usize {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return 0;
     };
-    let paths: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
+    let paths: Vec<PathBuf> = entries
+        .flatten()
+        .filter(|e| e.metadata().is_ok_and(|m| m.is_file()))
+        .map(|e| e.path())
+        .collect();
     let mut n = 0;
     for path in &paths {
         if path.extension().is_some_and(|e| e == "txt")
@@ -419,6 +423,21 @@ mod tests {
         );
         assert!(is_run_file(&dir.join("run-new.txt")));
         assert!(!is_run_file(&dir.join("run-bin.txt.corrupt")));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn keep_aside_damaged_runs_ignores_non_files() {
+        let dir = scratch("dirs");
+        let txt_dir = dir.join("notes.txt");
+        let tmp_dir = dir.join("scratch.tmp");
+        std::fs::create_dir(&txt_dir).unwrap();
+        std::fs::create_dir(&tmp_dir).unwrap();
+        assert_eq!(keep_aside_damaged_runs(&dir), 0);
+        assert!(txt_dir.is_dir());
+        assert!(tmp_dir.is_dir());
+        assert!(!dir.join("notes.txt.corrupt").exists());
+        assert!(!dir.join("scratch.tmp.corrupt").exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
