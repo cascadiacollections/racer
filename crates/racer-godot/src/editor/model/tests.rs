@@ -525,3 +525,38 @@ fn cars_and_objects_stay_inside_narrowed_roads() {
         "narrowing must keep existing cars on the road and objects inside the verge"
     );
 }
+
+#[test]
+fn lengthening_or_adding_runs_keeps_traffic_within_max_start_limit() {
+    use racer_sim::layout::MAX_TRAFFIC_Z0_DM;
+
+    // A valid, codeable layout with a car near the structural z0_dm ceiling.
+    let mut base = Draft::blank();
+    base.layout.traffic.push(TrafficCar {
+        z0_dm: MAX_TRAFFIC_Z0_DM - 100,
+        speed_dms: CAR_SPEED_DMS,
+        lane_cm: 0,
+    });
+    assert_eq!(base.layout.structure(), Ok(()));
+    assert!(base.layout.to_code().is_ok());
+
+    let mut added = base.clone();
+    assert!(added.apply(&Edit::Add { run: 0 }));
+    assert_eq!(
+        added.layout.structure(),
+        Ok(()),
+        "ADD must not push traffic past MAX_TRAFFIC_Z0_DM"
+    );
+    assert!(added.layout.to_code().is_ok());
+    assert!(added.layout.traffic[0].z0_dm <= MAX_TRAFFIC_Z0_DM);
+
+    let mut lengthened = base;
+    assert!(lengthened.apply(&Edit::Length { run: 0, steps: 2 }));
+    assert_eq!(
+        lengthened.layout.structure(),
+        Ok(()),
+        "LENGTH must not push traffic past MAX_TRAFFIC_Z0_DM"
+    );
+    assert!(lengthened.layout.to_code().is_ok());
+    assert!(lengthened.layout.traffic[0].z0_dm <= MAX_TRAFFIC_Z0_DM);
+}
