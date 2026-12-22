@@ -309,6 +309,9 @@ fn main() {
             other => usage(&format!("unknown flag {other}")),
         }
     }
+    if trials == 0 {
+        usage("--trials must be at least 1");
+    }
     let source = match (seed, fixture_name) {
         (Some(seed), None) if index < TRACKS && branch < 2 && !(index == 0 && branch == 1) => {
             Source::Generated { seed, index, branch }
