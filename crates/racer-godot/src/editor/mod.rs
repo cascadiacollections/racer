@@ -330,13 +330,19 @@ impl Editor {
         self.checking.values().any(|c| *c == e)
     }
 
-    /// The draft file as it should now be, or nothing to write.
+    /// The draft file as it should now be, or nothing to write. An unverified
+    /// proof is stripped so a relaunch cannot promote it to proven.
     fn save_draft(&self) -> Option<Out> {
         if self.draft_locked {
             return None;
         }
+        let layout = if self.timed() {
+            self.draft.layout.clone()
+        } else {
+            self.draft.layout.unproven()
+        };
         let d = DraftFile {
-            layout: self.draft.layout.clone(),
+            layout,
             slot: self.slot,
             origin: self.origin.clone(),
         };
@@ -482,7 +488,8 @@ impl Editor {
                 Some(Outcome::Confirmed) => {
                     let ok = doubt(&before);
                     self.doubted.retain(|d| Some(*d) != ok);
-                    self.say("PROOF CHECKED: IT RACES TIMED")
+                    self.say("PROOF CHECKED: IT RACES TIMED");
+                    out.extend(self.save_draft());
                 }
                 Some(Outcome::Failed) => {
                     self.draft.layout.proof = None;
@@ -898,7 +905,11 @@ impl Editor {
                     return Vec::new();
                 }
                 self.armed = None;
-                let layout = self.draft.layout.clone();
+                let layout = if self.timed() {
+                    self.draft.layout.clone()
+                } else {
+                    self.draft.layout.unproven()
+                };
                 if !self.slots.put(n, &layout, self.origin.clone()) {
                     return Vec::new();
                 }
