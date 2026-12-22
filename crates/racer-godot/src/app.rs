@@ -1234,13 +1234,15 @@ impl Game {
 
     /// Feed the accelerometer. A completed shake opens the confirmation
     /// unless that overlay, the report screen, or the crash screen is up,
-    /// or the player turned shake-to-report off.
-    fn feed_shake(&mut self, delta: f64, accel: [f32; 3]) {
+    /// or the player turned shake-to-report off. Returns whether the
+    /// confirmation overlay opened this frame.
+    fn feed_shake(&mut self, delta: f64, accel: [f32; 3]) -> bool {
         let shook = self.shake.feed(accel, delta as f32);
         if !shook || !self.shake_to_report || self.broken || self.bug_overlay() {
-            return;
+            return false;
         }
         self.open_bug_confirm();
+        true
     }
 
     /// Pause a live race if needed, capture the screenshot, and ask.
@@ -1326,7 +1328,7 @@ impl Game {
     fn close_bug(&mut self, paused_by_us: bool) {
         self.bug = BugUi::None;
         self.touch.release_all();
-        if paused_by_us && self.paused {
+        if paused_by_us && self.paused && self.mode == Mode::Racing {
             self.set_paused(false);
         } else {
             self.fx.push(Effect::Redraw);
@@ -1398,7 +1400,9 @@ impl Game {
         let confirm = any(bind::CONFIRM, bind::PAD_CONFIRM);
         let pause = any(bind::PAUSE, bind::PAD_PAUSE);
 
-        self.feed_shake(delta, i.accel);
+        if self.feed_shake(delta, i.accel) {
+            return;
+        }
         if self.bug_overlay() {
             self.step_bug(back, confirm, pause);
             return;
@@ -2423,6 +2427,7 @@ impl Game {
                     self.sfx.push(Sfx::Win);
                 }
                 self.mode = Mode::Results;
+                self.paused = false;
                 self.touch.release_all();
                 self.fx.push(Effect::KeepScreenOn(false));
                 self.save_run(Ending::Quit);
@@ -2430,6 +2435,7 @@ impl Game {
             }
             RunPhase::Forking => {
                 self.mode = Mode::Fork;
+                self.paused = false;
                 self.fork_sel = 0;
                 self.touch.release_all();
                 self.fx.push(Effect::KeepScreenOn(false));
@@ -2451,6 +2457,7 @@ impl Game {
                     });
                 }
                 self.mode = Mode::Results;
+                self.paused = false;
                 self.touch.release_all();
                 self.fx.push(Effect::KeepScreenOn(false));
                 self.save_run(ending);
@@ -5604,5 +5611,110 @@ mod tests {
             vec![],
         );
         assert!(fx.iter().any(|e| matches!(e, Effect::OpenUrl(_))));
+    }
+
+    fn prime_shake_three_peaks(g: &mut Game) {
+        let rest = [0.0, -9.81, 0.0];
+        for _ in 0..30 {
+            feed_accel(g, rest);
+        }
+        for x in [22.0, -22.0, 22.0] {
+            feed_accel(g, [x, -9.81, 0.0]);
+            for _ in 0..4 {
+                feed_accel(g, rest);
+            }
+        }
+        assert!(
+            !g.bug_overlay(),
+            "three peaks (two reversals) must not open the overlay yet"
+        );
+    }
+
+    #[test]
+    fn shake_opening_frame_does_not_consume_same_frame_confirm_or_pause() {
+        // Space is both DRIFT while racing and CONFIRM on the bug overlay.
+        // Completing a shake on the same frame must land on the confirmation
+        // screen instead of immediately confirming into the report screen.
+        let mut g = game(30.0);
+        start(&mut g);
+        prime_shake_three_peaks(&mut g);
+        let i = Intents {
+            events: vec![Event::Key(K::Space)],
+            window: (1080, 2400),
+            entropy: 42,
+            accel: [-22.0, -9.81, 0.0],
+            ..Intents::default()
+        };
+        g.tick(1.0 / 60.0, &i);
+        assert!(
+            g.bug_confirm(),
+            "same-frame confirm/drift key must not skip confirmation"
+        );
+        assert!(!g.bug_report_open());
+        assert!(g.paused);
+
+        // Likewise, a same-frame pause/back key must not immediately cancel
+        // the confirmation screen on the frame the shake opened it.
+        let mut g = game(30.0);
+        start(&mut g);
+        prime_shake_three_peaks(&mut g);
+        let i = Intents {
+            events: vec![Event::Key(K::Escape)],
+            window: (1080, 2400),
+            entropy: 42,
+            accel: [-22.0, -9.81, 0.0],
+            ..Intents::default()
+        };
+        g.tick(1.0 / 60.0, &i);
+        assert!(
+            g.bug_confirm(),
+            "same-frame pause key must not immediately dismiss confirmation"
+        );
+        assert!(g.paused);
+    }
+
+    #[test]
+    fn closing_bug_overlay_after_focus_loss_ends_finish_hold_does_not_keep_screen_on() {
+        let mut g = game(60.0);
+        start(&mut g);
+        let rest = [0.0, -9.81, 0.0];
+        for _ in 0..60 * 60 {
+            feed_accel(&mut g, rest);
+            if g.celebrate.is_some() {
+                break;
+            }
+        }
+        assert!(g.celebrate.is_some(), "entered the post-finish hold");
+        assert_eq!(g.mode, Mode::Racing);
+        assert!(!g.paused);
+
+        // Four alternating peaks (~0.25s < CELEBRATE_SECS) trigger a shake
+        // while the post-finish hold is still active.
+        for x in [22.0, -22.0, 22.0, -22.0] {
+            feed_accel(&mut g, [x, -9.81, 0.0]);
+            for _ in 0..4 {
+                feed_accel(&mut g, rest);
+            }
+        }
+        assert_eq!(g.mode, Mode::Racing);
+        assert!(g.celebrate.is_some());
+        assert!(g.bug_confirm());
+        assert!(g.paused);
+
+        // Losing focus (e.g. opening GitHub or switching apps) ends the
+        // finish hold and leaves Mode::Racing for Mode::Fork.
+        g.focus_lost();
+        assert_eq!(g.mode, Mode::Fork);
+        assert!(!g.paused, "leaving racing for the fork must clear paused");
+
+        // Closing the bug overlay on Mode::Fork must not unpause a race that
+        // already ended or re-enable KeepScreenOn on a menu screen.
+        let fx = frame(&mut g, vec![Event::Key(K::Escape)], vec![]);
+        assert!(!g.bug_overlay());
+        assert_eq!(g.mode, Mode::Fork);
+        assert!(
+            !fx.contains(&Effect::KeepScreenOn(true)),
+            "closing the overlay off Mode::Racing must not keep the screen on: {fx:?}"
+        );
     }
 }
