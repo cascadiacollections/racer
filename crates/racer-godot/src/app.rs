@@ -2313,6 +2313,19 @@ impl Game {
             }
             return;
         }
+        if let Some(left) = self.celebrate {
+            // The finish is already decided and recorded: keep the road,
+            // ghost, background and star mark still until the hold ends.
+            let skip = confirm || self.touch.pressed(Action::Drive);
+            let left = left - delta;
+            if left > 0.0 && !skip {
+                self.celebrate = Some(left);
+                return;
+            }
+            self.celebrate = None;
+            self.race_over(true);
+            return;
+        }
         let controls = self.controls(i);
         let player = controls.quantise();
         let Some(run) = &mut self.run else { return };
@@ -2364,10 +2377,7 @@ impl Game {
         if matches!(phase, RunPhase::Forking | RunPhase::Won) {
             // A terminal finish is no longer resumable, even during its
             // presentation hold, before the result replay is written.
-            if self.celebrate.is_none()
-                && self.tracks_progress()
-                && (phase == RunPhase::Won || self.ends_at_fork(done))
-            {
+            if self.tracks_progress() && (phase == RunPhase::Won || self.ends_at_fork(done)) {
                 self.retire_progress();
             }
             self.record_best();
@@ -2382,23 +2392,14 @@ impl Game {
             timed && !self.fixed_forks && matches!(phase, RunPhase::Forking | RunPhase::Won);
         if party {
             let skip = confirm || self.touch.pressed(Action::Drive);
-            if self.celebrate.is_none() {
-                if phase == RunPhase::Won || self.ends_at_fork(done) {
-                    self.sfx.retain(|s| *s != Sfx::Chime);
-                    self.sfx.push(Sfx::Win);
-                }
-                if !skip {
-                    self.celebrate = Some(CELEBRATE_SECS);
-                    return;
-                }
-            } else {
-                let left = self.celebrate.unwrap_or(0.0) - delta;
-                if left > 0.0 && !skip {
-                    self.celebrate = Some(left);
-                    return;
-                }
+            if phase == RunPhase::Won || self.ends_at_fork(done) {
+                self.sfx.retain(|s| *s != Sfx::Chime);
+                self.sfx.push(Sfx::Win);
             }
-            self.celebrate = None;
+            if !skip {
+                self.celebrate = Some(CELEBRATE_SECS);
+                return;
+            }
         }
         self.race_over(party);
     }
@@ -4209,6 +4210,137 @@ mod tests {
         );
         assert_eq!(g.mode, Mode::Fork, "a tap opens the fork");
         assert!(g.finish_copy().is_none());
+    }
+
+    #[test]
+    fn a_new_best_finish_stays_new_best_through_the_hold_and_onto_the_fork() {
+        let mut g = one_finish();
+        start(&mut g);
+        for _ in 0..2_000 {
+            frame(&mut g, vec![], vec![]);
+            if g.finish_copy().is_some() || g.mode != Mode::Racing {
+                break;
+            }
+        }
+        assert_eq!(g.mode, Mode::Racing);
+        assert_eq!(g.finish_copy().unwrap().sub, "NEW BEST");
+        assert!(g.star_mark().unwrap().improved);
+
+        // Subsequent frames of the hold must not re-record the finish and
+        // clobber `improved` to false.
+        for _ in 0..5 {
+            frame(&mut g, vec![], vec![]);
+            assert_eq!(g.mode, Mode::Racing);
+            assert_eq!(
+                g.finish_copy().unwrap().sub,
+                "NEW BEST",
+                "finish hold kept NEW BEST after frame 1"
+            );
+            assert!(g.star_mark().unwrap().improved);
+        }
+
+        // Letting the hold expire onto the fork keeps NEW BEST.
+        for _ in 0..120 {
+            frame(&mut g, vec![], vec![]);
+            if g.mode == Mode::Fork {
+                break;
+            }
+        }
+        assert_eq!(g.mode, Mode::Fork);
+        assert!(
+            g.star_mark().unwrap().improved,
+            "fork screen kept NEW BEST after the hold expired"
+        );
+        let res = g.run.as_ref().unwrap().results().last().unwrap();
+        assert_eq!(
+            stars::fork_copy(res.index, res.margin, g.star_mark()).sub,
+            "NEW BEST"
+        );
+
+        // Skipping the hold early with a tap also keeps NEW BEST on the fork.
+        let mut g = one_finish();
+        start(&mut g);
+        for _ in 0..2_000 {
+            frame(&mut g, vec![], vec![]);
+            if g.finish_copy().is_some() || g.mode != Mode::Racing {
+                break;
+            }
+        }
+        g.set_buttons(vec![Button {
+            rect: crate::layout::Rect::new(0, 0, 180, 400),
+            action: Action::Drive,
+        }]);
+        frame(
+            &mut g,
+            vec![Event::FingerDown {
+                index: 0,
+                x: 40.0,
+                y: 80.0,
+            }],
+            vec![],
+        );
+        assert_eq!(g.mode, Mode::Fork);
+        assert!(
+            g.star_mark().unwrap().improved,
+            "fork screen kept NEW BEST when the hold was skipped"
+        );
+    }
+
+    #[test]
+    fn a_finish_hold_does_not_scroll_the_background_or_step_the_ghost() {
+        let curved = || {
+            let mut b = racer_sim::track::Builder::new();
+            b.bend(120, 5, 0).checkpoint().bend(20, 5, 0);
+            let mut t = b.build();
+            t.set_allotments(vec![racer_sim::ticks(30.0)]);
+            t
+        };
+        let mut g = Game::new(Box::new(Inline::new(move |_| curved())));
+        start(&mut g);
+        // Record a slower ghost by braking briefly during the first attempt.
+        for n in 0..2_000 {
+            let keys = if (10..25).contains(&n) {
+                vec![K::Down]
+            } else {
+                vec![]
+            };
+            frame(&mut g, vec![], keys);
+            if g.mode == Mode::Fork {
+                break;
+            }
+        }
+        assert_eq!(g.mode, Mode::Fork);
+        let seed = g.seed;
+        g.go_to_title();
+        g.start_seed(seed, false);
+        while g.mode == Mode::Building {
+            frame(&mut g, vec![], vec![]);
+        }
+        assert_eq!(g.mode, Mode::Racing);
+        // Beat the slower ghost cleanly so it is still racing when we finish.
+        for _ in 0..2_000 {
+            frame(&mut g, vec![], vec![]);
+            if g.finish_copy().is_some() || g.mode != Mode::Racing {
+                break;
+            }
+        }
+        assert_eq!(g.mode, Mode::Racing);
+        let bg = g.bg;
+        let ghost_tick = g
+            .ghost()
+            .expect("the slower ghost is still on track at the finish")
+            .race()
+            .tick();
+        for _ in 0..10 {
+            frame(&mut g, vec![], vec![]);
+            assert_eq!(g.mode, Mode::Racing);
+            assert_eq!(g.bg, bg, "background stays still during the finish hold");
+            assert_eq!(
+                g.ghost().unwrap().race().tick(),
+                ghost_tick,
+                "ghost stays still while the race is held"
+            );
+        }
     }
 
     /// A timed one-track race of the drag strip, driven to its finish and
