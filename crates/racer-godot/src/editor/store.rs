@@ -172,11 +172,22 @@ impl Slots {
 
     /// The file's text, or `None` when this build must not write it.
     pub fn encode(&self) -> Option<String> {
+        self.encode_with(None)
+    }
+
+    /// Render the file, optionally substituting one slot to check whether
+    /// a proposed save fits before changing the stored layouts.
+    fn encode_with(&self, replacement: Option<&Slot>) -> Option<String> {
         if !self.writable {
             return None;
         }
         let mut out = format!("racer-layouts {SLOTS_FORMAT}\n");
-        for s in &self.slots {
+        for s in self
+            .slots
+            .iter()
+            .filter(|s| replacement.is_none_or(|new| new.n != s.n))
+            .chain(replacement)
+        {
             out.push_str(&format!("slot {} {}", s.n, s.code));
             if let Some(o) = &s.origin {
                 out.push_str(&format!(" origin {o}"));
@@ -187,7 +198,7 @@ impl Slots {
             out.push_str(k);
             out.push('\n');
         }
-        Some(out)
+        readable(&out).then_some(out)
     }
 
     /// Every slot, in order.
@@ -219,8 +230,8 @@ impl Slots {
             && self.get(n).is_none_or(|s| s.layout.is_some())
     }
 
-    /// Keep `layout` in slot `n`. Refused (false) unless
-    /// [`Slots::editable`] or the layout cannot be written as a code.
+    /// Keep `layout` in slot `n`. Refused (false) if the slot is not
+    /// [`Slots::editable`], the layout has no code, or the file would be unreadable.
     pub fn put(&mut self, n: u32, layout: &Layout, origin: Option<String>) -> bool {
         if !self.editable(n) {
             return false;
@@ -228,13 +239,17 @@ impl Slots {
         let Ok(code) = layout.to_code() else {
             return false;
         };
-        self.slots.retain(|s| s.n != n);
-        self.slots.push(Slot {
+        let slot = Slot {
             n,
             code,
             origin,
             layout: Some(layout.clone()),
-        });
+        };
+        if self.encode_with(Some(&slot)).is_none() {
+            return false;
+        }
+        self.slots.retain(|s| s.n != n);
+        self.slots.push(slot);
         self.slots.sort_by_key(|s| s.n);
         true
     }
@@ -414,6 +429,24 @@ mod tests {
         assert!(s.remove(1));
         assert!(!s.remove(1), "already empty");
         assert!(!s.put(0, &a, None) && !s.put(MAX_SLOTS + 1, &a, None));
+    }
+
+    #[test]
+    fn a_save_that_would_outgrow_the_slots_file_leaves_it_unchanged() {
+        let (layout, _) = two();
+        let header = format!("racer-layouts {SLOTS_FORMAT}\n");
+        let slot = format!("slot 1 {}\n", layout.to_code().unwrap());
+        let kept = format!("{}\n", "x".repeat(MAX_FILE - header.len() - slot.len() - 1));
+        let mut s = Slots::decode(Some(&format!("{header}{kept}")));
+
+        assert!(s.put(1, &layout, None), "a file at the limit still fits");
+        let full = s.encode().unwrap();
+        assert_eq!(full.len(), MAX_FILE);
+        assert!(!s.put(1, &layout, Some("fork".into())));
+        assert!(!s.put(2, &layout, None));
+        assert!(s.encode().as_deref() == Some(full.as_str()));
+        assert!(s.remove(1));
+        assert!(s.put(2, &layout, None), "a deletion frees space again");
     }
 
     #[test]
