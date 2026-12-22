@@ -157,6 +157,9 @@ fn main() {
             other => usage(&format!("unknown flag {other}")),
         }
     }
+    if seeds == 0 {
+        usage("--seeds must be at least 1");
+    }
     let effort = Effort {
         calibration: k,
         verify: k,
