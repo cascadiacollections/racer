@@ -1146,3 +1146,62 @@ fn forking_a_generated_track_keeps_its_biome() {
         "FORK THIS TRACK lost track 2's biome"
     );
 }
+
+#[test]
+fn deleting_the_drafts_slot_updates_the_saved_draft_file() {
+    let mut g = game();
+    let (a, b) = (bundled::layouts().remove(0), bundled::layouts().remove(1));
+    let mut s = Slots::default();
+    s.put(1, &a, None);
+    s.put(2, &b, None);
+    g.load_layouts(s.encode().as_deref(), None);
+    step(&mut g, vec![]);
+    tap(&mut g, Action::Tracks);
+
+    // Open slot 1 for editing so draft.txt points at slot 1.
+    tap(&mut g, edit(Act::Row(4)));
+    let fx = tap(&mut g, edit(Act::Item(Item::Name)));
+    let mut draft_on_disk = stored(&fx, StoreFile::Draft)
+        .into_iter()
+        .last()
+        .flatten()
+        .expect("opening slot 1 writes draft.txt");
+    assert_eq!(g.editor.slot, Some(1));
+    assert!(matches!(
+        DraftFile::decode(Some(&draft_on_disk)),
+        DraftRead::Draft(d) if d.slot == Some(1)
+    ));
+
+    // Delete unrelated slot 2: draft.txt is untouched and keeps slot 1.
+    tap(&mut g, edit(Act::Menu));
+    tap(&mut g, edit(Act::Item(Item::Leave)));
+    tap(&mut g, edit(Act::Row(5)));
+    tap(&mut g, edit(Act::Item(Item::Discard)));
+    let fx = tap(&mut g, edit(Act::Item(Item::Discard)));
+    assert!(stored(&fx, StoreFile::Draft).is_empty());
+    assert_eq!(g.editor.slot, Some(1));
+
+    // Delete slot 1 (the draft's home slot): draft.txt must clear slot to None.
+    tap(&mut g, edit(Act::Row(4)));
+    tap(&mut g, edit(Act::Item(Item::Discard)));
+    let fx = tap(&mut g, edit(Act::Item(Item::Discard)));
+    let slots_on_disk = stored(&fx, StoreFile::Slots)
+        .into_iter()
+        .last()
+        .flatten()
+        .expect("deleting slot 1 writes layouts.txt");
+    assert_eq!(g.editor.slot, None);
+    let drafts = stored(&fx, StoreFile::Draft);
+    assert_eq!(
+        drafts.len(),
+        1,
+        "deleting the draft's home slot must persist the cleared slot in draft.txt"
+    );
+    draft_on_disk = drafts[0].clone().expect("draft.txt text");
+
+    // On relaunch, the loaded draft must not claim the deleted slot.
+    let mut again = game();
+    again.load_layouts(Some(&slots_on_disk), Some(&draft_on_disk));
+    assert_eq!(again.editor.slot, None);
+    assert_eq!(again.editor.draft.layout, a);
+}

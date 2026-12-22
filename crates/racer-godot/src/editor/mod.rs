@@ -1066,7 +1066,8 @@ impl Editor {
                 self.armed = None;
                 self.slots.remove(n);
                 self.slot_changed(n);
-                if self.slot == Some(n) {
+                let cleared_home = self.slot == Some(n);
+                if cleared_home {
                     self.slot = None;
                 }
                 self.list_sel = self.list_sel.min(self.entries().len().saturating_sub(1));
@@ -1074,7 +1075,11 @@ impl Editor {
                 // went: show the page the chosen row is on now.
                 self.list_page = self.list_sel / LIST_ROWS;
                 self.say(format!("SLOT {n} EMPTIED"));
-                self.save_slots().into_iter().collect()
+                let mut out: Vec<Out> = self.save_slots().into_iter().collect();
+                if cleared_home {
+                    out.extend(self.save_draft());
+                }
+                out
             }
             // EDITOR
             Act::Item(Item::Leave) => {
