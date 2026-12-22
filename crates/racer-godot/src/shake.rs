@@ -34,10 +34,11 @@ pub struct Detector {
     primed: bool,
     time: f32,
     in_peak: bool,
-    last_peak: f32,
-    last_sign: i8,
-    reversals: u8,
-    window_start: f32,
+    /// Time and linear acceleration vector of the most recent peak, if any.
+    last_peak: Option<(f32, [f32; 3])>,
+    /// First-peak timestamps of reversals still inside the window.
+    reversal_starts: [f32; 8],
+    reversal_len: usize,
     cooldown_until: f32,
 }
 
@@ -48,10 +49,9 @@ impl Default for Detector {
             primed: false,
             time: 0.0,
             in_peak: false,
-            last_peak: -1.0,
-            last_sign: 0,
-            reversals: 0,
-            window_start: 0.0,
+            last_peak: None,
+            reversal_starts: [0.0; 8],
+            reversal_len: 0,
             cooldown_until: 0.0,
         }
     }
@@ -101,47 +101,53 @@ impl Detector {
         if mag < THRESHOLD || self.time < self.cooldown_until {
             return false;
         }
-        if self.time - self.last_peak < MIN_PEAK_GAP {
+        if self
+            .last_peak
+            .is_some_and(|(t, _)| self.time - t < MIN_PEAK_GAP)
+        {
             return false;
         }
         self.in_peak = true;
-        self.last_peak = self.time;
-        let sign = dominant_sign(linear);
-        if self.last_sign != 0 && self.time - self.window_start <= WINDOW {
-            if sign != self.last_sign {
-                self.reversals = self.reversals.saturating_add(1);
+        if let Some((prev_t, prev)) = self.last_peak {
+            if self.time - prev_t <= WINDOW && dot(prev, linear) < 0.0 {
+                self.push_reversal(prev_t);
             }
-        } else {
-            self.reversals = 0;
-            self.window_start = self.time;
         }
-        self.last_sign = sign;
-        if self.reversals >= REVERSALS && self.time - self.window_start <= WINDOW {
+        self.last_peak = Some((self.time, linear));
+        self.drop_old();
+        if self.reversal_len >= usize::from(REVERSALS) {
             self.cooldown_until = self.time + COOLDOWN;
-            self.reversals = 0;
-            self.last_sign = 0;
-            self.window_start = self.time;
+            self.reversal_len = 0;
+            self.last_peak = None;
             return true;
         }
         false
     }
-}
 
-/// Sign of the axis with the largest absolute linear acceleration.
-fn dominant_sign(linear: [f32; 3]) -> i8 {
-    let mut axis = 0;
-    let mut best = linear[0].abs();
-    for (i, v) in linear.iter().enumerate().skip(1) {
-        if v.abs() > best {
-            best = v.abs();
-            axis = i;
+    fn push_reversal(&mut self, start_time: f32) {
+        if self.reversal_len < self.reversal_starts.len() {
+            self.reversal_starts[self.reversal_len] = start_time;
+            self.reversal_len += 1;
+        } else {
+            self.reversal_starts.copy_within(1.., 0);
+            self.reversal_starts[self.reversal_starts.len() - 1] = start_time;
         }
     }
-    if linear[axis] >= 0.0 {
-        1
-    } else {
-        -1
+
+    fn drop_old(&mut self) {
+        let mut keep = 0;
+        for i in 0..self.reversal_len {
+            if self.time - self.reversal_starts[i] <= WINDOW {
+                self.reversal_starts[keep] = self.reversal_starts[i];
+                keep += 1;
+            }
+        }
+        self.reversal_len = keep;
     }
+}
+
+fn dot(a: [f32; 3], b: [f32; 3]) -> f32 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
 
 /// Whether shake-to-report starts on when the player has not saved a choice.
@@ -240,5 +246,39 @@ mod tests {
         assert!(default_enabled(false, true));
         assert!(default_enabled(true, true));
         assert!(!default_enabled(false, false));
+    }
+
+    #[test]
+    fn changing_dominant_axis_without_reversing_does_not_trigger() {
+        let mut d = Detector::new();
+        feed_n(&mut d, REST, 30);
+        // Alternating which axis is slightly larger while pointing in roughly
+        // the same diagonal direction (+X, -Z) must not count as reversals.
+        for (x, z) in [(16.0, -15.0), (15.0, -16.0)].into_iter().cycle().take(6) {
+            assert!(!d.feed([x, -9.81, z], DT));
+            assert!(!feed_n(&mut d, REST, 4));
+        }
+    }
+
+    #[test]
+    fn sliding_window_expires_old_bump_and_still_detects_real_shake() {
+        let mut d = Detector::new();
+        feed_n(&mut d, REST, 30);
+        // One isolated bump, then a 0.4 s pause (still within WINDOW), then a
+        // fresh four-peak (three-reversal) shake spanning 0.25 s.
+        assert!(!d.feed([22.0, -9.81, 0.0], DT));
+        assert!(!feed_n(&mut d, REST, 24));
+
+        // First three peaks of the fresh shake: the third lands past WINDOW
+        // from the isolated bump, so only two fresh reversals are in window.
+        for x in [-22.0, 22.0, -22.0] {
+            assert!(!d.feed([x, -9.81, 0.0], DT));
+            assert!(!feed_n(&mut d, REST, 4));
+        }
+        // Fourth peak completes three fresh reversals within 0.25 s <= WINDOW.
+        assert!(
+            d.feed([22.0, -9.81, 0.0], DT),
+            "fresh 3-reversal shake should trigger even after an earlier bump"
+        );
     }
 }
