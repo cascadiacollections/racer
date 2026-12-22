@@ -339,6 +339,9 @@ fn survey(args: &[String]) {
             other => usage(&format!("unknown flag {other}")),
         }
     }
+    if seeds == 0 {
+        usage("--seeds must be at least 1");
+    }
     let mut keys = Vec::new();
     for n in 0..seeds {
         let seed = mix64(0xBA7C_0000_0000_0000 ^ n);
