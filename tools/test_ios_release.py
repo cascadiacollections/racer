@@ -1840,6 +1840,14 @@ class MarketingVersionTests(unittest.TestCase):
             )
         self.assertEqual(version, "0.1.0")
 
+    def test_archived_version_survives_an_invalid_utf8_preset(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            archive = Path(tmp) / "Racer.xcarchive"
+            self.write_plist(tf.archived_app_info_plist(archive), "0.1.0")
+            presets = Path(tmp) / "export_presets.cfg"
+            presets.write_bytes(b"\xff")
+            self.assertEqual(tf.resolve_marketing_version(archive=archive, presets=presets), "0.1.0")
+
     def test_archive_application_properties_are_used_when_the_app_plist_is_missing(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             archive = Path(tmp) / "Racer.xcarchive"
