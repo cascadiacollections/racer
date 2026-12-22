@@ -25,7 +25,7 @@ use racer_sim::bot::control::lane_x;
 use racer_sim::dmath;
 use racer_sim::layout::{
     Layout, AUTHORED_FLAGS, CURVE_MAX, HALF_WIDTH_RANGE, MAX_GATES, MAX_OBJECTS, MAX_SEGMENTS,
-    MAX_TRAFFIC, PITCH_MAX, TRAFFIC_MIN_START,
+    MAX_TRAFFIC, MAX_TRAFFIC_Z0_DM, PITCH_MAX, TRAFFIC_MIN_START,
 };
 use racer_sim::track::{flags, Object, ObjectKind, Segment, Surface, SEG_LEN, VERGE};
 use racer_sim::traffic::TrafficCar;
@@ -720,7 +720,7 @@ impl Draft {
                     Some(*c)
                 } else if c.z0_dm >= ze {
                     Some(TrafficCar {
-                        z0_dm: (c.z0_dm as i64 + shift * 40) as u32,
+                        z0_dm: ((c.z0_dm as i64 + shift * 40) as u32).min(MAX_TRAFFIC_Z0_DM),
                         ..*c
                     })
                 } else {
@@ -764,7 +764,8 @@ impl Draft {
         for c in &mut self.layout.traffic {
             let seg = c.z0_dm / 40;
             let within = c.z0_dm % 40;
-            c.z0_dm = scale(seg) * 40 + within;
+            c.z0_dm = (u64::from(scale(seg)) * 40 + u64::from(within))
+                .min(u64::from(MAX_TRAFFIC_Z0_DM)) as u32;
         }
         for r in &mut self.runs[k + 1..] {
             *r = (*r as usize + m - n) as u32;
