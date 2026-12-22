@@ -852,8 +852,12 @@ impl Game {
                     branch,
                     epoch: racer_sim::SIM_EPOCH,
                 };
-                self.editor
-                    .fork_track(&track, Some(origin.to_string()), self.builder.as_mut())
+                self.editor.fork_track(
+                    &track,
+                    Biome::of_track(index),
+                    Some(origin.to_string()),
+                    self.builder.as_mut(),
+                )
             }
         };
         self.go_to_title();

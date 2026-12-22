@@ -31,6 +31,7 @@ pub mod view;
 
 use std::collections::BTreeMap;
 
+use racer_sim::biome::Biome;
 use racer_sim::layout::{bundled, Layout, Provenance, Standing, TRAFFIC_MIN_START};
 use racer_sim::track::{Surface, Track};
 
@@ -383,10 +384,14 @@ impl Editor {
     pub fn fork_track(
         &mut self,
         track: &Track,
+        biome: Biome,
         origin: Option<String>,
         build: &mut dyn Build,
     ) -> Vec<Out> {
-        let l = Layout::from_track(track);
+        let l = Layout {
+            biome,
+            ..Layout::from_track(track)
+        };
         let mut out = self.replace(l, origin, None, false, build);
         self.say("FORKED: EDIT IT, THEN PROVE IT");
         out.push(Out::Click);
@@ -421,7 +426,12 @@ impl Editor {
             branch: key.2,
             epoch: racer_sim::SIM_EPOCH,
         };
-        self.fork_track(track, Some(origin.to_string()), build)
+        self.fork_track(
+            track,
+            Biome::of_track(key.1),
+            Some(origin.to_string()),
+            build,
+        )
     }
 
     /// The clipboard's text, after [`Out::Paste`].
