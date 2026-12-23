@@ -890,6 +890,7 @@ impl Editor {
                 self.armed = None;
                 let layout = self.draft.layout.clone();
                 if !self.slots.put(n, &layout, self.origin.clone()) {
+                    self.say("LAYOUT COULD NOT BE SAVED");
                     return Vec::new();
                 }
                 self.slot = Some(n);
