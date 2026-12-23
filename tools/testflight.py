@@ -1478,7 +1478,7 @@ def preset_short_version(presets: Path | None = None) -> str | None:
         return None
     try:
         text = path.read_text(encoding="utf-8")
-    except OSError:
+    except (OSError, UnicodeDecodeError):
         return None
     match = _PRESET_SHORT_VERSION.search(text)
     if match is None:
@@ -1498,16 +1498,14 @@ def resolve_marketing_version(
     the xcarchive ApplicationProperties, then a resolved exported plist, then
     the iOS preset. An unresolved $(...) placeholder is never returned.
     """
-    candidates: list[str | None] = []
     if archive is not None:
-        candidates.append(plist_short_version(archived_app_info_plist(archive)))
-        candidates.append(archive_application_short_version(archive))
-    if exported_plist is not None:
-        candidates.append(plist_short_version(exported_plist))
-    candidates.append(preset_short_version(presets))
-    for value in candidates:
-        if value:
-            return value
+        version = plist_short_version(archived_app_info_plist(archive)) or archive_application_short_version(archive)
+        if version:
+            return version
+    if exported_plist is not None and (version := plist_short_version(exported_plist)):
+        return version
+    if version := preset_short_version(presets):
+        return version
     raise SystemExit(
         "error: could not resolve a marketing version without an Xcode placeholder"
     )
