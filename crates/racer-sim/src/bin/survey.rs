@@ -45,23 +45,40 @@ fn add(t: &mut Tally, label: String, column: usize, n: u64) {
     row[column] += n;
 }
 
+fn usage(msg: &str) -> ! {
+    eprintln!("{msg}");
+    eprintln!("usage: survey draws|hits|losses [--seeds N]");
+    std::process::exit(2);
+}
+
 fn main() {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    let seeds = args
-        .iter()
-        .position(|a| a == "--seeds")
-        .and_then(|i| args.get(i + 1))
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(200u64);
-    let view: fn(Key, &mut Tally) = match args.first().map(String::as_str) {
-        Some("draws") => draws,
-        Some("hits") => hits,
-        Some("losses") => losses,
-        _ => {
-            eprintln!("usage: survey draws|hits|losses [--seeds N]");
-            std::process::exit(2);
-        }
+    let argv: Vec<String> = std::env::args().skip(1).collect();
+    let mut args = argv.iter();
+    let Some(sub) = args.next().map(String::as_str) else {
+        eprintln!("usage: survey draws|hits|losses [--seeds N]");
+        std::process::exit(2);
     };
+    let view: fn(Key, &mut Tally) = match sub {
+        "draws" => draws,
+        "hits" => hits,
+        "losses" => losses,
+        other => usage(&format!("unknown view {other}")),
+    };
+    let mut seeds = 200u64;
+    while let Some(flag) = args.next() {
+        match flag.as_str() {
+            "--seeds" => {
+                seeds = args
+                    .next()
+                    .and_then(|v| v.parse().ok())
+                    .unwrap_or_else(|| usage("--seeds wants a number"));
+            }
+            other => usage(&format!("unknown flag {other}")),
+        }
+    }
+    if seeds == 0 {
+        usage("--seeds must be at least 1");
+    }
     let keys: Vec<Key> = (0..seeds)
         .flat_map(|s| {
             (0..TRACKS).flat_map(move |i| (0..if i == 0 { 1 } else { 2 }).map(move |b| (s, i, b)))
@@ -92,7 +109,7 @@ fn main() {
         }
     }
     println!("first draws of {seeds} run seeds");
-    match args[0].as_str() {
+    match sub {
         "draws" => print_draws(&all),
         "hits" => print_hits(&all),
         _ => print_losses(&all),
