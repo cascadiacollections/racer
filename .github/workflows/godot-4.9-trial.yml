@@ -1,0 +1,66 @@
+name: godot-4.9-trial
+
+# Opt-in Godot 4.9-dev1 trial (docs/godot-49-trial.md). workflow_dispatch
+# only, so pull requests, pushes to main and the dev release never run or
+# wait on it. Do not set GODOT_VERSION here: the stable 4.8 pin lives in
+# ci.yml and tools/godot_template.py, and `godot_49_trial.py self-test`
+# (blocking, in ci.yml) checks that this workflow stays dispatch-only.
+# Linux only: no macOS jobs.
+#
+#   gh workflow run godot-4.9-trial.yml -R cascadiacollections/racer
+#   gh workflow run godot-4.9-trial.yml -R cascadiacollections/racer -f godot_version=4.9-dev1
+
+on:
+  workflow_dispatch:
+    inputs:
+      godot_version:
+        description: "godot-builds tag to try. Official Linux editor and export templates only; does not rebuild stripped templates or move the 4.8 pin."
+        required: false
+        type: string
+        default: "4.9-dev1"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  # Import, cargo tests, the audio shutdown check, the ignored Linux Godot
+  # tests, and a Linux release export on the official trial editor and
+  # templates. The api-4-7 extension is the committed one. Stripped
+  # templates are not rebuilt.
+  trial:
+    name: official ${{ inputs.godot_version }} linux
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/racer/godot-trial
+          key: godot-49-trial-${{ inputs.godot_version }}-${{ hashFiles('tools/godot_49_trial.py') }}
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: stable  # the pinned channel still comes from rust-toolchain.toml
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: godot-49-trial
+      - name: self-test
+        run: python3 tools/godot_49_trial.py self-test
+      - name: trial (api-4-7 extension on the official trial editor)
+        env:
+          GODOT_TRIAL_VERSION: ${{ inputs.godot_version }}
+        run: python3 tools/godot_49_trial.py run --godot-version "$GODOT_TRIAL_VERSION"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: godot-49-trial-report
+          path: build/godot-49-trial/report.txt
+          if-no-files-found: warn

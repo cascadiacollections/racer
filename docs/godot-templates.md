@@ -234,7 +234,9 @@ only release templates are built.
 
 The 4.8 previews were tried without moving `GODOT_VERSION` on an opt-in
 track; [docs/godot-48-trial.md](godot-48-trial.md) keeps its results. Its
-tooling was removed when 4.8-stable was pinned. That bump also had to: move
+tooling was removed when 4.8-stable was pinned. The 4.9-dev1 preview is
+on a similar opt-in Linux lane that leaves the 4.8 pin in place:
+[docs/godot-49-trial.md](godot-49-trial.md). That bump also had to: move
 `TEMPLATES_NAME`/`TEMPLATES_SHA512` (from godot-builds' `SHA512-SUMS.txt`),
 `GODOT_VERSION` in `ci.yml` (quoted: a two-part version is a number to
 YAML) with `GODOT_SETUP_VERSION` (`4.8.0`, because setup-godot rejects

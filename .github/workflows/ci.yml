@@ -321,6 +321,11 @@ jobs:
       # the exact version here keeps new ty releases from failing unrelated PRs.
       - name: type check the Python tools
         run: pipx run ty==1.2.0 check --output-format github tools
+      # The 4.9 trial must keep refusing to move the 4.8 pin, and its
+      # workflow (godot-4.9-trial.yml) must stay dispatch-only and
+      # Linux-only. No download.
+      - name: godot 4.9 trial pin
+        run: python3 tools/godot_49_trial.py self-test
       - name: test the simpleperf runner's reading of its output
         run: python3 -m unittest discover -s tools -p test_android_simpleperf.py -v
       - name: test the profiling runner's preset and log reading

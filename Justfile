@@ -169,6 +169,11 @@ android-template:
 godot-template *args:
     ANDROID_HOME="{{ android_sdk }}" python3 tools/godot_template.py build {{ args }}
 
+# Opt-in Godot 4.9-dev1 trial. Does not change the 4.8 pin, the lock, or
+# the api-4-7 feature (docs/godot-49-trial.md). Linux only.
+godot-49-trial *args:
+    python3 tools/godot_49_trial.py run {{ args }}
+
 # Export the APK to build/racer.apk: a debug export, or with
 # profile=release a release export signed with the same debug key. A Gradle
 # build: run `just android-template` once first. preset="Android Shareware"
