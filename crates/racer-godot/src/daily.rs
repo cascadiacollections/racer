@@ -20,8 +20,12 @@ use crate::builder::Key;
 /// The record file's name, in the adapter's `user://`.
 pub const DAILY_FILE: &str = "daily.txt";
 
-/// The UTC day of `unix_secs` seconds since the Unix epoch (0 before it).
+/// The UTC day of `unix_secs` seconds since the Unix epoch (0 before it or
+/// when non-finite).
 pub fn day_of(unix_secs: f64) -> u64 {
+    if !unix_secs.is_finite() {
+        return 0;
+    }
     (unix_secs / 86_400.0).floor().max(0.0) as u64
 }
 
@@ -192,6 +196,9 @@ mod tests {
         assert_eq!(date(11_017), "2000-03-01");
         assert_eq!(day_of(0.0), 0);
         assert_eq!(day_of(-5.0), 0);
+        assert_eq!(day_of(f64::NAN), 0);
+        assert_eq!(day_of(f64::NEG_INFINITY), 0);
+        assert_eq!(day_of(f64::INFINITY), 0);
         // 2026-10-18 00:00:00 UTC and the second before it.
         assert_eq!(day_of(1_792_281_600.0), 20_744);
         assert_eq!(day_of(1_792_281_599.9), 20_743);
