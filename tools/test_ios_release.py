@@ -1823,6 +1823,29 @@ class MarketingVersionTests(unittest.TestCase):
             version = tf.resolve_marketing_version(exported_plist=exported, presets=presets)
         self.assertEqual(version, "0.1.0")
 
+    def test_the_preset_fallback_uses_the_options_for_the_named_ios_export(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            presets = Path(tmp) / "export_presets.cfg"
+            presets.write_text(
+                '[preset.0]\nname="Staging"\nplatform="iOS"\n'
+                '[preset.0.options]\napplication/short_version="9.9.9"\n'
+                '[preset.2]\nname="iOS"\nplatform="iOS"\n'
+                '[preset.2.options]\napplication/short_version="0.1.0"\n',
+                encoding="utf-8",
+            )
+            self.assertEqual(tf.resolve_marketing_version(presets=presets), "0.1.0")
+
+    def test_the_preset_fallback_does_not_borrow_a_version_from_another_export(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            presets = Path(tmp) / "export_presets.cfg"
+            staging = ('[preset.0]\nname="Staging"\nplatform="iOS"\n'
+                       '[preset.0.options]\napplication/short_version="9.9.9"\n')
+            for extra in ('', '[preset.2]\nname="iOS"\nplatform="iOS"\n'):
+                with self.subTest(extra=extra):
+                    presets.write_text(staging + extra, encoding="utf-8")
+                    with self.assertRaises(SystemExit):
+                        tf.resolve_marketing_version(presets=presets)
+
     def test_archived_app_plist_wins_over_the_exported_placeholder(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
