@@ -1100,3 +1100,211 @@ fn undoing_a_biome_while_proving_keeps_the_proof_when_it_comes() {
     assert!(matches!(g.editor.prover.state, ProofState::Proven(_)));
     assert_eq!(g.editor.draft.layout.proof, course.proof);
 }
+
+#[test]
+fn forking_a_generated_track_keeps_its_biome() {
+    use racer_sim::biome::Biome;
+
+    // FROM SEED on track index 1 (Coast) must keep Coast, not reset to Meadow.
+    let mut g = game();
+    open_editor(&mut g);
+    tap(&mut g, edit(Act::Menu));
+    tap(&mut g, edit(Act::Item(Item::Seed)));
+    keys(&mut g, &[K::Char(b'4'), K::Char(b'2')]);
+    tap(&mut g, edit(Act::Index(1)));
+    tap(&mut g, edit(Act::Branch));
+    keys(&mut g, &[K::Enter]);
+    settle(&mut g);
+    assert_eq!(g.editor.page, Page::Edit);
+    assert_eq!(
+        g.editor.draft.layout.biome,
+        Biome::of_track(1),
+        "FROM SEED lost track 2's biome"
+    );
+
+    // FORK THIS TRACK on track index 1 (Coast) during a generated run must keep Coast too.
+    let mut g = game_with(60.0);
+    step(&mut g, vec![]);
+    keys(&mut g, &[K::Enter]);
+    // Finish track 0 (drag strip) to reach the fork screen, then pick road 0 -> track 1.
+    while g.mode != Mode::Fork {
+        step(&mut g, vec![]);
+    }
+    keys(&mut g, &[K::Enter]);
+    while g.mode != Mode::Racing {
+        step(&mut g, vec![]);
+    }
+    assert_eq!(g.run.as_ref().unwrap().index(), 1);
+    assert_eq!(g.biome, Biome::of_track(1));
+    keys(&mut g, &[K::Escape]);
+    assert!(g.paused);
+    tap(&mut g, Action::ForkTrack);
+    assert_eq!((g.mode, g.editor.page), (Mode::Editor, Page::Edit));
+    assert_eq!(
+        g.editor.draft.layout.biome,
+        Biome::of_track(1),
+        "FORK THIS TRACK lost track 2's biome"
+    );
+}
+
+#[test]
+fn deleting_the_drafts_slot_updates_the_saved_draft_file() {
+    let mut g = game();
+    let (a, b) = (bundled::layouts().remove(0), bundled::layouts().remove(1));
+    let mut s = Slots::default();
+    s.put(1, &a, None);
+    s.put(2, &b, None);
+    g.load_layouts(s.encode().as_deref(), None);
+    step(&mut g, vec![]);
+    tap(&mut g, Action::Tracks);
+
+    // Open slot 1 for editing so draft.txt points at slot 1.
+    tap(&mut g, edit(Act::Row(4)));
+    let fx = tap(&mut g, edit(Act::Item(Item::Name)));
+    let mut draft_on_disk = stored(&fx, StoreFile::Draft)
+        .into_iter()
+        .last()
+        .flatten()
+        .expect("opening slot 1 writes draft.txt");
+    assert_eq!(g.editor.slot, Some(1));
+    assert!(matches!(
+        DraftFile::decode(Some(&draft_on_disk)),
+        DraftRead::Draft(d) if d.slot == Some(1)
+    ));
+
+    // Delete unrelated slot 2: draft.txt is untouched and keeps slot 1.
+    tap(&mut g, edit(Act::Menu));
+    tap(&mut g, edit(Act::Item(Item::Leave)));
+    tap(&mut g, edit(Act::Row(5)));
+    tap(&mut g, edit(Act::Item(Item::Discard)));
+    let fx = tap(&mut g, edit(Act::Item(Item::Discard)));
+    assert!(stored(&fx, StoreFile::Draft).is_empty());
+    assert_eq!(g.editor.slot, Some(1));
+
+    // Delete slot 1 (the draft's home slot): draft.txt must clear slot to None.
+    tap(&mut g, edit(Act::Row(4)));
+    tap(&mut g, edit(Act::Item(Item::Discard)));
+    let fx = tap(&mut g, edit(Act::Item(Item::Discard)));
+    let slots_on_disk = stored(&fx, StoreFile::Slots)
+        .into_iter()
+        .last()
+        .flatten()
+        .expect("deleting slot 1 writes layouts.txt");
+    assert_eq!(g.editor.slot, None);
+    let drafts = stored(&fx, StoreFile::Draft);
+    assert_eq!(
+        drafts.len(),
+        1,
+        "deleting the draft's home slot must persist the cleared slot in draft.txt"
+    );
+    draft_on_disk = drafts[0].clone().expect("draft.txt text");
+
+    // On relaunch, the loaded draft must not claim the deleted slot.
+    let mut again = game();
+    again.load_layouts(Some(&slots_on_disk), Some(&draft_on_disk));
+    assert_eq!(again.editor.slot, None);
+    assert_eq!(again.editor.draft.layout, a);
+}
+
+#[test]
+fn unverified_pasted_proof_is_not_persisted_to_draft_or_slot_before_confirmation() {
+    let (mut g, hold) = game_held(2.0);
+    hold.set(true);
+    open_editor(&mut g);
+
+    // Construct a layout with a forged stamp for this epoch that fails proving.
+    let mut forged = bundled::layouts().remove(2);
+    let wall = forged.checkpoints[0] + 20;
+    for x in [-5, -3, -1, 1, 3, 5] {
+        forged.objects.push(racer_sim::track::Object {
+            seg: wall,
+            x_cm: x * 100,
+            kind: racer_sim::track::ObjectKind::Rock,
+        });
+    }
+    forged.objects.sort_by_key(|o| o.seg);
+    let hash = forged.hash();
+    let proof = forged.proof.as_mut().unwrap();
+    proof.stamp = racer_sim::layout::stamp(hash, &proof.allot_ticks, proof.epoch);
+    assert_eq!(forged.standing(), Standing::Proven);
+
+    // Paste while verification is in flight: draft.txt must not carry the unverified proof.
+    let fx = g.pasted(&forged.to_code().unwrap());
+    assert!(matches!(g.editor.prover.state, ProofState::Verifying(_)));
+    assert!(!g.editor.timed());
+    let draft_text = stored(&fx, StoreFile::Draft)
+        .into_iter()
+        .last()
+        .flatten()
+        .expect("pasting writes draft.txt");
+    match DraftFile::decode(Some(&draft_text)) {
+        DraftRead::Draft(d) => assert!(
+            d.layout.proof.is_none(),
+            "draft.txt persisted an unverified pasted proof"
+        ),
+        other => panic!("unexpected draft read: {other:?}"),
+    }
+    let mut relaunched = game();
+    relaunched.load_layouts(None, Some(&draft_text));
+    assert!(
+        !relaunched.editor.timed(),
+        "relaunching must not promote an unverified pasted draft to proven"
+    );
+
+    // Saving to a slot while verification is still in flight must also strip the proof.
+    tap(&mut g, edit(Act::Menu));
+    tap(&mut g, edit(Act::Item(Item::Save)));
+    let fx = tap(&mut g, edit(Act::Slot(1)));
+    let slots_text = stored(&fx, StoreFile::Slots)
+        .into_iter()
+        .last()
+        .flatten()
+        .expect("saving writes layouts.txt");
+    let saved_slot = Slots::decode(Some(&slots_text))
+        .get(1)
+        .and_then(|s| s.layout.clone())
+        .expect("slot 1 saved");
+    assert!(
+        saved_slot.proof.is_none(),
+        "saving while verifying persisted an unverified proof to slot 1"
+    );
+
+    // Racing slot 1 from TRACKS must be free drive, not timed.
+    tap(&mut g, edit(Act::Menu));
+    tap(&mut g, edit(Act::Item(Item::Leave)));
+    tap(&mut g, edit(Act::Row(4)));
+    tap(&mut g, edit(Act::Item(Item::TestDrive)));
+    assert_eq!(g.mode, Mode::Racing);
+    assert!(
+        !g.custom.as_ref().unwrap().timed,
+        "unverified slot raced timed"
+    );
+
+    // A valid pasted code keeps no proof on disk while verifying, then persists it once confirmed.
+    let (mut g, hold) = game_held(2.0);
+    hold.set(true);
+    open_editor(&mut g);
+    let valid = bundled::layouts().remove(2);
+    let fx = g.pasted(&valid.to_code().unwrap());
+    let pending_draft = stored(&fx, StoreFile::Draft)
+        .into_iter()
+        .last()
+        .flatten()
+        .expect("pasting writes draft.txt");
+    match DraftFile::decode(Some(&pending_draft)) {
+        DraftRead::Draft(d) => assert!(d.layout.proof.is_none()),
+        other => panic!("unexpected draft read: {other:?}"),
+    }
+    hold.set(false);
+    let fx = settle(&mut g);
+    assert!(g.editor.timed());
+    let confirmed_draft = stored(&fx, StoreFile::Draft)
+        .into_iter()
+        .last()
+        .flatten()
+        .expect("confirming a pasted proof persists it to draft.txt");
+    let mut relaunched = game();
+    relaunched.load_layouts(None, Some(&confirmed_draft));
+    assert!(relaunched.editor.timed());
+    assert_eq!(relaunched.editor.draft.layout, valid);
+}

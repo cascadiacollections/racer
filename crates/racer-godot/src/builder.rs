@@ -141,9 +141,9 @@ pub struct Worker {
     shared: Arc<Shared>,
     rx: Receiver<Done>,
     threads: Vec<std::thread::JoinHandle<()>>,
-    /// Every key asked for, to send each once.
+    /// Keys currently in flight (or refused), to send each once.
     asked: BTreeSet<Key>,
-    /// The keys asked for by [`Build::request`] (or promoted to it).
+    /// Keys currently in flight via [`Build::request`] (or promoted to it).
     requested: BTreeSet<Key>,
     built: Vec<(Key, Arc<Track>)>,
     refused: Vec<Key>,
@@ -250,7 +250,12 @@ impl Build for Worker {
 
     fn poll(&mut self) -> Vec<(Key, Arc<Track>)> {
         self.drain();
-        std::mem::take(&mut self.built)
+        let built = std::mem::take(&mut self.built);
+        for &(key, _) in &built {
+            self.asked.remove(&key);
+            self.requested.remove(&key);
+        }
+        built
     }
 
     fn refused(&mut self) -> Vec<Key> {
@@ -536,6 +541,38 @@ mod tests {
         }
         assert!(tracks.is_empty());
         assert_eq!(refused, vec![(1, 0, 0)]);
+    }
+
+    #[test]
+    fn a_delivered_key_can_be_requested_again_after_the_caller_forgets_it() {
+        let mut strip = racer_sim::track::fixtures::drag_strip();
+        let n = strip.checkpoints().len();
+        strip.set_allotments(vec![racer_sim::ticks(30.0); n]);
+        let track = Arc::new(strip);
+        let source: Source = {
+            let track = track.clone();
+            Arc::new(move |_: Key| Ok(track.clone()))
+        };
+        let mut w = Worker::with(1, source);
+        let key = (7, 0, 0);
+        w.request(key);
+        let first = collect(&mut w, 1);
+        assert_eq!(first.len(), 1);
+        assert_eq!(first[0].0, key);
+
+        // Once delivered, a caller that evicted the track (`Game::forget_tracks`)
+        // must be able to request or prefetch the same key again.
+        w.request(key);
+        let mut got = Vec::new();
+        for _ in 0..100 {
+            got.extend(w.poll());
+            if !got.is_empty() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(got.len(), 1, "re-requested key was never delivered");
+        assert_eq!(got[0].0, key);
     }
 
     #[test]

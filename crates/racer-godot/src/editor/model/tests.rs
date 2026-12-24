@@ -475,3 +475,88 @@ fn the_map_turns_only_when_an_edit_reshapes_the_road_and_undo_turns_it_back() {
     while h.undo(&mut d, &mut (None, None)) {}
     assert_eq!(d, Draft::blank());
 }
+
+#[test]
+fn cars_and_objects_stay_inside_narrowed_roads() {
+    // Placing left/right cars or rocks on a narrowed run keeps them on the
+    // road, so the layout remains provable.
+    let mut d = Draft::blank();
+    assert!(d.apply(&Edit::Width { run: 2, steps: -6 }));
+    assert_eq!(d.width(2), HALF_WIDTH_RANGE.0);
+    assert!(d.apply(&Edit::Car { run: 2, lane: 0 }));
+    assert!(d.apply(&Edit::Car { run: 2, lane: 2 }));
+    assert!(d.apply(&Edit::Rock { run: 2, lane: 0 }));
+    assert_eq!(
+        d.layout.check(),
+        vec![],
+        "cars and rocks placed on a narrow road must pass layout checks"
+    );
+    assert!(
+        d.layout
+            .objects
+            .iter()
+            .all(|o| o.x().abs() <= d.width(2) as f64 / 100.0),
+        "rock should sit on the narrow road, not off in the verge: {:?}",
+        d.layout.objects
+    );
+
+    // Narrowing a run that already holds cars or a far-verge object moves
+    // them back inside the new width / verge.
+    let mut d = Draft::blank();
+    assert!(d.apply(&Edit::Width { run: 2, steps: 4 }));
+    assert_eq!(d.width(2), HALF_WIDTH_RANGE.1);
+    assert!(d.apply(&Edit::Car { run: 2, lane: 0 }));
+    assert!(d.apply(&Edit::Car { run: 2, lane: 2 }));
+    let mid = {
+        let (a, b) = d.run_range(2);
+        ((a + b) / 2) as u32
+    };
+    d.layout.objects.push(Object {
+        seg: mid,
+        x_cm: 1200,
+        kind: ObjectKind::Rock,
+    });
+    assert_eq!(d.layout.check(), vec![]);
+    assert!(d.apply(&Edit::Width { run: 2, steps: -10 }));
+    assert_eq!(d.width(2), HALF_WIDTH_RANGE.0);
+    assert_eq!(
+        d.layout.check(),
+        vec![],
+        "narrowing must keep existing cars on the road and objects inside the verge"
+    );
+}
+
+#[test]
+fn lengthening_or_adding_runs_keeps_traffic_within_max_start_limit() {
+    use racer_sim::layout::MAX_TRAFFIC_Z0_DM;
+
+    // A valid, codeable layout with a car near the structural z0_dm ceiling.
+    let mut base = Draft::blank();
+    base.layout.traffic.push(TrafficCar {
+        z0_dm: MAX_TRAFFIC_Z0_DM - 100,
+        speed_dms: CAR_SPEED_DMS,
+        lane_cm: 0,
+    });
+    assert_eq!(base.layout.structure(), Ok(()));
+    assert!(base.layout.to_code().is_ok());
+
+    let mut added = base.clone();
+    assert!(added.apply(&Edit::Add { run: 0 }));
+    assert_eq!(
+        added.layout.structure(),
+        Ok(()),
+        "ADD must not push traffic past MAX_TRAFFIC_Z0_DM"
+    );
+    assert!(added.layout.to_code().is_ok());
+    assert!(added.layout.traffic[0].z0_dm <= MAX_TRAFFIC_Z0_DM);
+
+    let mut lengthened = base;
+    assert!(lengthened.apply(&Edit::Length { run: 0, steps: 2 }));
+    assert_eq!(
+        lengthened.layout.structure(),
+        Ok(()),
+        "LENGTH must not push traffic past MAX_TRAFFIC_Z0_DM"
+    );
+    assert!(lengthened.layout.to_code().is_ok());
+    assert!(lengthened.layout.traffic[0].z0_dm <= MAX_TRAFFIC_Z0_DM);
+}

@@ -31,6 +31,7 @@ pub mod view;
 
 use std::collections::BTreeMap;
 
+use racer_sim::biome::Biome;
 use racer_sim::layout::{bundled, Layout, Provenance, Standing, TRAFFIC_MIN_START};
 use racer_sim::track::{Surface, Track};
 
@@ -329,13 +330,19 @@ impl Editor {
         self.checking.values().any(|c| *c == e)
     }
 
-    /// The draft file as it should now be, or nothing to write.
+    /// The draft file as it should now be, or nothing to write. An unverified
+    /// proof is stripped so a relaunch cannot promote it to proven.
     fn save_draft(&self) -> Option<Out> {
         if self.draft_locked {
             return None;
         }
+        let layout = if self.timed() {
+            self.draft.layout.clone()
+        } else {
+            self.draft.layout.unproven()
+        };
         let d = DraftFile {
-            layout: self.draft.layout.clone(),
+            layout,
             slot: self.slot,
             origin: self.origin.clone(),
         };
@@ -383,10 +390,14 @@ impl Editor {
     pub fn fork_track(
         &mut self,
         track: &Track,
+        biome: Biome,
         origin: Option<String>,
         build: &mut dyn Build,
     ) -> Vec<Out> {
-        let l = Layout::from_track(track);
+        let l = Layout {
+            biome,
+            ..Layout::from_track(track)
+        };
         let mut out = self.replace(l, origin, None, false, build);
         self.say("FORKED: EDIT IT, THEN PROVE IT");
         out.push(Out::Click);
@@ -421,7 +432,12 @@ impl Editor {
             branch: key.2,
             epoch: racer_sim::SIM_EPOCH,
         };
-        self.fork_track(track, Some(origin.to_string()), build)
+        self.fork_track(
+            track,
+            Biome::of_track(key.1),
+            Some(origin.to_string()),
+            build,
+        )
     }
 
     /// The clipboard's text, after [`Out::Paste`].
@@ -472,7 +488,8 @@ impl Editor {
                 Some(Outcome::Confirmed) => {
                     let ok = doubt(&before);
                     self.doubted.retain(|d| Some(*d) != ok);
-                    self.say("PROOF CHECKED: IT RACES TIMED")
+                    self.say("PROOF CHECKED: IT RACES TIMED");
+                    out.extend(self.save_draft());
                 }
                 Some(Outcome::Failed) => {
                     self.draft.layout.proof = None;
@@ -888,7 +905,11 @@ impl Editor {
                     return Vec::new();
                 }
                 self.armed = None;
-                let layout = self.draft.layout.clone();
+                let layout = if self.timed() {
+                    self.draft.layout.clone()
+                } else {
+                    self.draft.layout.unproven()
+                };
                 if !self.slots.put(n, &layout, self.origin.clone()) {
                     self.say("LAYOUT COULD NOT BE SAVED");
                     return Vec::new();
@@ -1056,7 +1077,8 @@ impl Editor {
                 self.armed = None;
                 self.slots.remove(n);
                 self.slot_changed(n);
-                if self.slot == Some(n) {
+                let cleared_home = self.slot == Some(n);
+                if cleared_home {
                     self.slot = None;
                 }
                 self.list_sel = self.list_sel.min(self.entries().len().saturating_sub(1));
@@ -1064,7 +1086,11 @@ impl Editor {
                 // went: show the page the chosen row is on now.
                 self.list_page = self.list_sel / LIST_ROWS;
                 self.say(format!("SLOT {n} EMPTIED"));
-                self.save_slots().into_iter().collect()
+                let mut out: Vec<Out> = self.save_slots().into_iter().collect();
+                if cleared_home {
+                    out.extend(self.save_draft());
+                }
+                out
             }
             // EDITOR
             Act::Item(Item::Leave) => {

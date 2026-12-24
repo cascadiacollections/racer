@@ -852,8 +852,12 @@ impl Game {
                     branch,
                     epoch: racer_sim::SIM_EPOCH,
                 };
-                self.editor
-                    .fork_track(&track, Some(origin.to_string()), self.builder.as_mut())
+                self.editor.fork_track(
+                    &track,
+                    Biome::of_track(index),
+                    Some(origin.to_string()),
+                    self.builder.as_mut(),
+                )
             }
         };
         self.go_to_title();
@@ -1230,13 +1234,15 @@ impl Game {
 
     /// Feed the accelerometer. A completed shake opens the confirmation
     /// unless that overlay, the report screen, or the crash screen is up,
-    /// or the player turned shake-to-report off.
-    fn feed_shake(&mut self, delta: f64, accel: [f32; 3]) {
+    /// or the player turned shake-to-report off. Returns whether the
+    /// confirmation overlay opened this frame.
+    fn feed_shake(&mut self, delta: f64, accel: [f32; 3]) -> bool {
         let shook = self.shake.feed(accel, delta as f32);
         if !shook || !self.shake_to_report || self.broken || self.bug_overlay() {
-            return;
+            return false;
         }
         self.open_bug_confirm();
+        true
     }
 
     /// Pause a live race if needed, capture the screenshot, and ask.
@@ -1322,7 +1328,7 @@ impl Game {
     fn close_bug(&mut self, paused_by_us: bool) {
         self.bug = BugUi::None;
         self.touch.release_all();
-        if paused_by_us && self.paused {
+        if paused_by_us && self.paused && self.mode == Mode::Racing {
             self.set_paused(false);
         } else {
             self.fx.push(Effect::Redraw);
@@ -1394,7 +1400,9 @@ impl Game {
         let confirm = any(bind::CONFIRM, bind::PAD_CONFIRM);
         let pause = any(bind::PAUSE, bind::PAD_PAUSE);
 
-        self.feed_shake(delta, i.accel);
+        if self.feed_shake(delta, i.accel) {
+            return;
+        }
         if self.bug_overlay() {
             self.step_bug(back, confirm, pause);
             return;
@@ -2309,6 +2317,19 @@ impl Game {
             }
             return;
         }
+        if let Some(left) = self.celebrate {
+            // The finish is already decided and recorded: keep the road,
+            // ghost, background and star mark still until the hold ends.
+            let skip = confirm || self.touch.pressed(Action::Drive);
+            let left = left - delta;
+            if left > 0.0 && !skip {
+                self.celebrate = Some(left);
+                return;
+            }
+            self.celebrate = None;
+            self.race_over(true);
+            return;
+        }
         let controls = self.controls(i);
         let player = controls.quantise();
         let Some(run) = &mut self.run else { return };
@@ -2360,10 +2381,7 @@ impl Game {
         if matches!(phase, RunPhase::Forking | RunPhase::Won) {
             // A terminal finish is no longer resumable, even during its
             // presentation hold, before the result replay is written.
-            if self.celebrate.is_none()
-                && self.tracks_progress()
-                && (phase == RunPhase::Won || self.ends_at_fork(done))
-            {
+            if self.tracks_progress() && (phase == RunPhase::Won || self.ends_at_fork(done)) {
                 self.retire_progress();
             }
             self.record_best();
@@ -2378,23 +2396,14 @@ impl Game {
             timed && !self.fixed_forks && matches!(phase, RunPhase::Forking | RunPhase::Won);
         if party {
             let skip = confirm || self.touch.pressed(Action::Drive);
-            if self.celebrate.is_none() {
-                if phase == RunPhase::Won || self.ends_at_fork(done) {
-                    self.sfx.retain(|s| *s != Sfx::Chime);
-                    self.sfx.push(Sfx::Win);
-                }
-                if !skip {
-                    self.celebrate = Some(CELEBRATE_SECS);
-                    return;
-                }
-            } else {
-                let left = self.celebrate.unwrap_or(0.0) - delta;
-                if left > 0.0 && !skip {
-                    self.celebrate = Some(left);
-                    return;
-                }
+            if phase == RunPhase::Won || self.ends_at_fork(done) {
+                self.sfx.retain(|s| *s != Sfx::Chime);
+                self.sfx.push(Sfx::Win);
             }
-            self.celebrate = None;
+            if !skip {
+                self.celebrate = Some(CELEBRATE_SECS);
+                return;
+            }
         }
         self.race_over(party);
     }
@@ -2418,6 +2427,7 @@ impl Game {
                     self.sfx.push(Sfx::Win);
                 }
                 self.mode = Mode::Results;
+                self.paused = false;
                 self.touch.release_all();
                 self.fx.push(Effect::KeepScreenOn(false));
                 self.save_run(Ending::Quit);
@@ -2425,6 +2435,7 @@ impl Game {
             }
             RunPhase::Forking => {
                 self.mode = Mode::Fork;
+                self.paused = false;
                 self.fork_sel = 0;
                 self.touch.release_all();
                 self.fx.push(Effect::KeepScreenOn(false));
@@ -2446,6 +2457,7 @@ impl Game {
                     });
                 }
                 self.mode = Mode::Results;
+                self.paused = false;
                 self.touch.release_all();
                 self.fx.push(Effect::KeepScreenOn(false));
                 self.save_run(ending);
@@ -4207,6 +4219,137 @@ mod tests {
         assert!(g.finish_copy().is_none());
     }
 
+    #[test]
+    fn a_new_best_finish_stays_new_best_through_the_hold_and_onto_the_fork() {
+        let mut g = one_finish();
+        start(&mut g);
+        for _ in 0..2_000 {
+            frame(&mut g, vec![], vec![]);
+            if g.finish_copy().is_some() || g.mode != Mode::Racing {
+                break;
+            }
+        }
+        assert_eq!(g.mode, Mode::Racing);
+        assert_eq!(g.finish_copy().unwrap().sub, "NEW BEST");
+        assert!(g.star_mark().unwrap().improved);
+
+        // Subsequent frames of the hold must not re-record the finish and
+        // clobber `improved` to false.
+        for _ in 0..5 {
+            frame(&mut g, vec![], vec![]);
+            assert_eq!(g.mode, Mode::Racing);
+            assert_eq!(
+                g.finish_copy().unwrap().sub,
+                "NEW BEST",
+                "finish hold kept NEW BEST after frame 1"
+            );
+            assert!(g.star_mark().unwrap().improved);
+        }
+
+        // Letting the hold expire onto the fork keeps NEW BEST.
+        for _ in 0..120 {
+            frame(&mut g, vec![], vec![]);
+            if g.mode == Mode::Fork {
+                break;
+            }
+        }
+        assert_eq!(g.mode, Mode::Fork);
+        assert!(
+            g.star_mark().unwrap().improved,
+            "fork screen kept NEW BEST after the hold expired"
+        );
+        let res = g.run.as_ref().unwrap().results().last().unwrap();
+        assert_eq!(
+            stars::fork_copy(res.index, res.margin, g.star_mark()).sub,
+            "NEW BEST"
+        );
+
+        // Skipping the hold early with a tap also keeps NEW BEST on the fork.
+        let mut g = one_finish();
+        start(&mut g);
+        for _ in 0..2_000 {
+            frame(&mut g, vec![], vec![]);
+            if g.finish_copy().is_some() || g.mode != Mode::Racing {
+                break;
+            }
+        }
+        g.set_buttons(vec![Button {
+            rect: crate::layout::Rect::new(0, 0, 180, 400),
+            action: Action::Drive,
+        }]);
+        frame(
+            &mut g,
+            vec![Event::FingerDown {
+                index: 0,
+                x: 40.0,
+                y: 80.0,
+            }],
+            vec![],
+        );
+        assert_eq!(g.mode, Mode::Fork);
+        assert!(
+            g.star_mark().unwrap().improved,
+            "fork screen kept NEW BEST when the hold was skipped"
+        );
+    }
+
+    #[test]
+    fn a_finish_hold_does_not_scroll_the_background_or_step_the_ghost() {
+        let curved = || {
+            let mut b = racer_sim::track::Builder::new();
+            b.bend(120, 5, 0).checkpoint().bend(20, 5, 0);
+            let mut t = b.build();
+            t.set_allotments(vec![racer_sim::ticks(30.0)]);
+            t
+        };
+        let mut g = Game::new(Box::new(Inline::new(move |_| curved())));
+        start(&mut g);
+        // Record a slower ghost by braking briefly during the first attempt.
+        for n in 0..2_000 {
+            let keys = if (10..25).contains(&n) {
+                vec![K::Down]
+            } else {
+                vec![]
+            };
+            frame(&mut g, vec![], keys);
+            if g.mode == Mode::Fork {
+                break;
+            }
+        }
+        assert_eq!(g.mode, Mode::Fork);
+        let seed = g.seed;
+        g.go_to_title();
+        g.start_seed(seed, false);
+        while g.mode == Mode::Building {
+            frame(&mut g, vec![], vec![]);
+        }
+        assert_eq!(g.mode, Mode::Racing);
+        // Beat the slower ghost cleanly so it is still racing when we finish.
+        for _ in 0..2_000 {
+            frame(&mut g, vec![], vec![]);
+            if g.finish_copy().is_some() || g.mode != Mode::Racing {
+                break;
+            }
+        }
+        assert_eq!(g.mode, Mode::Racing);
+        let bg = g.bg;
+        let ghost_tick = g
+            .ghost()
+            .expect("the slower ghost is still on track at the finish")
+            .race()
+            .tick();
+        for _ in 0..10 {
+            frame(&mut g, vec![], vec![]);
+            assert_eq!(g.mode, Mode::Racing);
+            assert_eq!(g.bg, bg, "background stays still during the finish hold");
+            assert_eq!(
+                g.ghost().unwrap().race().tick(),
+                ghost_tick,
+                "ghost stays still while the race is held"
+            );
+        }
+    }
+
     /// A timed one-track race of the drag strip, driven to its finish and
     /// held there (the stars on the road), with every effect so far.
     fn held_win() -> (Game, Vec<Effect>) {
@@ -4687,6 +4830,47 @@ mod tests {
         // The same seed again (RETRY SEED) still has its roads at once.
         g.start_seed(last, false);
         assert!(g.built((last, 0, 0)));
+    }
+
+    #[test]
+    fn a_forgotten_seed_can_be_rebuilt_through_the_worker_for_a_new_run_or_from_seed() {
+        let mut strip = fixtures::drag_strip();
+        let n = strip.checkpoints().len();
+        strip.set_allotments(vec![racer_sim::ticks(30.0); n]);
+        let track = Arc::new(strip);
+        let source: crate::builder::Source = Arc::new(move |_: Key| Ok(track.clone()));
+        let mut g = Game::new(Box::new(crate::builder::Worker::with(1, source)));
+
+        let wait_until = |g: &mut Game, pred: &dyn Fn(&Game) -> bool| {
+            for _ in 0..200 {
+                frame(g, vec![], vec![]);
+                if pred(g) {
+                    return true;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            false
+        };
+
+        // Run seed 10, then start seed 20 so `forget_tracks` evicts seed 10.
+        g.start_seed(10, false);
+        assert!(wait_until(&mut g, &|g| g.mode == Mode::Racing));
+        assert!(g.built((10, 0, 0)));
+        g.go_to_title();
+
+        g.start_seed(20, false);
+        assert!(wait_until(&mut g, &|g| g.mode == Mode::Racing));
+        assert!(!g.built((10, 0, 0)), "seed 10 was evicted from the cache");
+        g.go_to_title();
+
+        // Asking for seed 10 again (as FROM SEED or a replay/retry does)
+        // must not wedge on BUILDING TRACK.
+        g.start_seed(10, false);
+        assert!(
+            wait_until(&mut g, &|g| g.mode == Mode::Racing),
+            "forgotten seed stayed stuck in {:?}",
+            g.mode
+        );
     }
 
     #[test]
@@ -5468,5 +5652,110 @@ mod tests {
             vec![],
         );
         assert!(fx.iter().any(|e| matches!(e, Effect::OpenUrl(_))));
+    }
+
+    fn prime_shake_three_peaks(g: &mut Game) {
+        let rest = [0.0, -9.81, 0.0];
+        for _ in 0..30 {
+            feed_accel(g, rest);
+        }
+        for x in [22.0, -22.0, 22.0] {
+            feed_accel(g, [x, -9.81, 0.0]);
+            for _ in 0..4 {
+                feed_accel(g, rest);
+            }
+        }
+        assert!(
+            !g.bug_overlay(),
+            "three peaks (two reversals) must not open the overlay yet"
+        );
+    }
+
+    #[test]
+    fn shake_opening_frame_does_not_consume_same_frame_confirm_or_pause() {
+        // Space is both DRIFT while racing and CONFIRM on the bug overlay.
+        // Completing a shake on the same frame must land on the confirmation
+        // screen instead of immediately confirming into the report screen.
+        let mut g = game(30.0);
+        start(&mut g);
+        prime_shake_three_peaks(&mut g);
+        let i = Intents {
+            events: vec![Event::Key(K::Space)],
+            window: (1080, 2400),
+            entropy: 42,
+            accel: [-22.0, -9.81, 0.0],
+            ..Intents::default()
+        };
+        g.tick(1.0 / 60.0, &i);
+        assert!(
+            g.bug_confirm(),
+            "same-frame confirm/drift key must not skip confirmation"
+        );
+        assert!(!g.bug_report_open());
+        assert!(g.paused);
+
+        // Likewise, a same-frame pause/back key must not immediately cancel
+        // the confirmation screen on the frame the shake opened it.
+        let mut g = game(30.0);
+        start(&mut g);
+        prime_shake_three_peaks(&mut g);
+        let i = Intents {
+            events: vec![Event::Key(K::Escape)],
+            window: (1080, 2400),
+            entropy: 42,
+            accel: [-22.0, -9.81, 0.0],
+            ..Intents::default()
+        };
+        g.tick(1.0 / 60.0, &i);
+        assert!(
+            g.bug_confirm(),
+            "same-frame pause key must not immediately dismiss confirmation"
+        );
+        assert!(g.paused);
+    }
+
+    #[test]
+    fn closing_bug_overlay_after_focus_loss_ends_finish_hold_does_not_keep_screen_on() {
+        let mut g = game(60.0);
+        start(&mut g);
+        let rest = [0.0, -9.81, 0.0];
+        for _ in 0..60 * 60 {
+            feed_accel(&mut g, rest);
+            if g.celebrate.is_some() {
+                break;
+            }
+        }
+        assert!(g.celebrate.is_some(), "entered the post-finish hold");
+        assert_eq!(g.mode, Mode::Racing);
+        assert!(!g.paused);
+
+        // Four alternating peaks (~0.25s < CELEBRATE_SECS) trigger a shake
+        // while the post-finish hold is still active.
+        for x in [22.0, -22.0, 22.0, -22.0] {
+            feed_accel(&mut g, [x, -9.81, 0.0]);
+            for _ in 0..4 {
+                feed_accel(&mut g, rest);
+            }
+        }
+        assert_eq!(g.mode, Mode::Racing);
+        assert!(g.celebrate.is_some());
+        assert!(g.bug_confirm());
+        assert!(g.paused);
+
+        // Losing focus (e.g. opening GitHub or switching apps) ends the
+        // finish hold and leaves Mode::Racing for Mode::Fork.
+        g.focus_lost();
+        assert_eq!(g.mode, Mode::Fork);
+        assert!(!g.paused, "leaving racing for the fork must clear paused");
+
+        // Closing the bug overlay on Mode::Fork must not unpause a race that
+        // already ended or re-enable KeepScreenOn on a menu screen.
+        let fx = frame(&mut g, vec![Event::Key(K::Escape)], vec![]);
+        assert!(!g.bug_overlay());
+        assert_eq!(g.mode, Mode::Fork);
+        assert!(
+            !fx.contains(&Effect::KeepScreenOn(true)),
+            "closing the overlay off Mode::Racing must not keep the screen on: {fx:?}"
+        );
     }
 }
