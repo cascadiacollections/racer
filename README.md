@@ -46,7 +46,9 @@ Needs Rust (the toolchain is pinned in `rust-toolchain.toml`; rustup picks it
 up), Godot `4.8` on `PATH` as `godot`, and [`just`](https://just.systems).
 The `godot` crate is built against the `api-4-7` feature, which Godot 4.8
 loads; gdext has no `api-4-8` yet. Raise it with `compatibility_minimum` in
-`racer.gdextension`, never past the engine version.
+`racer.gdextension`, never past the engine version. An opt-in trial of
+Godot 4.9 dev 1 leaves that pin where it is: `just godot-49-trial`
+([docs/godot-49-trial.md](docs/godot-49-trial.md)).
 
 ```bash
 just test      # unit, property, snapshot and golden-run tests; no Godot needed
@@ -326,7 +328,9 @@ pull request that touches the crates or the targets, ten minutes each every
 Monday from the corpus the week before left.
 
 `godot-templates.yml` builds the stripped engine when its inputs change on
-`main`; `pages.yml` builds the project page (below).
+`main`; `pages.yml` builds the project page (below). The Godot 4.9 dev 1
+trial is a separate dispatch-only Linux workflow (`godot-4.9-trial.yml`).
+Pull requests and the dev release do not run it.
 
 ## Site
 
