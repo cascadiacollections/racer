@@ -1,4 +1,4 @@
-//! Command-line argument validation of the `trackviz` and `batch` binaries.
+//! Command-line argument validation of the `trackviz`, `batch`, and `survey` binaries.
 
 use std::process::Command;
 
@@ -43,4 +43,34 @@ fn batch_rejects_zero_seeds_instead_of_reporting_nan_gates() {
         stdout.is_empty(),
         "batch printed report for 0 seeds:\n{stdout}"
     );
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "spawns the survey bin; Miri cannot run subprocesses")]
+fn survey_rejects_zero_seeds_and_invalid_or_unknown_flags() {
+    for (args, expected_err) in [
+        (&["draws", "--seeds", "0"][..], "--seeds"),
+        (&["hits", "--seeds", "0"][..], "--seeds"),
+        (&["losses", "--seeds", "0"][..], "--seeds"),
+        (&["draws", "--bogus", "--seeds", "0"][..], "--bogus"),
+        (&["draws", "--seeds", "0", "--seeds", "abc"][..], "--seeds"),
+        (&["draws", "--seeds", "0", "--seeds"][..], "--seeds"),
+    ] {
+        let out = Command::new(env!("CARGO_BIN_EXE_survey"))
+            .args(args)
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(
+            out.status.code(),
+            Some(2),
+            "args {args:?}\nstdout:\n{stdout}\nstderr:\n{stderr}"
+        );
+        assert!(
+            stderr.contains(expected_err),
+            "args {args:?} stderr:\n{stderr}"
+        );
+        assert!(stdout.is_empty(), "args {args:?} printed output:\n{stdout}");
+    }
 }
