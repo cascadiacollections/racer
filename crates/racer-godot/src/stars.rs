@@ -454,10 +454,12 @@ impl Book {
                 Parsed::Bad => bad += 1,
             }
         }
-        if bad > 0 {
-            StarText::Recovered(book)
-        } else {
+        if bad == 0 {
             StarText::Clean(book)
+        } else if book.is_empty() && book.older.is_empty() {
+            StarText::Damaged
+        } else {
+            StarText::Recovered(book)
         }
     }
 }
@@ -746,5 +748,30 @@ mod tests {
             panic!("clean");
         };
         assert_eq!(b.earned(), 2);
+    }
+
+    #[test]
+    fn a_valid_header_with_only_bad_lines_is_damaged_not_recovered() {
+        let only_bad = format!("{HEADER}\nnot a star\ns bad line\n");
+        assert_eq!(Book::classify(&only_bad), StarText::Damaged);
+
+        // An older epoch's valid line beside a bad line still counts as
+        // recovered so those banked stars are not discarded.
+        let other_epoch = racer_sim::SIM_EPOCH.wrapping_add(1);
+        let older_and_bad =
+            format!("{HEADER}\nnot a star\ns {other_epoch} 0x0000000000000007 0 0 3\n");
+        match Book::classify(&older_and_bad) {
+            StarText::Recovered(book) => {
+                assert!(book.is_empty());
+                assert_eq!(book.earned(), 3);
+            }
+            other => panic!("expected Recovered for older epoch + bad line, got {other:?}"),
+        }
+
+        // A valid header with no data lines remains clean.
+        assert_eq!(
+            Book::classify(&format!("{HEADER}\n")),
+            StarText::Clean(Book::default())
+        );
     }
 }
