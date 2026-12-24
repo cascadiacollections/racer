@@ -1419,6 +1419,8 @@ _PRESET_SHORT_VERSION = re.compile(
     r'^application/short_version="([^"\n]+)"',
     re.M,
 )
+_PRESET_SECTION = re.compile(r"^[ \t]*\[([\w.-]+)\][ \t]*(?:;[^\n]*)?$", re.M)
+_IOS_PRESET_NAME = re.compile(r'^[ \t]*name[ \t]*=[ \t]*"iOS"[ \t]*(?:;[^\n]*)?$', re.M)
 
 
 def usable_marketing_version(value: object) -> str | None:
@@ -1480,6 +1482,16 @@ def preset_short_version(presets: Path | None = None) -> str | None:
         text = path.read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError):
         return None
+    parts = _PRESET_SECTION.split(text)
+    if len(parts) > 1:
+        sections = dict(zip(parts[1::2], parts[2::2]))
+        # Match the name passed to Godot's --export-release, not just any iOS platform preset.
+        for name, body in sections.items():
+            if re.fullmatch(r"preset\.[0-9]+", name) and _IOS_PRESET_NAME.search(body):
+                text = sections.get(f"{name}.options", "")
+                break
+        else:
+            return None
     match = _PRESET_SHORT_VERSION.search(text)
     if match is None:
         return None
