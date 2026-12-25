@@ -145,16 +145,17 @@ fn custom_track(code: &str, seed: u64) -> Result<(Arc<Track>, String), String> {
 }
 
 fn main() -> ExitCode {
-    let files: Vec<String> = std::env::args().skip(1).collect();
-    if files.is_empty() || files.iter().any(|f| f.starts_with('-')) {
+    let files: Vec<_> = std::env::args_os().skip(1).collect();
+    if files.is_empty() || files.iter().any(|f| f.as_encoded_bytes().starts_with(b"-")) {
         eprintln!("usage: playstats RUN_FILE...");
         return ExitCode::from(2);
     }
     let mut tracks = TrackCache::new();
     let mut totals: BTreeMap<Kind, Totals> = BTreeMap::new();
     let mut read = 0;
-    for path in &files {
-        let text = match std::fs::read_to_string(path) {
+    for file in &files {
+        let path = std::path::Path::new(file).display();
+        let text = match std::fs::read_to_string(file) {
             Ok(t) => t,
             Err(e) => {
                 eprintln!("{path}: {e}");

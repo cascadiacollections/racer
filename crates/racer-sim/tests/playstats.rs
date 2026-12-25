@@ -50,6 +50,49 @@ fn playstats_reports_every_driven_track_of_a_finished_run() {
     assert!(!text.contains("QUIT"), "{text}");
 }
 
+#[test]
+// APFS/HFS+ on macOS and iOS reject non-UTF-8 filenames with EILSEQ.
+#[cfg(all(unix, not(any(target_os = "macos", target_os = "ios")), not(miri)))]
+fn playstats_reads_run_files_with_non_utf8_names() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+
+    let dir = std::env::temp_dir().join(format!("racer-playstats-path-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join(OsStr::from_bytes(b"run-\xff.txt"));
+    let (text, _) = custom_run(true);
+    std::fs::write(&path, text).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_playstats"))
+        .arg(&path)
+        .output()
+        .unwrap();
+    std::fs::remove_dir_all(&dir).ok();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{stdout}\n{stderr}");
+    assert!(stdout.contains("summary by track (1 runs)"), "{stdout}");
+}
+
+#[test]
+#[cfg(all(unix, not(miri)))]
+fn playstats_handles_non_utf8_path_argument_without_panicking() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+
+    let path = std::env::temp_dir()
+        .join(format!("racer-playstats-missing-{}", std::process::id()))
+        .join(OsStr::from_bytes(b"run-\xff.txt"));
+    let out = Command::new(env!("CARGO_BIN_EXE_playstats"))
+        .arg(&path)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(2), "{stderr}");
+    assert!(stderr.contains("run-\u{fffd}.txt:"), "{stderr}");
+    assert!(stderr.contains("no readable run files"), "{stderr}");
+    assert!(!stderr.contains("panicked"), "{stderr}");
+}
+
 /// A custom race on the first bundled course, timed or free, driven by the
 /// human-like bot, as a version 2 run file.
 fn custom_run(timed: bool) -> (String, RunState) {
