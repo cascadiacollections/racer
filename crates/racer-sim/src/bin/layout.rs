@@ -482,7 +482,12 @@ fn main() {
         "show" => show(rest),
         "check" => check_all(rest),
         "survey" => survey(rest),
-        "bundled" => bundled(),
+        "bundled" => {
+            if let Some(arg) = rest.first() {
+                usage(&format!("unexpected {arg}"));
+            }
+            bundled()
+        }
         other => usage(&format!("unknown command {other}")),
     }
 }
