@@ -117,3 +117,15 @@ fn check_fails_a_bad_stamp_and_passes_a_stale_one() {
         String::from_utf8_lossy(&out.stdout)
     );
 }
+
+#[test]
+#[cfg_attr(miri, ignore = "spawns the layout bin; Miri cannot run subprocesses")]
+fn bundled_rejects_unknown_flags() {
+    let out = Command::new(env!("CARGO_BIN_EXE_layout"))
+        .args(["bundled", "--bogus"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2));
+    assert!(out.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("--bogus"));
+}
