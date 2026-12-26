@@ -200,19 +200,31 @@ fn export(args: &[String]) {
 }
 
 fn prove(args: &[String]) {
-    let (mut src, mut name) = (None, None);
+    let (mut src, mut name, mut flags_done) = (None, None, false);
     let mut it = args.iter();
     while let Some(a) = it.next() {
-        match a.as_str() {
-            "--name" => {
-                name = Some(
-                    it.next()
-                        .unwrap_or_else(|| usage("missing value"))
-                        .to_ascii_uppercase(),
-                )
+        if !flags_done {
+            match a.as_str() {
+                "--" => {
+                    flags_done = true;
+                    continue;
+                }
+                "--name" => {
+                    name = Some(
+                        it.next()
+                            .unwrap_or_else(|| usage("missing value"))
+                            .to_ascii_uppercase(),
+                    );
+                    continue;
+                }
+                other if other.starts_with('-') => usage(&format!("unknown flag {other}")),
+                _ => {}
             }
-            other if src.is_none() => src = Some(other.to_string()),
-            other => usage(&format!("unexpected {other}")),
+        }
+        if src.is_none() {
+            src = Some(a.to_string());
+        } else {
+            usage(&format!("unexpected {a}"));
         }
     }
     let src = src.unwrap_or_else(|| usage("prove what?"));
@@ -251,9 +263,24 @@ fn prove(args: &[String]) {
 }
 
 fn show(args: &[String]) {
-    let [src] = args else {
-        usage("show one layout")
-    };
+    let (mut src, mut flags_done) = (None, false);
+    for a in args {
+        if !flags_done {
+            if a == "--" {
+                flags_done = true;
+                continue;
+            }
+            if a.starts_with('-') {
+                usage(&format!("unknown flag {a}"));
+            }
+        }
+        if src.is_none() {
+            src = Some(a.as_str());
+        } else {
+            usage("show one layout");
+        }
+    }
+    let src = src.unwrap_or_else(|| usage("show one layout"));
     let (layout, file) = load(src).unwrap_or_else(|e| {
         eprintln!("{src}: {e}");
         std::process::exit(1)
@@ -273,8 +300,25 @@ fn show(args: &[String]) {
 }
 
 fn check_all(args: &[String]) {
-    let verify = args.iter().any(|a| a == "--verify");
-    let files: Vec<&String> = args.iter().filter(|a| *a != "--verify").collect();
+    let (mut verify, mut flags_done) = (false, false);
+    let mut files: Vec<&String> = Vec::new();
+    for a in args {
+        if !flags_done {
+            match a.as_str() {
+                "--" => {
+                    flags_done = true;
+                    continue;
+                }
+                "--verify" => {
+                    verify = true;
+                    continue;
+                }
+                other if other.starts_with('-') => usage(&format!("unknown flag {other}")),
+                _ => {}
+            }
+        }
+        files.push(a);
+    }
     if files.is_empty() {
         usage("check what?");
     }
