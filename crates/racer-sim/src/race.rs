@@ -39,13 +39,20 @@ pub const MAX_RACE_TICKS: u32 = 240 * crate::TICKS_PER_SEC;
 /// far below any driver's, so the cap never ends a race that is moving.
 pub const RACE_CAP_SPEED: f64 = 16.0;
 
+/// The hard cap on a race ending at `finish_z` metres, ticks: [`MAX_RACE_TICKS`],
+/// or for a finish more than 3,840 m away (a long layout, DESIGN §9.4; no
+/// generated track is that long) the time to the finish at [`RACE_CAP_SPEED`].
+pub fn race_cap_for(finish_z: f64) -> u32 {
+    let long = (finish_z / RACE_CAP_SPEED * crate::TICKS_PER_SEC as f64).ceil() as u32;
+    MAX_RACE_TICKS.max(long)
+}
+
 /// The hard cap on a race on `track`, ticks: [`MAX_RACE_TICKS`], or for a
 /// track whose finish is more than 3,840 m away (a long layout, DESIGN
 /// §9.4; no generated track is that long) the time to the finish at
 /// [`RACE_CAP_SPEED`].
 pub fn race_cap(track: &Track) -> u32 {
-    let long = (track.finish_z() / RACE_CAP_SPEED * crate::TICKS_PER_SEC as f64).ceil() as u32;
-    MAX_RACE_TICKS.max(long)
+    race_cap_for(track.finish_z())
 }
 
 /// Where the race is.

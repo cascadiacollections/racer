@@ -39,9 +39,10 @@ use std::fmt;
 use std::sync::Arc;
 
 use crate::biome::Biome;
+use crate::gen::calibrate::{QUANTUM as CAL_QUANTUM, SLACK as CAL_SLACK};
 use crate::gen::difficulty::{PERFECT_LEFT, TARGET_SEGS};
 use crate::hash::Hasher;
-use crate::race::MAX_RACE_TICKS;
+use crate::race::race_cap_for;
 use crate::rng::substream;
 use crate::solver::{build, check, Checked, Effort, Failure, Report, Rules, Rung};
 use crate::track::{flags, Object, Segment, Track, SEG_LEN, VERGE};
@@ -252,8 +253,9 @@ pub enum Problem {
     Name,
     /// A proof whose timer count is not the gate count, with a timer of
     /// zero (the race would start with no time on the clock: the solver
-    /// never sets one) or past [`MAX_RACE_TICKS`], or an epoch of
-    /// `u32::MAX`.
+    /// never sets one) or past what calibration can give a layout of this
+    /// length (its [`crate::race::race_cap`] plus margin and slack), or an
+    /// epoch of `u32::MAX`.
     ProofShape,
 
     // Gameplay: the road can be driven freely but not proven.
@@ -337,6 +339,16 @@ pub fn valid_name(name: &str) -> bool {
         && !name.starts_with(' ')
         && !name.ends_with(' ')
         && !name.contains("  ")
+}
+
+/// The largest section allotment [`Layout::prove`] can produce for a layout
+/// whose finish gate sits at `finish_seg`: every finishing calibration trial
+/// completes within [`race_cap_for`], and calibration adds [`CUSTOM_MARGIN`]
+/// and [`crate::gen::calibrate::SLACK`] rounded up to
+/// [`crate::gen::calibrate::QUANTUM`].
+fn max_allot_ticks(finish_seg: u32) -> u32 {
+    let cap = race_cap_for(finish_seg as f64 * SEG_LEN);
+    (cap + CUSTOM_MARGIN + crate::ticks(CAL_SLACK)).div_ceil(CAL_QUANTUM) * CAL_QUANTUM
 }
 
 /// The stamp over a layout's digest `hash`, its timers and `epoch`, under
@@ -455,8 +467,10 @@ impl Layout {
             return Err(Problem::Name);
         }
         if let Some(p) = &self.proof {
+            let finish_seg = *cps.last().expect("gates checked non-empty above");
+            let max_allot = max_allot_ticks(finish_seg);
             if p.allot_ticks.len() != cps.len()
-                || p.allot_ticks.iter().any(|&a| a == 0 || a > MAX_RACE_TICKS)
+                || p.allot_ticks.iter().any(|&a| a == 0 || a > max_allot)
                 || p.epoch == u32::MAX
             {
                 return Err(Problem::ProofShape);
