@@ -129,3 +129,46 @@ fn bundled_rejects_unknown_flags() {
     assert!(out.stdout.is_empty());
     assert!(String::from_utf8_lossy(&out.stderr).contains("--bogus"));
 }
+
+#[test]
+#[cfg_attr(miri, ignore = "spawns the layout bin; Miri cannot run subprocesses")]
+fn prove_show_and_check_reject_unknown_flags() {
+    let code = bundled::layouts().remove(0).to_code().unwrap();
+    for args in [
+        vec!["check", "--bogus"],
+        vec!["check", "--bogus", code.as_str()],
+        vec!["check", code.as_str(), "--bogus"],
+        vec!["prove", "--bogus"],
+        vec!["prove", "--bogus", code.as_str()],
+        vec!["show", "--bogus"],
+    ] {
+        let out = Command::new(env!("CARGO_BIN_EXE_layout"))
+            .args(&args)
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(
+            out.status.code(),
+            Some(2),
+            "args {args:?}\nstdout:\n{stdout}\nstderr:\n{stderr}"
+        );
+        assert!(stdout.is_empty(), "args {args:?} printed stdout:\n{stdout}");
+        assert!(
+            stderr.contains("--bogus"),
+            "args {args:?} stderr missing flag:\n{stderr}"
+        );
+    }
+
+    // `--` ends flag parsing so positional arguments still work after it.
+    let out = Command::new(env!("CARGO_BIN_EXE_layout"))
+        .args(["check", "--", &code])
+        .output()
+        .unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
