@@ -16,6 +16,9 @@ use crate::crash::{self, Context};
 pub const SCREENSHOT_PATH: &str = "user://bug_report.png";
 /// New-issue page. [`github_issue`] appends a prefilled query when it fits.
 pub const NEW_ISSUE: &str = "https://github.com/cascadiacollections/racer/issues/new";
+/// The privacy policy, site/privacy.html as pages.yml publishes it.
+/// SETTINGS opens it, and the App Store listing names the same page.
+pub const PRIVACY_POLICY: &str = "https://cascadiacollections.github.io/racer/privacy.html";
 /// Longest URL [`github_issue`] will put a full report in. Past this the
 /// report is copied and the issue page opens with a short paste note.
 pub const MAX_URL: usize = 1800;
