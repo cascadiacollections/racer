@@ -31,6 +31,7 @@
 mod canvas;
 mod png;
 
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use canvas::{ramp, Canvas, Rgb};
@@ -287,25 +288,24 @@ enum Source {
 }
 
 fn main() {
-    let argv: Vec<String> = std::env::args().skip(1).collect();
     let (mut ascii, mut png, mut trials) = (false, None, 8u64);
     let (mut seed, mut fixture_name, mut index, mut branch) = (None, None, 0u32, 0u8);
-    let mut args = argv.iter();
+    let mut args = std::env::args_os().skip(1);
     while let Some(flag) = args.next() {
-        let mut value = || {
-            args.next()
-                .cloned()
-                .unwrap_or_else(|| usage("missing value"))
-        };
-        let bad = |what: &str| -> ! { usage(&format!("bad {what}")) };
-        match flag.as_str() {
-            "--fixture" => fixture_name = Some(value()),
-            "--seed" => seed = Some(value().parse().unwrap_or_else(|_| bad("--seed"))),
-            "--index" => index = value().parse().unwrap_or_else(|_| bad("--index")),
-            "--branch" => branch = value().parse().unwrap_or_else(|_| bad("--branch")),
+        let flag = flag
+            .to_str()
+            .unwrap_or_else(|| usage(&format!("unknown flag {}", flag.to_string_lossy())));
+        let mut value = || args.next().unwrap_or_else(|| usage("missing value"));
+        let bad = || -> ! { usage(&format!("bad {flag}")) };
+        let mut text = || value().into_string().unwrap_or_else(|_| bad());
+        match flag {
+            "--fixture" => fixture_name = Some(text()),
+            "--seed" => seed = Some(text().parse().unwrap_or_else(|_| bad())),
+            "--index" => index = text().parse().unwrap_or_else(|_| bad()),
+            "--branch" => branch = text().parse().unwrap_or_else(|_| bad()),
             "--ascii" => ascii = true,
-            "--png" => png = Some(value()),
-            "--trials" => trials = value().parse().unwrap_or_else(|_| bad("--trials")),
+            "--png" => png = Some(PathBuf::from(value())),
+            "--trials" => trials = text().parse().unwrap_or_else(|_| bad()),
             other => usage(&format!("unknown flag {other}")),
         }
     }
@@ -401,8 +401,8 @@ fn main() {
     draw_speed(&mut c, &track, &d);
     draw_bars(&mut c, &groups, margin);
     std::fs::write(&path, png::encode(c.w as u32, c.h as u32, &c.px)).unwrap_or_else(|e| {
-        eprintln!("writing {path}: {e}");
+        eprintln!("writing {}: {e}", path.display());
         std::process::exit(1);
     });
-    println!("wrote {path}");
+    println!("wrote {}", path.display());
 }

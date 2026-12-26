@@ -25,6 +25,31 @@ fn trackviz_rejects_zero_trials_instead_of_panicking() {
 }
 
 #[test]
+// Apple filesystems can reject non-UTF-8 filenames.
+#[cfg(all(unix, not(target_vendor = "apple"), not(miri)))]
+fn trackviz_writes_png_to_non_utf8_path() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+
+    let dir = std::env::temp_dir().join(format!("racer-trackviz-path-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let path = dir.join(OsStr::from_bytes(b"track-\xff.png"));
+    let out = Command::new(env!("CARGO_BIN_EXE_trackviz"))
+        .args(["--fixture", "drag_strip", "--trials", "1", "--png"])
+        .arg(&path)
+        .output()
+        .unwrap();
+    let png = std::fs::read(&path);
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(png.unwrap().starts_with(b"\x89PNG\r\n\x1a\n"));
+}
+
+#[test]
 #[cfg_attr(miri, ignore = "spawns the batch bin; Miri cannot run subprocesses")]
 fn batch_rejects_zero_seeds_instead_of_reporting_nan_gates() {
     let out = Command::new(env!("CARGO_BIN_EXE_batch"))
