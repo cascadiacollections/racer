@@ -93,6 +93,27 @@ fn playstats_handles_non_utf8_path_argument_without_panicking() {
     assert!(!stderr.contains("panicked"), "{stderr}");
 }
 
+#[test]
+#[cfg_attr(miri, ignore = "writes a temp file and spawns the playstats bin")]
+fn playstats_reads_dash_prefixed_run_files_after_separator() {
+    let dir = std::env::temp_dir().join(format!("racer-playstats-dash-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let name = "-run.txt";
+    let (text, _) = custom_run(true);
+    std::fs::write(dir.join(name), text).unwrap();
+
+    let out = Command::new(env!("CARGO_BIN_EXE_playstats"))
+        .current_dir(&dir)
+        .args(["--", name])
+        .output()
+        .unwrap();
+    std::fs::remove_dir_all(&dir).ok();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{stdout}\n{stderr}");
+    assert!(stdout.contains("summary by track (1 runs)"), "{stdout}");
+}
+
 /// A custom race on the first bundled course, timed or free, driven by the
 /// human-like bot, as a version 2 run file.
 fn custom_run(timed: bool) -> (String, RunState) {
@@ -190,11 +211,16 @@ fn playstats_replays_custom_races_from_their_layout_and_still_reads_v1() {
     miri,
     ignore = "spawns the playstats bin; Miri cannot run subprocesses"
 )]
-fn playstats_refuses_no_input() {
-    let out = Command::new(env!("CARGO_BIN_EXE_playstats"))
-        .output()
-        .unwrap();
-    assert_eq!(out.status.code(), Some(2));
+fn playstats_rejects_missing_files_and_unknown_flags() {
+    for args in [&[][..], &["--"][..], &["--bogus"][..]] {
+        let out = Command::new(env!("CARGO_BIN_EXE_playstats"))
+            .args(args)
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(2), "args: {args:?}");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(stderr.contains("usage: playstats"), "{stderr}");
+    }
 }
 
 #[test]
