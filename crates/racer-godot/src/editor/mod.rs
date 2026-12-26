@@ -712,6 +712,7 @@ impl Editor {
                     return Vec::new();
                 }
                 let gate = self.draft.gates_on(k).first().copied();
+                let before_runs = self.draft.run_count();
                 let out = self.edit(e.clone());
                 match e {
                     // Follow a moved gate onto the run it moved to.
@@ -720,7 +721,9 @@ impl Editor {
                             self.sel = self.draft.run_of((g as usize).saturating_sub(1));
                         }
                     }
-                    Edit::Add { .. } => self.sel = (k + 1).min(self.draft.run_count() - 1),
+                    Edit::Add { .. } if self.draft.run_count() > before_runs => {
+                        self.sel = (k + 1).min(self.draft.run_count() - 1);
+                    }
                     _ => {}
                 }
                 out
