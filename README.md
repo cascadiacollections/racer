@@ -197,7 +197,8 @@ turns **Vibration** off; that choice is saved too.
 starts with it off. A shake, or **REPORT A PROBLEM**, pauses a live race
 and asks first. The report stays on the device until you copy it or open a
 GitHub issue; a screenshot is saved at `user://bug_report.png` so you can
-attach it yourself. Nothing is sent automatically.
+attach it yourself. Nothing is sent automatically. **Privacy policy** opens
+[site/privacy.html](site/privacy.html), as published, in the browser.
 
 The throttle is automatic. Keys and the original touch buttons ramp the steering to full lock
 over 200 ms, so a tap is a nudge; the stick is not ramped. On a phone the pads

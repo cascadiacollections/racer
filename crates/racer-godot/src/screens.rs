@@ -172,6 +172,13 @@ fn settings(g: &Game, c: &mut Canvas, l: &Layout) -> Vec<Button> {
         "REPORT A PROBLEM",
         Action::ReportProblem,
     );
+    labelled_small(
+        c,
+        &mut out,
+        Rect::new(10, 236, l.w - 20, 16),
+        "PRIVACY POLICY",
+        Action::PrivacyPolicy,
+    );
     labelled(
         c,
         &mut out,
@@ -1489,7 +1496,7 @@ mod tests {
             assert!(x.rect.y + x.rect.h <= g.layout.bottom(), "{:?}", x.action);
         }
         // The short phone, with a gesture inset: DONE still clears the
-        // report row.
+        // privacy row, the last one above it.
         let mut short = game();
         step(&mut short, vec![]);
         short.layout = crate::layout::Layout::with_inset(crate::layout::H_MIN, 16);
@@ -1511,7 +1518,12 @@ mod tests {
             .iter()
             .find(|x| x.action == Action::CloseSettings)
             .unwrap();
-        assert!(report.rect.y + report.rect.h <= done.rect.y);
+        let privacy = b
+            .iter()
+            .find(|x| x.action == Action::PrivacyPolicy)
+            .unwrap();
+        assert!(report.rect.y + report.rect.h <= privacy.rect.y);
+        assert!(privacy.rect.y + privacy.rect.h <= done.rect.y);
         out.push(("settings", c));
         g.modern_touch = false;
         let (_, b) = step(&mut g, vec![]);

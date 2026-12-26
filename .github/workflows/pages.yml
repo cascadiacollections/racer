@@ -102,7 +102,7 @@ jobs:
       - name: assets the page needs must exist
         run: |
           set -eu
-          for f in index.html licenses.html style.css main.js \
+          for f in index.html licenses.html privacy.html style.css main.js \
                    assets/hero.png assets/og.png assets/favicon.png assets/palette_16.png; do
             test -s "site/$f" || { echo "missing site/$f"; exit 1; }
           done

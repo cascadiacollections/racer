@@ -44,6 +44,8 @@ pub enum Action {
     ToggleShakeReport,
     /// SETTINGS: open the report confirmation, same as a shake.
     ReportProblem,
+    /// SETTINGS: open the privacy policy in the system browser.
+    PrivacyPolicy,
     /// Confirmation: open the report screen.
     ConfirmReport,
     /// Confirmation: dismiss and resume if the shake paused the race.

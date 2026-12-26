@@ -1457,6 +1457,9 @@ impl Game {
             } else if self.touch.pressed(Action::ReportProblem) {
                 self.touch.release_all();
                 self.open_bug_confirm();
+            } else if self.touch.pressed(Action::PrivacyPolicy) {
+                self.touch.release_all();
+                self.fx.push(Effect::OpenUrl(report::PRIVACY_POLICY.into()));
             } else if back || pause || confirm || self.touch.pressed(Action::CloseSettings) {
                 self.settings = false;
                 self.touch.release_all();
@@ -5592,6 +5595,27 @@ mod tests {
         );
         assert!(g.shake_to_report);
         assert!(fx.contains(&Effect::SaveShakeReport(true)));
+    }
+
+    #[test]
+    fn the_privacy_policy_opens_once_and_leaves_settings_up() {
+        let mut g = game(30.0);
+        g.settings = true;
+        g.set_buttons(vec![Button {
+            rect: crate::layout::Rect::new(0, 0, 180, 200),
+            action: Action::PrivacyPolicy,
+        }]);
+        let down = vec![Event::FingerDown {
+            index: 0,
+            x: 10.0,
+            y: 10.0,
+        }];
+        let fx = frame(&mut g, down, vec![]);
+        let open = Effect::OpenUrl(report::PRIVACY_POLICY.into());
+        assert_eq!(fx.iter().filter(|e| **e == open).count(), 1);
+        assert!(g.settings);
+        let fx = frame(&mut g, vec![], vec![]);
+        assert!(!fx.contains(&open), "a held finger does not open it again");
     }
 
     #[test]
