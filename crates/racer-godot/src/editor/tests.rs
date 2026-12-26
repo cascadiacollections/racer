@@ -1308,3 +1308,42 @@ fn unverified_pasted_proof_is_not_persisted_to_draft_or_slot_before_confirmation
     assert!(relaunched.editor.timed());
     assert_eq!(relaunched.editor.draft.layout, valid);
 }
+
+#[test]
+fn add_at_the_segment_limit_keeps_the_selected_run() {
+    let mut g = game();
+    open_editor(&mut g);
+
+    // With room left, ADD inserts a run after run 0 and selects the new run.
+    let runs_before = g.editor.draft.run_count();
+    tap(&mut g, edit(Act::Tool(Tool::Run)));
+    let fx = tap(&mut g, edit(Act::Opt(2)));
+    assert_eq!(g.editor.draft.run_count(), runs_before + 1);
+    assert_eq!(g.editor.sel, 1);
+    assert!(!stored(&fx, StoreFile::Draft).is_empty());
+
+    // At the segment limit, ADD cannot insert a run and must leave selection on run 0.
+    let mut segments = vec![racer_sim::track::Segment::default(); racer_sim::layout::MAX_SEGMENTS];
+    for seg in &mut segments[100..200] {
+        seg.curve_milli = 20;
+    }
+    let full = Layout {
+        segments,
+        checkpoints: vec![100, 200, (racer_sim::layout::MAX_SEGMENTS - 1) as u32],
+        ..Layout::default()
+    };
+    let mut b = Inline::new(|_| fixtures::drag_strip());
+    g.editor.replace(full, None, None, true, &mut b);
+    let full_runs = g.editor.draft.run_count();
+    assert!(full_runs >= 2, "need a following run to jump to");
+    assert_eq!(g.editor.sel, 0);
+
+    tap(&mut g, edit(Act::Tool(Tool::Run)));
+    let fx = tap(&mut g, edit(Act::Opt(2)));
+    assert_eq!(g.editor.draft.run_count(), full_runs);
+    assert!(stored(&fx, StoreFile::Draft).is_empty());
+    assert_eq!(
+        g.editor.sel, 0,
+        "failed ADD must not advance selection to the next existing run"
+    );
+}
