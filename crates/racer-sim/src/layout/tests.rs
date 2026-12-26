@@ -1055,6 +1055,10 @@ fn a_long_single_section_layout_that_proves_past_four_minutes_encodes_and_races(
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "builds and codes a 2000-segment layout several times; Miri took over four minutes"
+)]
 fn a_long_layout_proof_accepts_timers_up_to_its_race_cap_and_rejects_past_it() {
     let mut l = Layout {
         segments: vec![Segment::default(); 2000],
@@ -1089,4 +1093,23 @@ fn a_long_layout_proof_accepts_timers_up_to_its_race_cap_and_rejects_past_it() {
     let body = super::code::encode_body(&l, None);
     let bad = crate::codec::frame(SHARE_PREFIX, [vec![LAYOUT_FORMAT_PLAIN], body].concat());
     assert_eq!(Layout::from_code(&bad), Err(CodeError::Malformed));
+}
+
+#[test]
+fn max_allot_ticks_scales_with_the_long_layout_race_cap() {
+    use crate::race::{race_cap_for, MAX_RACE_TICKS};
+
+    assert_eq!(race_cap_for(0.0), MAX_RACE_TICKS);
+    assert_eq!(race_cap_for(960.0 * SEG_LEN), MAX_RACE_TICKS);
+    let base_max = max_allot_ticks(100);
+    assert_eq!(max_allot_ticks(960), base_max);
+    assert_eq!(base_max % CAL_QUANTUM, 0);
+    assert!(base_max >= MAX_RACE_TICKS + CUSTOM_MARGIN);
+
+    let long_cap = race_cap_for(1990.0 * SEG_LEN);
+    let long_max = max_allot_ticks(1990);
+    assert!(long_cap > MAX_RACE_TICKS);
+    assert!(long_max > base_max);
+    assert!(long_max >= long_cap + CUSTOM_MARGIN);
+    assert_eq!(long_max % CAL_QUANTUM, 0);
 }
