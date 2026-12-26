@@ -1,12 +1,15 @@
 Racer Dev is a portrait retro racer for iPhone and iPad on iOS 16 or later. Hold the phone in portrait. This is a development build.
 
-From the title, START begins a run, DAILY is today's course, TRACKS picks one, and DEMO watches the bot drive. On the road the arrows steer, and the other buttons brake and drift. Presses on the black bars should not steer.
+From the title, START begins a run, DAILY is today's course, TRACKS picks one, and DEMO watches the bot drive. The car accelerates by itself. Put one thumb on the road and drag left or right to steer, push up to drift, and pull down to brake. If you prefer buttons, change DRIVING CONTROLS in SETTINGS.
 
 Please try:
-- Drive one track to the finish, using the brake and a drift.
-- After a finish, pick a fork, then RETRY. A ghost of the earlier run should be on the road.
+- Drive one track to the finish, using the brake and a drift. Check that you can see the road past your thumb.
+- Earn 1 to 3 stars for the finish. Stars unlock car colours, which you change in SETTINGS.
+- Finish a run, then tap RETRY SEED. A ghost of your earlier drive should be on the road for each track you finished.
 - Open DAILY, leave the app, and come back. Today's tries and best should still be there.
-- Leave a race so RESUME shows, force quit, and open the app again. RESUME should restore the run.
+- Leave the app in the middle of a race, force quit, and open it again. CONTINUE on the title should put you back at the same corner with the same time left.
+- Shake the phone, or tap REPORT A PROBLEM in SETTINGS. The race should pause and ask first. Nothing is sent unless you choose to send it.
+- Tap PRIVACY POLICY in SETTINGS. The page should open in your browser. This link is new and has not been tried on a phone yet.
 - The game should stay audible with the silent switch on.
 
-Please note a crash, a screen that sticks, steering from the black bars, or a race that hitches. Saves stay on this device.
+Please note a crash, a screen that sticks, steering that does not follow your thumb, a shake report you did not mean to open, or a race that hitches. Saves stay on this device.
