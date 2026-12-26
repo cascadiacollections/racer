@@ -999,3 +999,117 @@ fn a_proof_with_a_zero_timer_is_not_a_layout() {
     let code = crate::codec::frame(SHARE_PREFIX, [vec![LAYOUT_FORMAT_PLAIN], body].concat());
     assert_eq!(Layout::from_code(&code), Err(CodeError::Malformed));
 }
+
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "drives whole tracks; Miri cannot finish those laps in CI"
+)]
+fn a_long_single_section_layout_that_proves_past_four_minutes_encodes_and_races() {
+    let mut l = chain(&[
+        fork(3, 2, 0).layout,
+        fork(5, 2, 0).layout,
+        fork(7, 1, 0).layout,
+    ]);
+    // Keep only the finish gate and add an uphill climb up to MAX_SEGMENTS so
+    // one section needs more than MAX_RACE_TICKS (four minutes) while staying
+    // well under the long-layout race cap.
+    l.segments.truncate(MAX_SEGMENTS);
+    l.objects.retain(|o| (o.seg as usize) < l.segments.len());
+    let seg_template = Segment {
+        pitch_milli: PITCH_MAX,
+        surface: crate::track::Surface::Puddle,
+        ..Segment::default()
+    };
+    while l.segments.len() < MAX_SEGMENTS {
+        l.segments.push(seg_template);
+    }
+    l.checkpoints = vec![(l.segments.len() - 1) as u32];
+    l.segments.last_mut().unwrap().flags &= !crate::track::flags::DRIFT_REQ;
+    for (i, s) in l.segments.iter_mut().enumerate() {
+        if s.curve_milli == 0 {
+            s.pitch_milli = PITCH_MAX;
+            if i >= 60 {
+                s.surface = crate::track::Surface::Puddle;
+            }
+        }
+    }
+    assert_eq!(l.check(), vec![]);
+    let (proven, _) = l.prove().expect("long single-section layout proves");
+    let allot = proven.proof.as_ref().unwrap().allot_ticks[0];
+    assert!(
+        allot > crate::race::MAX_RACE_TICKS,
+        "expected section allotment > MAX_RACE_TICKS ({}), got {allot}",
+        crate::race::MAX_RACE_TICKS
+    );
+    assert_eq!(proven.structure(), Ok(()));
+    assert_eq!(proven.check(), vec![]);
+    let code = proven.to_code().expect("a proven layout must encode");
+    assert_eq!(Layout::from_code(&code), Ok(proven.clone()));
+    let timed = proven
+        .timed_track()
+        .expect("a proven layout must race timed");
+    assert_eq!(timed.allot_ticks(), &[allot]);
+    assert!(proven.raced_track().is_ok());
+    assert_eq!(proven.verify(), Verified::Confirmed);
+}
+
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "builds and codes a 2000-segment layout several times; Miri took over four minutes"
+)]
+fn a_long_layout_proof_accepts_timers_up_to_its_race_cap_and_rejects_past_it() {
+    let mut l = Layout {
+        segments: vec![Segment::default(); 2000],
+        checkpoints: vec![1990],
+        ..Layout::default()
+    };
+    let cap = crate::race::race_cap(&l.track().unwrap());
+    assert!(cap > crate::race::MAX_RACE_TICKS);
+    let allot = vec![crate::race::MAX_RACE_TICKS + 1200];
+    assert!(allot[0] <= cap);
+    let hash = l.hash();
+    l.proof = Some(Proof {
+        stamp: stamp(hash, &allot, crate::SIM_EPOCH),
+        allot_ticks: allot,
+        epoch: crate::SIM_EPOCH,
+    });
+    assert_eq!(l.structure(), Ok(()));
+    let code = l.to_code().expect("allotment within race_cap encodes");
+    assert_eq!(Layout::from_code(&code), Ok(l.clone()));
+    assert!(l.timed_track().is_some());
+
+    // Still reject absurd allotments well above the layout's race cap.
+    let huge = vec![cap + 10_000];
+    l.proof = Some(Proof {
+        stamp: stamp(hash, &huge, crate::SIM_EPOCH),
+        allot_ticks: huge,
+        epoch: crate::SIM_EPOCH,
+    });
+    assert_eq!(l.structure(), Err(Problem::ProofShape));
+    assert_eq!(l.to_code(), Err(CodeError::Unencodable));
+    assert!(l.timed_track().is_none());
+    let body = super::code::encode_body(&l, None);
+    let bad = crate::codec::frame(SHARE_PREFIX, [vec![LAYOUT_FORMAT_PLAIN], body].concat());
+    assert_eq!(Layout::from_code(&bad), Err(CodeError::Malformed));
+}
+
+#[test]
+fn max_allot_ticks_scales_with_the_long_layout_race_cap() {
+    use crate::race::{race_cap_for, MAX_RACE_TICKS};
+
+    assert_eq!(race_cap_for(0.0), MAX_RACE_TICKS);
+    assert_eq!(race_cap_for(960.0 * SEG_LEN), MAX_RACE_TICKS);
+    let base_max = max_allot_ticks(100);
+    assert_eq!(max_allot_ticks(960), base_max);
+    assert_eq!(base_max % CAL_QUANTUM, 0);
+    assert!(base_max >= MAX_RACE_TICKS + CUSTOM_MARGIN);
+
+    let long_cap = race_cap_for(1990.0 * SEG_LEN);
+    let long_max = max_allot_ticks(1990);
+    assert!(long_cap > MAX_RACE_TICKS);
+    assert!(long_max > base_max);
+    assert!(long_max >= long_cap + CUSTOM_MARGIN);
+    assert_eq!(long_max % CAL_QUANTUM, 0);
+}
