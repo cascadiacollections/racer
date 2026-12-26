@@ -416,7 +416,7 @@ class IconAndNotesTests(unittest.TestCase):
         self.assertLessEqual(len(notes), tf.WHAT_TO_TEST_MAX)
         self.assertIn("START", notes)
         self.assertIn("DAILY", notes)
-        self.assertIn("RESUME", notes)
+        self.assertIn("CONTINUE", notes)
         self.assertEqual(tf.WHAT_TO_TEST, ROOT / "ios" / "WhatToTest.en-US.txt")
 
     def test_short_notes_are_refused(self) -> None:
