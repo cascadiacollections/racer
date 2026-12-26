@@ -36,8 +36,9 @@
 //! A daily run's file (a `daily <date>` line) shows its date beside the
 //! seed.
 //!
-//! Exit status 2 on a bad argument or no readable run, 0 otherwise. A file
-//! from another epoch is skipped with a note: its replay would not be exact.
+//! Use `--` before filenames that begin with a dash. Exit status 2 on a bad
+//! argument or no readable run, 0 otherwise. A file from another epoch is
+//! skipped with a note: its replay would not be exact.
 
 use std::collections::BTreeMap;
 use std::process::ExitCode;
@@ -144,11 +145,28 @@ fn custom_track(code: &str, seed: u64) -> Result<(Arc<Track>, String), String> {
     Ok((Arc::new(track), name))
 }
 
+fn usage() -> ExitCode {
+    eprintln!("usage: playstats [--] RUN_FILE...");
+    ExitCode::from(2)
+}
+
 fn main() -> ExitCode {
-    let files: Vec<_> = std::env::args_os().skip(1).collect();
-    if files.is_empty() || files.iter().any(|f| f.as_encoded_bytes().starts_with(b"-")) {
-        eprintln!("usage: playstats RUN_FILE...");
-        return ExitCode::from(2);
+    let mut files = Vec::new();
+    let mut flags_done = false;
+    for arg in std::env::args_os().skip(1) {
+        if !flags_done {
+            if arg == "--" {
+                flags_done = true;
+                continue;
+            }
+            if arg.as_encoded_bytes().starts_with(b"-") {
+                return usage();
+            }
+        }
+        files.push(arg);
+    }
+    if files.is_empty() {
+        return usage();
     }
     let mut tracks = TrackCache::new();
     let mut totals: BTreeMap<Kind, Totals> = BTreeMap::new();
