@@ -146,6 +146,7 @@ fn main() {
     while let Some(flag) = args.next() {
         let mut num = || -> u64 {
             args.next()
+                .filter(|v| !v.is_empty() && v.bytes().all(|b| b.is_ascii_digit()))
                 .and_then(|v| v.parse().ok())
                 .unwrap_or_else(|| usage(&format!("{flag} wants a number")))
         };

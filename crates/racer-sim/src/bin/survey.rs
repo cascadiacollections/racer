@@ -70,6 +70,7 @@ fn main() {
             "--seeds" => {
                 seeds = args
                     .next()
+                    .filter(|v| !v.is_empty() && v.bytes().all(|b| b.is_ascii_digit()))
                     .and_then(|v| v.parse().ok())
                     .unwrap_or_else(|| usage("--seeds wants a number"));
             }

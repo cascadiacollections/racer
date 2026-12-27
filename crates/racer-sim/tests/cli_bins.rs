@@ -124,3 +124,70 @@ fn determinism_rejects_malformed_expect_digests() {
         assert!(stdout.is_empty(), "bad {bad:?} printed output:\n{stdout}");
     }
 }
+
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "spawns the batch, survey, and trackviz bins; Miri cannot run subprocesses"
+)]
+fn batch_survey_and_trackviz_reject_signed_numeric_flags() {
+    for (bin, args, expected_err) in [
+        (
+            env!("CARGO_BIN_EXE_batch"),
+            &["--seeds", "+1", "--bogus"][..],
+            "--seeds wants a number",
+        ),
+        (
+            env!("CARGO_BIN_EXE_batch"),
+            &["--k", "+2", "--bogus"][..],
+            "--k wants a number",
+        ),
+        (
+            env!("CARGO_BIN_EXE_batch"),
+            &["--threads", "+1", "--bogus"][..],
+            "--threads wants a number",
+        ),
+        (
+            env!("CARGO_BIN_EXE_survey"),
+            &["draws", "--seeds", "+1", "--bogus"][..],
+            "--seeds wants a number",
+        ),
+        (
+            env!("CARGO_BIN_EXE_trackviz"),
+            &["--seed", "+1", "--bogus"][..],
+            "bad --seed",
+        ),
+        (
+            env!("CARGO_BIN_EXE_trackviz"),
+            &["--index", "+1", "--bogus"][..],
+            "bad --index",
+        ),
+        (
+            env!("CARGO_BIN_EXE_trackviz"),
+            &["--branch", "+1", "--bogus"][..],
+            "bad --branch",
+        ),
+        (
+            env!("CARGO_BIN_EXE_trackviz"),
+            &["--trials", "+1", "--bogus"][..],
+            "bad --trials",
+        ),
+    ] {
+        let out = Command::new(bin).args(args).output().unwrap();
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(
+            out.status.code(),
+            Some(2),
+            "bin {bin} args {args:?}\nstdout:\n{stdout}\nstderr:\n{stderr}"
+        );
+        assert!(
+            stderr.contains(expected_err),
+            "bin {bin} args {args:?} stderr:\n{stderr}"
+        );
+        assert!(
+            stdout.is_empty(),
+            "bin {bin} args {args:?} printed output:\n{stdout}"
+        );
+    }
+}

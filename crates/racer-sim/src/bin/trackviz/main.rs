@@ -298,14 +298,20 @@ fn main() {
         let mut value = || args.next().unwrap_or_else(|| usage("missing value"));
         let bad = || -> ! { usage(&format!("bad {flag}")) };
         let mut text = || value().into_string().unwrap_or_else(|_| bad());
+        let uint = |raw: String| -> String {
+            if raw.is_empty() || !raw.bytes().all(|b| b.is_ascii_digit()) {
+                bad();
+            }
+            raw
+        };
         match flag {
             "--fixture" => fixture_name = Some(text()),
-            "--seed" => seed = Some(text().parse().unwrap_or_else(|_| bad())),
-            "--index" => index = text().parse().unwrap_or_else(|_| bad()),
-            "--branch" => branch = text().parse().unwrap_or_else(|_| bad()),
+            "--seed" => seed = Some(uint(text()).parse().unwrap_or_else(|_| bad())),
+            "--index" => index = uint(text()).parse().unwrap_or_else(|_| bad()),
+            "--branch" => branch = uint(text()).parse().unwrap_or_else(|_| bad()),
             "--ascii" => ascii = true,
             "--png" => png = Some(PathBuf::from(value())),
-            "--trials" => trials = text().parse().unwrap_or_else(|_| bad()),
+            "--trials" => trials = uint(text()).parse().unwrap_or_else(|_| bad()),
             other => usage(&format!("unknown flag {other}")),
         }
     }
