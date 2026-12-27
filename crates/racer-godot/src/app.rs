@@ -2052,6 +2052,14 @@ impl Game {
     /// daily seed later). The same seed is the same tracks, so whatever was
     /// already built is used at once.
     pub fn start_seed(&mut self, seed: u64, demo: bool) {
+        if self.road_refused((seed, 0, 0)) {
+            // Already refused once. Asking again would not be asked: the
+            // builder has the key, and the answer does not change.
+            self.seed = seed;
+            self.go_to_title();
+            self.road_note = Some("COULD NOT PROVE THIS ROAD".into());
+            return;
+        }
         self.save_note = None;
         self.resumed = false;
         if !demo {
@@ -2059,13 +2067,6 @@ impl Game {
         }
         self.seed = seed;
         self.forget_tracks(seed);
-        if self.road_refused((seed, 0, 0)) {
-            // Already refused once. Asking again would not be asked: the
-            // builder has the key, and the answer does not change.
-            self.mode = Mode::Building;
-            self.refuse_road((seed, 0, 0));
-            return;
-        }
         self.road_note = None;
         self.request((seed, 0, 0));
         self.mode = Mode::Building;
@@ -4032,6 +4033,47 @@ mod tests {
         assert_eq!(g.road_note, None);
         g.start_daily(20_744);
         assert_eq!(g.road_note.as_deref(), Some("COULD NOT PROVE THIS ROAD"));
+    }
+
+    #[test]
+    fn starting_an_already_refused_daily_keeps_saved_resume_and_save_note() {
+        let mut g = Game::new(Box::new(RefusesOnce::default()));
+        let mut cache = TrackCache::new();
+        let mut run = RunState::new(5, &mut cache).expect("proves");
+        for _ in 0..60 {
+            run.step(racer_sim::input::Input::NEUTRAL);
+        }
+        let checkpoint =
+            crate::progress::Checkpoint::capture(&run, 0, None, None, Tier::Full).unwrap();
+        g.offer_resume(checkpoint.clone());
+        g.note_damaged_save();
+        assert!(g.has_resume());
+        assert!(g.save_note.is_some());
+
+        let i = Intents {
+            window: (1080, 2400),
+            today: Some(20_744),
+            ..Intents::default()
+        };
+        g.tick(1.0 / 60.0, &i);
+        g.tick(1.0 / 60.0, &i);
+        assert!(g.road_refused((daily::daily_seed(20_744), 0, 0)));
+
+        g.start_daily(20_744);
+        let fx = std::mem::take(&mut g.fx);
+        assert_eq!(g.mode, Mode::Title);
+        assert_eq!(g.road_note.as_deref(), Some("COULD NOT PROVE THIS ROAD"));
+        assert!(g.has_resume(), "refused daily must not discard checkpoint");
+        assert_eq!(g.resume.as_ref(), Some(&checkpoint));
+        assert!(
+            !fx.contains(&Effect::ClearProgress),
+            "refused daily must not emit ClearProgress"
+        );
+        assert_eq!(
+            g.save_note.as_deref(),
+            Some("SAVED DATA KEPT ASIDE"),
+            "refused daily must not clear save_note"
+        );
     }
 
     #[test]
