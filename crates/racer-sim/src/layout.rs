@@ -722,7 +722,7 @@ impl Provenance {
     pub fn parse(text: &str) -> Option<Provenance> {
         let mut t = text.trim().strip_prefix("fork:")?.split(':');
         let seed = t.next()?.strip_prefix("0x")?;
-        if seed.len() != 16 {
+        if seed.len() != 16 || !seed.bytes().all(|b| b.is_ascii_hexdigit()) {
             return None;
         }
         let p = Provenance {

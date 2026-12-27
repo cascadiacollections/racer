@@ -556,6 +556,7 @@ fn layout_files_and_provenance_read_back() {
     assert_eq!(Provenance::parse(&text), Some(p));
     for bad in [
         "fork:0xdeadbeef:3:1:e1",
+        "fork:0x+0000000deadbeef:3:1:e1",
         "fork:0x00000000deadbeef:3:1",
         "seed:1",
     ] {
