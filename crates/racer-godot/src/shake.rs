@@ -72,7 +72,7 @@ impl Detector {
             0.016
         };
         self.time += dt;
-        if !sample.iter().all(|v| v.is_finite()) {
+        if !sample.iter().all(|v| v.is_finite()) || !magnitude(sample).is_finite() {
             return false;
         }
         if !self.primed {
@@ -83,15 +83,20 @@ impl Detector {
             return false;
         }
         let alpha = dt / (GRAVITY_TAU + dt);
-        for (g, s) in self.gravity.iter_mut().zip(sample) {
+        let mut next_gravity = self.gravity;
+        for (g, s) in next_gravity.iter_mut().zip(sample) {
             *g += alpha * (s - *g);
         }
         let linear = [
-            sample[0] - self.gravity[0],
-            sample[1] - self.gravity[1],
-            sample[2] - self.gravity[2],
+            sample[0] - next_gravity[0],
+            sample[1] - next_gravity[1],
+            sample[2] - next_gravity[2],
         ];
-        let mag = (linear[0] * linear[0] + linear[1] * linear[1] + linear[2] * linear[2]).sqrt();
+        let mag = magnitude(linear);
+        if !next_gravity.iter().all(|v| v.is_finite()) || !mag.is_finite() {
+            return false;
+        }
+        self.gravity = next_gravity;
         if self.in_peak {
             if mag < RELEASE {
                 self.in_peak = false;
@@ -144,6 +149,10 @@ impl Detector {
         }
         self.reversal_len = keep;
     }
+}
+
+fn magnitude(v: [f32; 3]) -> f32 {
+    (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt()
 }
 
 fn dot(a: [f32; 3], b: [f32; 3]) -> f32 {
@@ -280,5 +289,21 @@ mod tests {
             d.feed([22.0, -9.81, 0.0], DT),
             "fresh 3-reversal shake should trigger even after an earlier bump"
         );
+    }
+
+    #[test]
+    fn huge_finite_sample_does_not_disable_future_shakes() {
+        // After priming with opposite-signed resting gravity, f32::MAX overflows
+        // gravity updates and linear magnitude to inf/NaN unless rejected.
+        let mut d = Detector::new();
+        feed_n(&mut d, REST, 10);
+        assert!(!d.feed([0.0, f32::MAX, 0.0], DT));
+        assert!(shake_once(&mut d), "shake after f32::MAX spike");
+
+        // A huge finite first sample must not poison the initial gravity estimate.
+        let mut unprimed = Detector::new();
+        assert!(!unprimed.feed([f32::MAX, 0.0, 0.0], DT));
+        feed_n(&mut unprimed, REST, 10);
+        assert!(shake_once(&mut unprimed), "shake after unprimed f32::MAX");
     }
 }
