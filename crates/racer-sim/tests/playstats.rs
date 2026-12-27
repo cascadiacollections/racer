@@ -224,6 +224,77 @@ fn playstats_rejects_missing_files_and_unknown_flags() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "writes temp files and spawns the playstats bin")]
+fn playstats_preserves_fractional_ticks_in_the_mean_margin() {
+    use racer_sim::input::Input;
+    use racer_sim::layout::{Layout, Proof, CUSTOM_LOADOUT};
+    use racer_sim::track::Segment;
+
+    let mut layout = Layout {
+        name: "MARGIN".into(),
+        segments: vec![Segment::default(); 140],
+        checkpoints: vec![130],
+        ..Layout::default()
+    };
+    let drive = |layout: &Layout| {
+        let track = Arc::new(layout.raced_track().unwrap());
+        let mut run = RunState::single(layout.hash(), track, CUSTOM_LOADOUT);
+        while run.phase() == RunPhase::Racing {
+            run.step(Input::NEUTRAL);
+        }
+        assert_eq!(run.phase(), RunPhase::Won);
+        run
+    };
+    let finish_ticks = drive(&layout).results()[0].ticks;
+    let dir = std::env::temp_dir().join(format!("racer-playstats-mean-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let paths = [0, 9].map(|margin| {
+        layout.proof = Some(Proof {
+            allot_ticks: vec![finish_ticks + margin],
+            epoch: racer_sim::SIM_EPOCH,
+            stamp: 0,
+        });
+        let run = drive(&layout);
+        assert_eq!(run.results()[0].margin, margin);
+        let path = dir.join(format!("run-{margin}.txt"));
+        std::fs::write(
+            &path,
+            encode_run(&RunFile {
+                epoch: racer_sim::SIM_EPOCH,
+                ending: Ending::Won,
+                replay: Replay::of(&run),
+                layout: Some(layout.to_code().unwrap()),
+                daily: None,
+            }),
+        )
+        .unwrap();
+        path
+    });
+    let out = Command::new(env!("CARGO_BIN_EXE_playstats"))
+        .args(paths)
+        .output()
+        .unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        out.status.success(),
+        "{text}\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let summary = text
+        .lines()
+        .find(|l| l.trim_start().starts_with("custom "))
+        .unwrap_or_else(|| panic!("missing custom summary row:\n{text}"));
+    // 4.5 ticks at 120 Hz is 0.0375 s, which displays as 0.04 s.
+    assert_eq!(
+        summary.split_whitespace().nth(4),
+        Some("0.04s"),
+        "{summary}"
+    );
+}
+
+#[test]
 #[cfg_attr(
     miri,
     ignore = "writes temp files and spawns the playstats bin; Miri cannot run filesystem or subprocess tests"

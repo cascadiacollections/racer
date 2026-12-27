@@ -92,6 +92,10 @@ fn secs(ticks: u32) -> f64 {
     ticks as f64 / TICKS_PER_SEC as f64
 }
 
+fn mean_secs(total_ticks: u64, tracks: u32) -> f64 {
+    total_ticks as f64 / (f64::from(tracks) * f64::from(TICKS_PER_SEC))
+}
+
 /// The human-like bot's holdout trials on `track` with `loadout`; `key`
 /// picks its noise.
 fn bot_on(track: &Arc<Track>, key: u64, loadout: Loadout) -> Bot {
@@ -326,9 +330,9 @@ fn main() -> ExitCode {
             t.tracks,
             100.0 * t.player_fails as f64 / t.tracks as f64,
             t.player_spins as f64 / t.tracks as f64,
-            secs((t.player_margin / t.tracks as u64) as u32),
+            mean_secs(t.player_margin, t.tracks),
             100.0 * t.bot_fails as f64 / t.bot_runs as f64,
-            secs((t.bot_margin / t.tracks as u64) as u32),
+            mean_secs(t.bot_margin, t.tracks),
         );
     }
     ExitCode::SUCCESS
