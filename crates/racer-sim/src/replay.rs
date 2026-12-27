@@ -407,12 +407,7 @@ pub fn decode_run(text: &str) -> Result<RunFile, RunFileError> {
         "quit" => Ending::Quit,
         _ => return Err(RunFileError::Field("ending")),
     };
-    let seed = field("seed")?;
-    let run_seed = seed
-        .strip_prefix("0x")
-        .filter(|h| !h.is_empty() && h.bytes().all(|b| b.is_ascii_hexdigit()))
-        .and_then(|h| u64::from_str_radix(h, 16).ok())
-        .ok_or(RunFileError::Field("seed"))?;
+    let run_seed = parse_hex_u64(field("seed")?).ok_or(RunFileError::Field("seed"))?;
     let layout = match version {
         1 => None,
         _ => {
@@ -547,9 +542,20 @@ pub fn decode_log(text: &str) -> Result<Vec<Event>, LogError> {
 }
 
 /// Parse a number only if it is written exactly as `Display` writes it.
-fn canonical<T: core::str::FromStr + ToString>(s: &str) -> Option<T> {
+pub(crate) fn canonical<T: core::str::FromStr + ToString>(s: &str) -> Option<T> {
     let v: T = s.parse().ok()?;
     (v.to_string() == s).then_some(v)
+}
+
+/// Parse a `0x`-prefixed hex `u64`, rejecting signs, empty values, and
+/// non-hex characters. Leading zeros are allowed because writers emit
+/// fixed-width `{:#018x}`.
+pub(crate) fn parse_hex_u64(s: &str) -> Option<u64> {
+    let hex = s.strip_prefix("0x")?;
+    if hex.is_empty() || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    u64::from_str_radix(hex, 16).ok()
 }
 
 #[cfg(test)]
