@@ -129,6 +129,11 @@ fn usage(msg: &str) -> ! {
     std::process::exit(2);
 }
 
+fn canonical<T: std::str::FromStr + ToString>(s: &str) -> Option<T> {
+    let v: T = s.parse().ok()?;
+    (v.to_string() == s).then_some(v)
+}
+
 /// min, mean, max of a list.
 fn spread(xs: &[f64]) -> (f64, f64, f64) {
     let min = xs.iter().copied().fold(f64::INFINITY, f64::min);
@@ -146,7 +151,7 @@ fn main() {
     while let Some(flag) = args.next() {
         let mut num = || -> u64 {
             args.next()
-                .and_then(|v| v.parse().ok())
+                .and_then(|v| canonical(v))
                 .unwrap_or_else(|| usage(&format!("{flag} wants a number")))
         };
         match flag.as_str() {

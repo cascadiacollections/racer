@@ -65,6 +65,11 @@ fn usage(msg: &str) -> ! {
     std::process::exit(2);
 }
 
+fn canonical<T: std::str::FromStr + ToString>(s: &str) -> Option<T> {
+    let v: T = s.parse().ok()?;
+    (v.to_string() == s).then_some(v)
+}
+
 const W: i32 = 1000;
 const MAP_H: i32 = 640;
 const SPEED_H: i32 = 200;
@@ -300,12 +305,12 @@ fn main() {
         let mut text = || value().into_string().unwrap_or_else(|_| bad());
         match flag {
             "--fixture" => fixture_name = Some(text()),
-            "--seed" => seed = Some(text().parse().unwrap_or_else(|_| bad())),
-            "--index" => index = Some(text().parse::<u32>().unwrap_or_else(|_| bad())),
-            "--branch" => branch = Some(text().parse::<u8>().unwrap_or_else(|_| bad())),
+            "--seed" => seed = Some(canonical(&text()).unwrap_or_else(|| bad())),
+            "--index" => index = Some(canonical::<u32>(&text()).unwrap_or_else(|| bad())),
+            "--branch" => branch = Some(canonical::<u8>(&text()).unwrap_or_else(|| bad())),
             "--ascii" => ascii = true,
             "--png" => png = Some(PathBuf::from(value())),
-            "--trials" => trials = text().parse().unwrap_or_else(|_| bad()),
+            "--trials" => trials = canonical(&text()).unwrap_or_else(|| bad()),
             other => usage(&format!("unknown flag {other}")),
         }
     }

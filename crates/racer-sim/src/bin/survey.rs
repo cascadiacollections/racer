@@ -51,6 +51,11 @@ fn usage(msg: &str) -> ! {
     std::process::exit(2);
 }
 
+fn canonical<T: std::str::FromStr + ToString>(s: &str) -> Option<T> {
+    let v: T = s.parse().ok()?;
+    (v.to_string() == s).then_some(v)
+}
+
 fn main() {
     let argv: Vec<String> = std::env::args().skip(1).collect();
     let mut args = argv.iter();
@@ -70,7 +75,7 @@ fn main() {
             "--seeds" => {
                 seeds = args
                     .next()
-                    .and_then(|v| v.parse().ok())
+                    .and_then(|v| canonical(v))
                     .unwrap_or_else(|| usage("--seeds wants a number"));
             }
             other => usage(&format!("unknown flag {other}")),

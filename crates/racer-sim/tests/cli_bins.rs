@@ -142,3 +142,73 @@ fn determinism_rejects_malformed_expect_digests() {
         assert!(stdout.is_empty(), "bad {bad:?} printed output:\n{stdout}");
     }
 }
+
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "spawns the batch, survey, and trackviz bins; Miri cannot run subprocesses"
+)]
+fn batch_survey_and_trackviz_reject_signed_or_non_canonical_numbers() {
+    // Trailing `--bogus` ensures unfixed builds fail immediately instead of
+    // running simulations when a malformed value is wrongly accepted.
+    for flag in ["--seeds", "--k", "--threads"] {
+        for bad in ["+1", "01", "+0", "00"] {
+            let out = Command::new(env!("CARGO_BIN_EXE_batch"))
+                .args([flag, bad, "--bogus"])
+                .output()
+                .unwrap();
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            assert_eq!(
+                out.status.code(),
+                Some(2),
+                "batch {flag} {bad}\nstdout:\n{stdout}\nstderr:\n{stderr}"
+            );
+            assert!(
+                stderr.contains(&format!("{flag} wants a number")),
+                "batch {flag} {bad} stderr:\n{stderr}"
+            );
+            assert!(stdout.is_empty(), "batch {flag} {bad} printed stdout");
+        }
+    }
+
+    for bad in ["+1", "01", "+0", "00"] {
+        let out = Command::new(env!("CARGO_BIN_EXE_survey"))
+            .args(["draws", "--seeds", bad, "--bogus"])
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(
+            out.status.code(),
+            Some(2),
+            "survey --seeds {bad}\nstdout:\n{stdout}\nstderr:\n{stderr}"
+        );
+        assert!(
+            stderr.contains("--seeds wants a number"),
+            "survey --seeds {bad} stderr:\n{stderr}"
+        );
+        assert!(stdout.is_empty(), "survey --seeds {bad} printed stdout");
+    }
+
+    for flag in ["--seed", "--index", "--branch", "--trials"] {
+        for bad in ["+1", "01", "+0", "00"] {
+            let out = Command::new(env!("CARGO_BIN_EXE_trackviz"))
+                .args([flag, bad, "--bogus"])
+                .output()
+                .unwrap();
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            assert_eq!(
+                out.status.code(),
+                Some(2),
+                "trackviz {flag} {bad}\nstdout:\n{stdout}\nstderr:\n{stderr}"
+            );
+            assert!(
+                stderr.contains(&format!("bad {flag}")),
+                "trackviz {flag} {bad} stderr:\n{stderr}"
+            );
+            assert!(stdout.is_empty(), "trackviz {flag} {bad} printed stdout");
+        }
+    }
+}
