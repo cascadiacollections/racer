@@ -418,6 +418,12 @@ fn version(header: &str) -> Option<u32> {
     }
 }
 
+fn parse_seed(s: &str) -> Option<u64> {
+    (s.len() == 18)
+        .then(|| crate::replay::parse_hex_u64(s))
+        .flatten()
+}
+
 /// One `g` line of a file of `version`: its epoch, key, mode and ghost. A
 /// version 1 line has no mode and is timed.
 fn decode_line(line: &str, version: u32) -> Option<(u32, TrackKey, Mode, Ghost)> {
@@ -425,10 +431,10 @@ fn decode_line(line: &str, version: u32) -> Option<(u32, TrackKey, Mode, Ghost)>
     if t.next()? != "g" {
         return None;
     }
-    let epoch = t.next()?.parse().ok()?;
-    let seed = u64::from_str_radix(t.next()?.strip_prefix("0x")?, 16).ok()?;
-    let index = t.next()?.parse().ok()?;
-    let branch: u8 = t.next()?.parse().ok()?;
+    let epoch = crate::replay::canonical(t.next()?)?;
+    let seed = parse_seed(t.next()?)?;
+    let index = crate::replay::canonical(t.next()?)?;
+    let branch: u8 = crate::replay::canonical(t.next()?)?;
     let mode = if version == 1 {
         Mode::Timed
     } else {
@@ -447,7 +453,7 @@ fn decode_line(line: &str, version: u32) -> Option<(u32, TrackKey, Mode, Ghost)>
             loadout = loadout.with(*u);
         }
     }
-    let ticks = t.next()?.parse().ok()?;
+    let ticks = crate::replay::canonical(t.next()?)?;
     let rest: Vec<&str> = t.collect();
     let log = decode_log(&rest.join(" ")).ok()?;
     if log.iter().any(|e| matches!(e, Event::Fork { .. })) {
@@ -1139,5 +1145,33 @@ mod tests {
         assert!(store.is_empty());
         assert_eq!(store.older_len(), 0);
         assert_eq!(store.encode(2), "racer-ghosts 2\n");
+    }
+
+    #[test]
+    fn signed_and_non_canonical_fields_are_damaged() {
+        let epoch = crate::SIM_EPOCH;
+        for line in [
+            format!("g +{epoch} 0x0000000000000001 0 0 timed 00000 900 v1"),
+            format!("g 0{epoch} 0x0000000000000001 0 0 timed 00000 900 v1"),
+            format!("g {epoch} 0x+000000000000001 0 0 timed 00000 900 v1"),
+            format!("g {epoch} 0x1 0 0 timed 00000 900 v1"),
+            format!("g {epoch} 0x0000000000000001 +0 0 timed 00000 900 v1"),
+            format!("g {epoch} 0x0000000000000001 00 0 timed 00000 900 v1"),
+            format!("g {epoch} 0x0000000000000001 0 +0 timed 00000 900 v1"),
+            format!("g {epoch} 0x0000000000000001 0 00 timed 00000 900 v1"),
+            format!("g {epoch} 0x0000000000000001 0 0 timed 00000 +900 v1"),
+            format!("g {epoch} 0x0000000000000001 0 0 timed 00000 0900 v1"),
+        ] {
+            let text = format!("racer-ghosts {GHOST_FILE}\n{line}\n");
+            assert_eq!(
+                GhostStore::classify(&text, epoch),
+                GhostText::Damaged,
+                "accepted: {line}"
+            );
+            assert!(
+                GhostStore::decode(&text, epoch).is_empty(),
+                "decoded: {line}"
+            );
+        }
     }
 }

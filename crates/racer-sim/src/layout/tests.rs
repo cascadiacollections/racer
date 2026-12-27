@@ -558,6 +558,13 @@ fn layout_files_and_provenance_read_back() {
         "fork:0xdeadbeef:3:1:e1",
         "fork:0x00000000deadbeef:3:1",
         "seed:1",
+        "fork:0x+0000000deadbeef:3:1:e1",
+        "fork:0x00000000deadbeef:+3:1:e1",
+        "fork:0x00000000deadbeef:03:1:e1",
+        "fork:0x00000000deadbeef:3:+1:e1",
+        "fork:0x00000000deadbeef:3:01:e1",
+        "fork:0x00000000deadbeef:3:1:e+1",
+        "fork:0x00000000deadbeef:3:1:e01",
     ] {
         assert_eq!(Provenance::parse(bad), None, "{bad}");
     }

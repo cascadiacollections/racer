@@ -721,15 +721,15 @@ impl Provenance {
     /// Read [`Provenance`]'s text form; `None` for anything else.
     pub fn parse(text: &str) -> Option<Provenance> {
         let mut t = text.trim().strip_prefix("fork:")?.split(':');
-        let seed = t.next()?.strip_prefix("0x")?;
-        if seed.len() != 16 {
+        let seed = t.next()?;
+        if seed.len() != 18 {
             return None;
         }
         let p = Provenance {
-            run_seed: u64::from_str_radix(seed, 16).ok()?,
-            index: t.next()?.parse().ok()?,
-            branch: t.next()?.parse().ok()?,
-            epoch: t.next()?.strip_prefix('e')?.parse().ok()?,
+            run_seed: crate::replay::parse_hex_u64(seed)?,
+            index: crate::replay::canonical(t.next()?)?,
+            branch: crate::replay::canonical(t.next()?)?,
+            epoch: crate::replay::canonical(t.next()?.strip_prefix('e')?)?,
         };
         t.next().is_none().then_some(p)
     }
