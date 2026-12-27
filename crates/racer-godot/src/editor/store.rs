@@ -287,10 +287,10 @@ fn parse_slot(line: &str) -> Option<Slot> {
         Some("origin") => Some(t.collect::<Vec<_>>().join(" ")).filter(|o| !o.is_empty()),
         Some(_) => return None,
     };
-    if !racer_sim::layout::CODE_PREFIXES
-        .iter()
-        .any(|p| code.starts_with(p))
-    {
+    if !racer_sim::layout::CODE_PREFIXES.iter().any(|p| {
+        code.get(..p.len())
+            .is_some_and(|pre| pre.eq_ignore_ascii_case(p))
+    }) {
         return None;
     }
     let layout = Layout::from_code(&code).ok();
@@ -591,5 +591,19 @@ mod tests {
         let code_at = good.find("code ").unwrap() + 5;
         let newer = format!("{}{}\n", &good[..code_at], newer_code(&a));
         assert_eq!(DraftFile::decode(Some(&newer)), DraftRead::Newer);
+    }
+
+    #[test]
+    fn slots_accept_lowercase_code_prefixes() {
+        let (a, b) = two();
+        let lower_proven = a.to_code().unwrap().to_ascii_lowercase();
+        let lower_draft = b.to_code().unwrap().to_ascii_lowercase();
+        let text = format!("racer-layouts 1\nslot 1 {lower_proven}\nslot 2 {lower_draft}\n");
+        let s = Slots::decode(Some(&text));
+        assert_eq!(s.slots().len(), 2, "{s:?}");
+        assert_eq!(s.get(1).unwrap().layout.as_ref(), Some(&a));
+        assert_eq!(s.get(2).unwrap().layout.as_ref(), Some(&b));
+        assert!(s.editable(1) && s.editable(2));
+        assert!(s.kept.is_empty());
     }
 }
