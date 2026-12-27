@@ -48,8 +48,8 @@ jobs:
         run: python3 tools/gen_rattle_codec.py --check
       # Composite action: installs the pinned rattleup toolchain, builds
       # the rustc harness and proved rattle, and fails on digest drift.
-      # Pinned to the v1.0.2 commit. Linux x86-64 only, matching the action.
-      - uses: KevinTCoughlin/rattle-action@8456c59021f6dc8d04299fbff9bc0c269921905f # v1.0.2
+      # Pinned to the v1.0.3 commit. Linux x86-64 only, matching the action.
+      - uses: KevinTCoughlin/rattle-action@fe24aa41a14937ade0797523829d7bc29f02fefa # v1.0.3
         with:
           crate: verify/rattle-codec
           rustc-crate: verify/rattle-codec/rustc-harness
