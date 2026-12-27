@@ -426,7 +426,11 @@ fn decode_line(line: &str, version: u32) -> Option<(u32, TrackKey, Mode, Ghost)>
         return None;
     }
     let epoch = t.next()?.parse().ok()?;
-    let seed = u64::from_str_radix(t.next()?.strip_prefix("0x")?, 16).ok()?;
+    let seed = t
+        .next()?
+        .strip_prefix("0x")
+        .filter(|h| !h.is_empty() && h.bytes().all(|b| b.is_ascii_hexdigit()))
+        .and_then(|h| u64::from_str_radix(h, 16).ok())?;
     let index = t.next()?.parse().ok()?;
     let branch: u8 = t.next()?.parse().ok()?;
     let mode = if version == 1 {
@@ -721,6 +725,7 @@ mod tests {
             "garbage line",
             "g 1 0x1 0 0 timed 00000 10",           // no log
             "g 1 12 0 0 timed 00000 10 v1",         // seed not hex
+            "g 1 0x+1 0 0 timed 00000 10 v1",       // signed seed
             "g 1 0x1 0 2 timed 00000 10 v1",        // no third road
             "g 1 0x1 0 0 timed 0000 10 v1",         // short loadout
             "g 1 0x1 0 0 timed 0a000 10 v1",        // not a digit

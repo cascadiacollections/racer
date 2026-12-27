@@ -412,6 +412,7 @@ pub fn decode_run(text: &str) -> Result<RunFile, RunFileError> {
     let seed = field("seed")?;
     let run_seed = seed
         .strip_prefix("0x")
+        .filter(|h| !h.is_empty() && h.bytes().all(|b| b.is_ascii_hexdigit()))
         .and_then(|h| u64::from_str_radix(h, 16).ok())
         .ok_or(RunFileError::Field("seed"))?;
     let layout = match version {
@@ -747,6 +748,10 @@ mod tests {
         );
         assert_eq!(
             decode_run("racer-run 1\nepoch 1\nending won\nseed 12\n"),
+            Err(RunFileError::Field("seed"))
+        );
+        assert_eq!(
+            decode_run("racer-run 1\nepoch 1\nending won\nseed 0x+1\nlog v9\n"),
             Err(RunFileError::Field("seed"))
         );
         assert!(matches!(
