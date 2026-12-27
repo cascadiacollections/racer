@@ -47,6 +47,37 @@ fn survey_rejects_zero_seeds_instead_of_panicking() {
     assert!(out.stdout.is_empty(), "survey printed output for 0 seeds");
 }
 
+#[test]
+// Apple filesystems can reject non-UTF-8 filenames.
+#[cfg(all(unix, not(target_vendor = "apple"), not(miri)))]
+fn layout_commands_read_non_utf8_paths() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+
+    let dir = std::env::temp_dir().join(format!("racer-layout-path-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let file = OsStr::from_bytes(b"-layout-\xff.txt");
+    let code = bundled::layouts().remove(0).to_code().unwrap();
+    std::fs::write(dir.join(file), &code).unwrap();
+    let outputs = ["check", "show", "prove"].map(|sub| {
+        Command::new(env!("CARGO_BIN_EXE_layout"))
+            .current_dir(&dir)
+            .args([sub, "--"])
+            .arg(file)
+            .output()
+            .unwrap()
+    });
+    std::fs::remove_dir_all(&dir).unwrap();
+
+    for (sub, out) in ["check", "show", "prove"].into_iter().zip(outputs) {
+        assert!(
+            out.status.success(),
+            "{sub}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+}
+
 /// After an epoch bump every course reads `Stale` and re-proves; whether its
 /// timers moved is the question. A stale or bad stamp on unchanged timers
 /// is "same timers", not "other timers", and still fails the check.

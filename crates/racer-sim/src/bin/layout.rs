@@ -37,6 +37,7 @@
 //! A `<code|file>` is a path if one exists, otherwise the text itself.
 //! Exit status 2 on a bad flag.
 
+use std::ffi::{OsStr, OsString};
 use std::time::Instant;
 
 use racer_sim::layout::{fork, Layout, LayoutFile, ProveError, Standing, Verified, RULES};
@@ -65,14 +66,12 @@ fn parse_u64(s: &str) -> u64 {
     v.unwrap_or_else(|_| usage(&format!("not a number: {s}")))
 }
 
-/// The text of `arg`: a file's contents if it names one, else itself.
-fn read(arg: &str) -> String {
-    std::fs::read_to_string(arg).unwrap_or_else(|_| arg.to_string())
-}
-
-/// A layout file from `arg`, decoded.
-fn load(arg: &str) -> Result<(Layout, LayoutFile), String> {
-    let text = read(arg);
+/// A layout file from a native path or an inline UTF-8 code, decoded.
+fn load(arg: &OsStr) -> Result<(Layout, LayoutFile), String> {
+    let text = match std::fs::read_to_string(arg) {
+        Ok(text) => text,
+        Err(e) => arg.to_str().ok_or_else(|| e.to_string())?.to_owned(),
+    };
     let file = LayoutFile::parse(&text).ok_or("no RL or RD code found")?;
     let layout = Layout::from_code(&file.code).map_err(|e| e.to_string())?;
     Ok((layout, file))
@@ -199,37 +198,44 @@ fn export(args: &[String]) {
     );
 }
 
-fn prove(args: &[String]) {
+fn utf8(arg: &OsStr) -> &str {
+    arg.to_str()
+        .unwrap_or_else(|| usage("expected a UTF-8 argument"))
+}
+
+fn reject_unknown_flag(arg: &OsStr) {
+    if arg.as_encoded_bytes().starts_with(b"-") {
+        usage(&format!("unknown flag {}", arg.to_string_lossy()));
+    }
+}
+
+fn prove(args: &[OsString]) {
     let (mut src, mut name, mut flags_done) = (None, None, false);
     let mut it = args.iter();
     while let Some(a) = it.next() {
         if !flags_done {
-            match a.as_str() {
-                "--" => {
+            match a.to_str() {
+                Some("--") => {
                     flags_done = true;
                     continue;
                 }
-                "--name" => {
-                    name = Some(
-                        it.next()
-                            .unwrap_or_else(|| usage("missing value"))
-                            .to_ascii_uppercase(),
-                    );
+                Some("--name") => {
+                    let value = it.next().unwrap_or_else(|| usage("missing value"));
+                    name = Some(utf8(value).to_ascii_uppercase());
                     continue;
                 }
-                other if other.starts_with('-') => usage(&format!("unknown flag {other}")),
-                _ => {}
+                _ => reject_unknown_flag(a),
             }
         }
         if src.is_none() {
-            src = Some(a.to_string());
+            src = Some(a);
         } else {
-            usage(&format!("unexpected {a}"));
+            usage(&format!("unexpected {}", a.to_string_lossy()));
         }
     }
     let src = src.unwrap_or_else(|| usage("prove what?"));
-    let (mut layout, file) = load(&src).unwrap_or_else(|e| {
-        eprintln!("{src}: {e}");
+    let (mut layout, file) = load(src).unwrap_or_else(|e| {
+        eprintln!("{}: {e}", src.to_string_lossy());
         std::process::exit(1)
     });
     if let Some(n) = name {
@@ -262,7 +268,7 @@ fn prove(args: &[String]) {
     }
 }
 
-fn show(args: &[String]) {
+fn show(args: &[OsString]) {
     let (mut src, mut flags_done) = (None, false);
     for a in args {
         if !flags_done {
@@ -270,19 +276,17 @@ fn show(args: &[String]) {
                 flags_done = true;
                 continue;
             }
-            if a.starts_with('-') {
-                usage(&format!("unknown flag {a}"));
-            }
+            reject_unknown_flag(a);
         }
         if src.is_none() {
-            src = Some(a.as_str());
+            src = Some(a);
         } else {
             usage("show one layout");
         }
     }
     let src = src.unwrap_or_else(|| usage("show one layout"));
     let (layout, file) = load(src).unwrap_or_else(|e| {
-        eprintln!("{src}: {e}");
+        eprintln!("{}: {e}", src.to_string_lossy());
         std::process::exit(1)
     });
     println!("{}", summary(&layout));
@@ -299,22 +303,21 @@ fn show(args: &[String]) {
     }
 }
 
-fn check_all(args: &[String]) {
+fn check_all(args: &[OsString]) {
     let (mut verify, mut flags_done) = (false, false);
-    let mut files: Vec<&String> = Vec::new();
+    let mut files = Vec::new();
     for a in args {
         if !flags_done {
-            match a.as_str() {
-                "--" => {
+            match a.to_str() {
+                Some("--") => {
                     flags_done = true;
                     continue;
                 }
-                "--verify" => {
+                Some("--verify") => {
                     verify = true;
                     continue;
                 }
-                other if other.starts_with('-') => usage(&format!("unknown flag {other}")),
-                _ => {}
+                _ => reject_unknown_flag(a),
             }
         }
         files.push(a);
@@ -323,8 +326,9 @@ fn check_all(args: &[String]) {
         usage("check what?");
     }
     let mut bad = 0;
-    for src in files {
-        let (layout, _) = match load(src) {
+    for arg in files {
+        let src = arg.to_string_lossy();
+        let (layout, _) = match load(arg) {
             Ok(l) => l,
             Err(e) => {
                 println!("{src}: {e}");
@@ -516,19 +520,24 @@ fn bundled() {
 }
 
 fn main() {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
     let Some((cmd, rest)) = args.split_first() else {
         usage("which command?")
     };
-    match cmd.as_str() {
-        "export" => export(rest),
+    let text_args = || {
+        rest.iter()
+            .map(|arg| utf8(arg).to_owned())
+            .collect::<Vec<_>>()
+    };
+    match utf8(cmd) {
+        "export" => export(&text_args()),
         "prove" => prove(rest),
         "show" => show(rest),
         "check" => check_all(rest),
-        "survey" => survey(rest),
+        "survey" => survey(&text_args()),
         "bundled" => {
             if let Some(arg) = rest.first() {
-                usage(&format!("unexpected {arg}"));
+                usage(&format!("unexpected {}", arg.to_string_lossy()));
             }
             bundled()
         }
