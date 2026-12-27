@@ -203,3 +203,39 @@ fn prove_show_and_check_reject_unknown_flags() {
         String::from_utf8_lossy(&out.stderr)
     );
 }
+
+#[test]
+#[cfg_attr(miri, ignore = "spawns the layout bin; Miri cannot run subprocesses")]
+fn export_and_survey_reject_signed_or_malformed_numbers() {
+    for args in [
+        vec!["export", "--seed", "0x+1"],
+        vec!["export", "--seed", "+1"],
+        vec!["export", "--seed", "0x"],
+        vec!["export", "--seed", ""],
+        vec!["export", "--seed", "1", "--index", "+1"],
+        vec!["export", "--seed", "1", "--index", "0x+0"],
+        vec!["export", "--seed", "1", "--branch", "+1"],
+        vec!["export", "--seed", "1", "--branch", "0x+0"],
+        vec!["survey", "--seeds", "0x+1"],
+        vec!["survey", "--seeds", "+1"],
+        vec!["survey", "--seeds", "0x"],
+        vec!["survey", "--seeds", ""],
+    ] {
+        let out = Command::new(env!("CARGO_BIN_EXE_layout"))
+            .args(&args)
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(
+            out.status.code(),
+            Some(2),
+            "args {args:?}\nstdout:\n{stdout}\nstderr:\n{stderr}"
+        );
+        assert!(
+            stderr.contains("not a number"),
+            "args {args:?} stderr:\n{stderr}"
+        );
+        assert!(stdout.is_empty(), "args {args:?} printed stdout:\n{stdout}");
+    }
+}

@@ -60,10 +60,14 @@ fn usage(msg: &str) -> ! {
 
 fn parse_u64(s: &str) -> u64 {
     let v = match s.strip_prefix("0x") {
-        Some(hex) => u64::from_str_radix(hex, 16),
-        None => s.parse(),
+        Some(hex) if !hex.is_empty() && hex.bytes().all(|b| b.is_ascii_hexdigit()) => {
+            u64::from_str_radix(hex, 16).ok()
+        }
+        Some(_) => None,
+        None if !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()) => s.parse().ok(),
+        None => None,
     };
-    v.unwrap_or_else(|_| usage(&format!("not a number: {s}")))
+    v.unwrap_or_else(|| usage(&format!("not a number: {s}")))
 }
 
 /// A layout file from a native path or an inline UTF-8 code, decoded.
