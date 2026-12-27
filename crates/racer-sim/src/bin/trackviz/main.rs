@@ -289,7 +289,7 @@ enum Source {
 
 fn main() {
     let (mut ascii, mut png, mut trials) = (false, None, 8u64);
-    let (mut seed, mut fixture_name, mut index, mut branch) = (None, None, 0u32, 0u8);
+    let (mut seed, mut fixture_name, mut index, mut branch) = (None, None, None, None);
     let mut args = std::env::args_os().skip(1);
     while let Some(flag) = args.next() {
         let flag = flag
@@ -301,8 +301,8 @@ fn main() {
         match flag {
             "--fixture" => fixture_name = Some(text()),
             "--seed" => seed = Some(text().parse().unwrap_or_else(|_| bad())),
-            "--index" => index = text().parse().unwrap_or_else(|_| bad()),
-            "--branch" => branch = text().parse().unwrap_or_else(|_| bad()),
+            "--index" => index = Some(text().parse::<u32>().unwrap_or_else(|_| bad())),
+            "--branch" => branch = Some(text().parse::<u8>().unwrap_or_else(|_| bad())),
             "--ascii" => ascii = true,
             "--png" => png = Some(PathBuf::from(value())),
             "--trials" => trials = text().parse().unwrap_or_else(|_| bad()),
@@ -312,6 +312,10 @@ fn main() {
     if trials == 0 {
         usage("--trials must be at least 1");
     }
+    if fixture_name.is_some() && (index.is_some() || branch.is_some()) {
+        usage("--index and --branch are only valid with --seed, not --fixture");
+    }
+    let (index, branch) = (index.unwrap_or(0), branch.unwrap_or(0));
     let source = match (seed, fixture_name) {
         (Some(seed), None) if index < TRACKS && branch < 2 && !(index == 0 && branch == 1) => {
             Source::Generated { seed, index, branch }

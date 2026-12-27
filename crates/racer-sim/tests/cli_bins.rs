@@ -25,6 +25,24 @@ fn trackviz_rejects_zero_trials_instead_of_panicking() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "spawns the trackviz bin; Miri cannot run subprocesses")]
+fn trackviz_rejects_generated_track_selectors_for_fixtures() {
+    for flag in ["--index", "--branch"] {
+        let out = Command::new(env!("CARGO_BIN_EXE_trackviz"))
+            .args(["--fixture", "drag_strip", flag, "0"])
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(2), "{flag}: {stderr}");
+        assert!(
+            stderr.contains(flag) && stderr.contains("--seed"),
+            "{stderr}"
+        );
+        assert!(out.stdout.is_empty(), "trackviz drew a fixture with {flag}");
+    }
+}
+
+#[test]
 // Apple filesystems can reject non-UTF-8 filenames.
 #[cfg(all(unix, not(target_vendor = "apple"), not(miri)))]
 fn trackviz_writes_png_to_non_utf8_path() {
