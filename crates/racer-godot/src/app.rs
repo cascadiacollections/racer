@@ -1360,7 +1360,15 @@ impl Game {
         }
         self.editor.tick(self.clock);
         for key in self.builder.refused() {
-            self.refuse_road(key);
+            // Defer returning to the title until the Building arm runs, so
+            // this frame's Back or confirm does not act on the unseen title
+            // (quitting or starting a new run).
+            if self.mode == Mode::Building && key == (self.seed, 0, 0) {
+                self.unproven.insert(key);
+                self.editor.fork_refused(key);
+            } else {
+                self.refuse_road(key);
+            }
         }
         for (key, track) in self.builder.poll() {
             self.cache.insert(key.0, key.1, key.2, track.clone());
@@ -1545,7 +1553,9 @@ impl Game {
                     self.try_finish_resume();
                 } else {
                     let key = (self.seed, 0, 0);
-                    if self.built(key) {
+                    if self.road_refused(key) {
+                        self.refuse_road(key);
+                    } else if self.built(key) {
                         let started = RunState::new(self.seed, &mut Delivered(&self.cache));
                         match started {
                             Ok(run) => {
@@ -3925,6 +3935,33 @@ mod tests {
         g.start_seed(7, false);
         assert_eq!(g.mode, Mode::Title);
         assert!(g.run.is_none());
+    }
+
+    #[test]
+    fn a_refused_first_track_does_not_leak_same_frame_input_to_title() {
+        // Confirm pressed on the exact frame the builder refuses the first
+        // track must return to the title with the refusal note, not start a
+        // new run on the unseen title screen.
+        let mut g = Game::new(Box::new(RefusesOnce::default()));
+        g.start_seed(7, false);
+        assert_eq!(g.mode, Mode::Building);
+        let fx = frame(&mut g, vec![Event::Key(K::Enter)], vec![]);
+        assert_eq!(g.mode, Mode::Title);
+        assert_eq!(g.seed, 7, "confirm must not start a new run");
+        assert_eq!(g.road_note.as_deref(), Some("COULD NOT PROVE THIS ROAD"));
+        assert!(!fx.iter().any(|e| matches!(e, Effect::Sound(Sfx::Click))));
+
+        // Back pressed on the exact frame the builder refuses the first track
+        // must return to the title rather than quitting the app.
+        let mut g = Game::new(Box::new(RefusesOnce::default()));
+        g.start_seed(7, false);
+        assert_eq!(g.mode, Mode::Building);
+        let fx = frame(&mut g, vec![Event::Back], vec![]);
+        assert_eq!(g.mode, Mode::Title);
+        assert!(
+            !fx.iter().any(|e| matches!(e, Effect::Quit)),
+            "Back on the building screen must not quit the app"
+        );
     }
 
     #[test]
