@@ -105,12 +105,7 @@ fn readable(text: &str) -> bool {
 
 /// `<tag> <n>`: the format number of a header line.
 fn header(line: Option<&str>, tag: &str) -> Option<u32> {
-    line?
-        .trim()
-        .strip_prefix(tag)?
-        .strip_prefix(' ')?
-        .parse()
-        .ok()
+    crate::persist::canonical(line?.trim().strip_prefix(tag)?.strip_prefix(' ')?)
 }
 
 impl Slots {
@@ -268,7 +263,7 @@ impl Slots {
 fn slot_number(line: &str) -> Option<u32> {
     let mut t = line.split_whitespace();
     (t.next()? == "slot").then_some(())?;
-    t.next()?.parse().ok()
+    crate::persist::canonical(t.next()?)
 }
 
 /// A `slot <n> <code> [origin <text>]` line.
@@ -277,7 +272,7 @@ fn parse_slot(line: &str) -> Option<Slot> {
     if t.next()? != "slot" {
         return None;
     }
-    let n: u32 = t.next()?.parse().ok()?;
+    let n: u32 = crate::persist::canonical(t.next()?)?;
     if !(1..=MAX_SLOTS).contains(&n) {
         return None;
     }
@@ -371,8 +366,8 @@ impl DraftFile {
         };
         let slot = match slot.as_str() {
             "-" => None,
-            n => match n.parse::<u32>() {
-                Ok(n) if (1..=MAX_SLOTS).contains(&n) => Some(n),
+            n => match crate::persist::canonical::<u32>(n) {
+                Some(n) if (1..=MAX_SLOTS).contains(&n) => Some(n),
                 _ => return DraftRead::Damaged,
             },
         };
@@ -591,5 +586,53 @@ mod tests {
         let code_at = good.find("code ").unwrap() + 5;
         let newer = format!("{}{}\n", &good[..code_at], newer_code(&a));
         assert_eq!(DraftFile::decode(Some(&newer)), DraftRead::Newer);
+    }
+
+    #[test]
+    fn signed_and_non_canonical_headers_and_slot_numbers_are_rejected() {
+        let (a, b) = two();
+        let code = a.to_code().unwrap();
+        for bad_header in [
+            format!("racer-layouts +1\nslot 1 {code}\n"),
+            format!("racer-layouts 01\nslot 1 {code}\n"),
+            format!("racer-layouts +2\nslot 1 {code}\n"),
+            format!("racer-layouts 02\nslot 1 {code}\n"),
+        ] {
+            let s = Slots::decode(Some(&bad_header));
+            assert!(s.writable, "falsely locked newer build: {bad_header}");
+            assert_eq!(s.note, Some("SAVED LAYOUTS DAMAGED: KEPT"), "{bad_header}");
+            assert!(s.slots().is_empty(), "{bad_header}");
+        }
+        for bad_slot in [
+            format!("racer-layouts 1\nslot +1 {code}\n"),
+            format!("racer-layouts 1\nslot 01 {code}\n"),
+        ] {
+            let s = Slots::decode(Some(&bad_slot));
+            assert!(s.slots().is_empty(), "accepted slot: {bad_slot}");
+            assert!(!s.taken(1), "falsely held slot 1: {bad_slot}");
+            let out = s.encode().unwrap();
+            assert!(out.contains(bad_slot.lines().nth(1).unwrap()), "{out}");
+        }
+        let good_draft = DraftFile {
+            layout: b,
+            slot: Some(3),
+            origin: None,
+        }
+        .encode()
+        .unwrap();
+        for bad_draft in [
+            good_draft.replace("racer-draft 1", "racer-draft +1"),
+            good_draft.replace("racer-draft 1", "racer-draft 01"),
+            good_draft.replace("racer-draft 1", "racer-draft +2"),
+            good_draft.replace("racer-draft 1", "racer-draft 02"),
+            good_draft.replace("slot 3", "slot +3"),
+            good_draft.replace("slot 3", "slot 03"),
+        ] {
+            assert_eq!(
+                DraftFile::decode(Some(&bad_draft)),
+                DraftRead::Damaged,
+                "accepted draft:\n{bad_draft}"
+            );
+        }
     }
 }
