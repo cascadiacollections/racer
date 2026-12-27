@@ -482,19 +482,19 @@ fn parse_line(line: &str) -> Parsed {
     let Some("s") = p.next() else {
         return Parsed::Bad;
     };
-    let Some(epoch) = p.next().and_then(|s| s.parse::<u32>().ok()) else {
+    let Some(epoch) = p.next().and_then(crate::persist::canonical::<u32>) else {
         return Parsed::Bad;
     };
     let Some(seed) = p.next().and_then(parse_seed) else {
         return Parsed::Bad;
     };
-    let Some(index) = p.next().and_then(|s| s.parse().ok()) else {
+    let Some(index) = p.next().and_then(crate::persist::canonical::<u32>) else {
         return Parsed::Bad;
     };
-    let Some(branch) = p.next().and_then(|s| s.parse().ok()) else {
+    let Some(branch) = p.next().and_then(crate::persist::canonical::<u8>) else {
         return Parsed::Bad;
     };
-    let Some(stars) = p.next().and_then(|s| s.parse::<u8>().ok()) else {
+    let Some(stars) = p.next().and_then(crate::persist::canonical::<u8>) else {
         return Parsed::Bad;
     };
     if p.next().is_some() || !(1..=3).contains(&stars) {
@@ -507,11 +507,10 @@ fn parse_line(line: &str) -> Parsed {
 }
 
 fn parse_seed(s: &str) -> Option<u64> {
-    let hex = s.strip_prefix("0x")?;
-    if hex.len() != 16 {
+    if s.len() != 18 {
         return None;
     }
-    u64::from_str_radix(hex, 16).ok()
+    crate::persist::parse_hex_u64(s)
 }
 
 #[cfg(test)]
@@ -773,5 +772,23 @@ mod tests {
             Book::classify(&format!("{HEADER}\n")),
             StarText::Clean(Book::default())
         );
+    }
+
+    #[test]
+    fn signed_and_non_canonical_fields_are_rejected() {
+        let epoch = racer_sim::SIM_EPOCH;
+        for bad in [
+            format!("{HEADER}\ns +{epoch} 0x0000000000000001 0 0 2\n"),
+            format!("{HEADER}\ns 0{epoch} 0x0000000000000001 0 0 2\n"),
+            format!("{HEADER}\ns {epoch} 0x+000000000000001 0 0 2\n"),
+            format!("{HEADER}\ns {epoch} 0x0000000000000001 +0 0 2\n"),
+            format!("{HEADER}\ns {epoch} 0x0000000000000001 00 0 2\n"),
+            format!("{HEADER}\ns {epoch} 0x0000000000000001 0 +0 2\n"),
+            format!("{HEADER}\ns {epoch} 0x0000000000000001 0 00 2\n"),
+            format!("{HEADER}\ns {epoch} 0x0000000000000001 0 0 +2\n"),
+            format!("{HEADER}\ns {epoch} 0x0000000000000001 0 0 02\n"),
+        ] {
+            assert_eq!(Book::classify(&bad), StarText::Damaged, "accepted: {bad}");
+        }
     }
 }

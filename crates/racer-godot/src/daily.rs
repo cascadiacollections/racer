@@ -112,19 +112,25 @@ impl DailyRecord {
         let [day, epoch, tries, cleared, ticks] = f[..] else {
             return DailyText::Damaged;
         };
-        let Ok(epoch) = epoch.parse::<u32>() else {
+        let Some(epoch) = crate::persist::canonical::<u32>(epoch) else {
             return DailyText::Damaged;
         };
         let best = match (cleared, ticks) {
             ("-", "-") => None,
             _ => {
-                let (Ok(cleared), Ok(ticks)) = (cleared.parse(), ticks.parse()) else {
+                let (Some(cleared), Some(ticks)) = (
+                    crate::persist::canonical::<u32>(cleared),
+                    crate::persist::canonical::<u32>(ticks),
+                ) else {
                     return DailyText::Damaged;
                 };
                 Some(Score { cleared, ticks })
             }
         };
-        let (Ok(day), Ok(tries)) = (day.parse(), tries.parse()) else {
+        let (Some(day), Some(tries)) = (
+            crate::persist::canonical::<u64>(day),
+            crate::persist::canonical::<u32>(tries),
+        ) else {
             return DailyText::Damaged;
         };
         if epoch != racer_sim::SIM_EPOCH {
@@ -303,6 +309,26 @@ mod tests {
         }
         let text = format!("racer-daily 1\n100 {other_epoch} 2 3 9000\n");
         assert_eq!(DailyRecord::classify(&text), DailyText::OtherEpoch);
+    }
+
+    #[test]
+    fn signed_and_non_canonical_fields_are_damaged() {
+        let epoch = racer_sim::SIM_EPOCH;
+        for fields in [
+            format!("+100 {epoch} 2 3 9000"),
+            format!("0100 {epoch} 2 3 9000"),
+            format!("100 +{epoch} 2 3 9000"),
+            format!("100 0{epoch} 2 3 9000"),
+            format!("100 {epoch} +2 3 9000"),
+            format!("100 {epoch} 02 3 9000"),
+            format!("100 {epoch} 2 +3 9000"),
+            format!("100 {epoch} 2 03 9000"),
+            format!("100 {epoch} 2 3 +9000"),
+            format!("100 {epoch} 2 3 09000"),
+        ] {
+            let text = format!("racer-daily 1\n{fields}\n");
+            assert_eq!(DailyRecord::classify(&text), DailyText::Damaged, "{fields}");
+        }
     }
 
     #[test]
