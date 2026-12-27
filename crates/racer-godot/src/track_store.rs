@@ -94,10 +94,10 @@ pub fn decode(key: Key, text: &str) -> Option<Track> {
     if field("epoch")? != want_epoch {
         return None;
     }
-    let digest = u64::from_str_radix(field("digest")?.strip_prefix("0x")?, 16).ok()?;
+    let digest = crate::persist::parse_hex_u64(field("digest")?)?;
     let allot = field("allot")?
         .split_whitespace()
-        .map(|a| a.parse::<u32>().ok())
+        .map(crate::persist::canonical::<u32>)
         .collect::<Option<Vec<u32>>>()?;
     let layout = Layout::from_code(field("code")?).ok()?;
     // Empty or zero allotments are not a calibration. Loading one would
@@ -347,6 +347,20 @@ mod tests {
         let other = text.replace(&digest, "0x0000000000000001\ndigest");
         assert!(decode(key, &other).is_none(), "another generator digest");
         assert!(decode(key, &text).is_some());
+    }
+
+    #[test]
+    fn signed_and_non_canonical_digest_or_allotments_are_rejected() {
+        let key = (1, 0, 0);
+        let mut t = racer_sim::track::fixtures::drag_strip();
+        t.set_allotments(vec![120]);
+        let good = encode(key, &t).unwrap();
+        let digest = format!("{:#018x}", track_hash(&t));
+        assert!(decode(key, &good).is_some());
+        assert!(decode(key, &good.replace("allot 120", "allot +120")).is_none());
+        assert!(decode(key, &good.replace("allot 120", "allot 0120")).is_none());
+        let signed_digest = good.replace(&digest, &format!("0x+{}", &digest[2..]));
+        assert!(decode(key, &signed_digest).is_none());
     }
 
     #[test]

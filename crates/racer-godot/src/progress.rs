@@ -195,22 +195,20 @@ pub fn read(text: &str) -> Read {
     let Some(HEADER) = lines.next() else {
         return Read::Aside;
     };
-    let Some(epoch) = field(&mut lines, "epoch").and_then(|s| s.parse().ok()) else {
+    let Some(epoch) = field(&mut lines, "epoch").and_then(crate::persist::canonical::<u32>) else {
         return Read::Aside;
     };
     if epoch != SIM_EPOCH {
         return Read::Aside;
     }
-    let Some(seed) = field(&mut lines, "seed")
-        .and_then(|s| s.strip_prefix("0x"))
-        .and_then(|s| u64::from_str_radix(s, 16).ok())
+    let Some(seed) = field(&mut lines, "seed").and_then(crate::persist::parse_hex_u64) else {
+        return Read::Aside;
+    };
+    let Some(attempt) = field(&mut lines, "attempt").and_then(crate::persist::canonical::<u32>)
     else {
         return Read::Aside;
     };
-    let Some(attempt) = field(&mut lines, "attempt").and_then(|s| s.parse().ok()) else {
-        return Read::Aside;
-    };
-    let Some(tick) = field(&mut lines, "tick").and_then(|s| s.parse().ok()) else {
+    let Some(tick) = field(&mut lines, "tick").and_then(crate::persist::canonical::<u32>) else {
         return Read::Aside;
     };
     let forking = match field(&mut lines, "where") {
@@ -220,7 +218,7 @@ pub fn read(text: &str) -> Read {
     };
     let daily = match field(&mut lines, "daily") {
         Some("-") => None,
-        Some(s) => match s.parse().ok() {
+        Some(s) => match crate::persist::canonical::<u64>(s) {
             Some(d) => Some(d),
             None => return Read::Aside,
         },
@@ -239,10 +237,7 @@ pub fn read(text: &str) -> Read {
     let Some(log) = field(&mut lines, "log").and_then(|s| decode_log(s).ok()) else {
         return Read::Aside;
     };
-    let Some(state) = field(&mut lines, "state")
-        .and_then(|s| s.strip_prefix("0x"))
-        .and_then(|s| u64::from_str_radix(s, 16).ok())
-    else {
+    let Some(state) = field(&mut lines, "state").and_then(crate::persist::parse_hex_u64) else {
         return Read::Aside;
     };
     if lines.any(|l| !l.trim().is_empty()) {
@@ -604,6 +599,37 @@ mod tests {
             .encode();
         text.push_str("extra\n");
         assert!(matches!(read(&text), Read::Aside));
+    }
+
+    #[test]
+    fn signed_and_non_canonical_numbers_are_not_a_checkpoint() {
+        let track = strip();
+        let mut run = RunState::new(crate::daily::daily_seed(20_744), &mut Same(track)).unwrap();
+        run.step(Input::NEUTRAL);
+        let good = Checkpoint::capture(&run, 1, Some(20_744), None, Tier::Full)
+            .unwrap()
+            .encode();
+        assert!(matches!(read(&good), Read::Checkpoint(_)));
+        let epoch = format!("epoch {SIM_EPOCH}\n");
+        let seed_line = good.lines().find(|l| l.starts_with("seed ")).unwrap();
+        let state_line = good.lines().find(|l| l.starts_with("state ")).unwrap();
+        let bad_cases = [
+            good.replace(&epoch, &format!("epoch +{SIM_EPOCH}\n")),
+            good.replace(&epoch, &format!("epoch 0{SIM_EPOCH}\n")),
+            good.replace(seed_line, "seed 0x+000000000000001"),
+            good.replace(seed_line, "seed 0x"),
+            good.replace("attempt 1\n", "attempt +1\n"),
+            good.replace("attempt 1\n", "attempt 01\n"),
+            good.replace("tick 1\n", "tick +1\n"),
+            good.replace("tick 1\n", "tick 01\n"),
+            good.replace("daily 20744\n", "daily +20744\n"),
+            good.replace("daily 20744\n", "daily 020744\n"),
+            good.replace(state_line, "state 0x+000000000000001"),
+            good.replace(state_line, "state 0x"),
+        ];
+        for bad in bad_cases {
+            assert_eq!(read(&bad), Read::Aside, "accepted:\n{bad}");
+        }
     }
 
     /// A mid-race checkpoint on the drag strip, `ticks` in, with the input

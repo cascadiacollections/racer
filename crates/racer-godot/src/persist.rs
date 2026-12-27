@@ -84,6 +84,24 @@ enum Read {
     Unreadable,
 }
 
+/// Parse a decimal integer only when written exactly as `Display` writes it
+/// (rejecting `+` signs and leading zeros such as `01`).
+pub(crate) fn canonical<T: std::str::FromStr + ToString>(s: &str) -> Option<T> {
+    let v: T = s.parse().ok()?;
+    (v.to_string() == s).then_some(v)
+}
+
+/// Parse a `0x`-prefixed hex `u64`, rejecting signs, empty values, and
+/// non-hex characters. Leading zeros are allowed because writers emit
+/// fixed-width `{:#018x}`.
+pub(crate) fn parse_hex_u64(s: &str) -> Option<u64> {
+    let hex = s.strip_prefix("0x")?;
+    if hex.is_empty() || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    u64::from_str_radix(hex, 16).ok()
+}
+
 /// Read `path` as UTF-8. A file that is there but is not text, or that
 /// cannot be read, is [`Read::Unreadable`] so a caller cannot mistake it
 /// for a missing file.
