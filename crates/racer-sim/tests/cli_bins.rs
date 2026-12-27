@@ -1,4 +1,4 @@
-//! Command-line argument validation of the `trackviz`, `batch`, and `survey` binaries.
+//! Command-line argument validation of the `trackviz`, `batch`, `survey`, and `determinism` binaries.
 
 use std::process::Command;
 
@@ -97,5 +97,30 @@ fn survey_rejects_zero_seeds_and_invalid_or_unknown_flags() {
             "args {args:?} stderr:\n{stderr}"
         );
         assert!(stdout.is_empty(), "args {args:?} printed output:\n{stdout}");
+    }
+}
+
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "spawns the determinism bin; Miri cannot run subprocesses"
+)]
+fn determinism_rejects_malformed_expect_digests() {
+    // Trailing `--stop` ensures unfixed builds fail immediately instead of
+    // running the full 200-run simulation when `--expect` wrongly accepts input.
+    for bad in ["0x0x1", "0x+1", "+1", "0x", ""] {
+        let out = Command::new(env!("CARGO_BIN_EXE_determinism"))
+            .args(["--expect", bad, "--stop"])
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(
+            out.status.code(),
+            Some(2),
+            "bad {bad:?}\nstdout:\n{stdout}\nstderr:\n{stderr}"
+        );
+        assert!(stderr.contains("--expect"), "bad {bad:?} stderr:\n{stderr}");
+        assert!(stdout.is_empty(), "bad {bad:?} printed output:\n{stdout}");
     }
 }

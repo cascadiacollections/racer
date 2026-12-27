@@ -95,7 +95,10 @@ fn main() {
         match flag.as_str() {
             "--expect" => {
                 let v = args.next().cloned().unwrap_or_default();
-                expect = u64::from_str_radix(v.trim_start_matches("0x"), 16).ok();
+                let hex = v.strip_prefix("0x").unwrap_or(&v);
+                expect = (!hex.is_empty() && hex.bytes().all(|b| b.is_ascii_hexdigit()))
+                    .then(|| u64::from_str_radix(hex, 16).ok())
+                    .flatten();
                 if expect.is_none() {
                     eprintln!("--expect wants a hex digest, got '{v}'");
                     std::process::exit(2);
