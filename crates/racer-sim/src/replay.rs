@@ -400,9 +400,7 @@ pub fn decode_run(text: &str) -> Result<RunFile, RunFileError> {
             .and_then(|l| l.strip_prefix(' '))
             .ok_or(RunFileError::Field(key))
     };
-    let epoch = field("epoch")?
-        .parse()
-        .map_err(|_| RunFileError::Field("epoch"))?;
+    let epoch = canonical::<u32>(field("epoch")?).ok_or(RunFileError::Field("epoch"))?;
     let ending = match field("ending")? {
         "won" => Ending::Won,
         "lost" => Ending::Lost,
@@ -412,6 +410,7 @@ pub fn decode_run(text: &str) -> Result<RunFile, RunFileError> {
     let seed = field("seed")?;
     let run_seed = seed
         .strip_prefix("0x")
+        .filter(|h| !h.is_empty() && h.bytes().all(|b| b.is_ascii_hexdigit()))
         .and_then(|h| u64::from_str_radix(h, 16).ok())
         .ok_or(RunFileError::Field("seed"))?;
     let layout = match version {
@@ -753,6 +752,22 @@ mod tests {
             decode_run("racer-run 1\nepoch 1\nending won\nseed 0x1\nlog v9\n"),
             Err(RunFileError::Log(_))
         ));
+        assert_eq!(
+            decode_run("racer-run 1\nepoch +1\nending won\nseed 0x1\nlog v1\n"),
+            Err(RunFileError::Field("epoch"))
+        );
+        assert_eq!(
+            decode_run("racer-run 1\nepoch 01\nending won\nseed 0x1\nlog v1\n"),
+            Err(RunFileError::Field("epoch"))
+        );
+        assert_eq!(
+            decode_run("racer-run 1\nepoch 1\nending won\nseed 0x+1\nlog v1\n"),
+            Err(RunFileError::Field("seed"))
+        );
+        assert_eq!(
+            decode_run("racer-run 1\nepoch 1\nending won\nseed 0x\nlog v1\n"),
+            Err(RunFileError::Field("seed"))
+        );
     }
 
     #[test]
