@@ -259,7 +259,11 @@ type Bar = (f64, Rgb);
 fn draw_bars(c: &mut Canvas, groups: &[Vec<Bar>], reference: Option<f64>) {
     let top = MAP_H + SPEED_H;
     c.rect(0, top, W - 1, top + BARS_H - 1, BG);
-    let max = groups.iter().flatten().fold(1.0f64, |m, &(v, _)| m.max(v));
+    // Keep the reference line in the panel even when every trial falls short.
+    let max = groups
+        .iter()
+        .flatten()
+        .fold(reference.unwrap_or(0.0).max(1.0), |m, &(v, _)| m.max(v));
     let base = (top + BARS_H - 10) as f64;
     let unit = (BARS_H as f64 - 25.0) / max.ceil();
     for s in 0..=max.ceil() as i32 {
@@ -423,4 +427,25 @@ fn main() {
         std::process::exit(1);
     });
     println!("wrote {}", path.display());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "draws a 1000x1000 pixel canvas; Miri cannot finish it inside the CI budget"
+    )]
+    fn required_margin_above_all_bars_stays_in_the_margin_panel() {
+        let top = MAP_H + SPEED_H;
+        let mut canvas = Canvas::new(W, top + BARS_H, BG);
+        draw_bars(&mut canvas, &[vec![(1.0, RED)]], Some(4.0));
+
+        let (above, panel) = canvas.px.split_at((top * W * 3) as usize);
+        let green = [60, 210, 80];
+        assert!(panel.as_chunks::<3>().0.contains(&green));
+        assert!(!above.as_chunks::<3>().0.contains(&green));
+    }
 }
