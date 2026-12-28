@@ -26,7 +26,8 @@
 //!    margin as a green line; grid lines are 1 s apart. An untimed fixture
 //!    shows each trial's time lost to the perfect bot per section instead.
 //!
-//! It also prints the times. Exit status 2 on a bad flag.
+//! It also prints the times. Use `./--name` for a PNG filename starting
+//! with `--`. Exit status 2 on a bad flag.
 
 mod canvas;
 mod png;
@@ -309,7 +310,15 @@ fn main() {
             "--index" => index = Some(canonical::<u32>(&text()).unwrap_or_else(|| bad())),
             "--branch" => branch = Some(canonical::<u8>(&text()).unwrap_or_else(|| bad())),
             "--ascii" => ascii = true,
-            "--png" => png = Some(PathBuf::from(value())),
+            "--png" => {
+                let path = args
+                    .next()
+                    .filter(|p| !p.is_empty() && !p.as_encoded_bytes().starts_with(b"--"))
+                    .unwrap_or_else(|| {
+                        usage("--png needs a path (use ./ for names starting with --)")
+                    });
+                png = Some(PathBuf::from(path));
+            }
             "--trials" => trials = canonical(&text()).unwrap_or_else(|| bad()),
             other => usage(&format!("unknown flag {other}")),
         }
