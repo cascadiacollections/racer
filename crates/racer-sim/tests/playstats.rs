@@ -417,3 +417,39 @@ fn playstats_does_not_count_a_photo_finish_as_time_up() {
         "time-up race must count as 100% player outs:\n{lost_summary}"
     );
 }
+
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "writes a temp file and spawns the playstats bin; Miri cannot run filesystem or subprocess tests"
+)]
+fn playstats_refuses_oversized_run_files() {
+    const MAX_RUN_FILE: usize = 4 * 1024 * 1024;
+    let (mut text, _) = custom_run(true);
+    let pad = MAX_RUN_FILE + 1 - text.len();
+    text.push_str(&"\n".repeat(pad));
+    assert_eq!(text.len(), MAX_RUN_FILE + 1);
+
+    let dir = std::env::temp_dir().join(format!("racer-playstats-cap-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("huge.txt");
+    std::fs::write(&path, text).unwrap();
+
+    let out = Command::new(env!("CARGO_BIN_EXE_playstats"))
+        .arg(&path)
+        .output()
+        .unwrap();
+    std::fs::remove_dir_all(&dir).ok();
+
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(2), "{stderr}");
+    assert!(
+        stderr.contains("4194304"),
+        "expected size-cap error in stderr:\n{stderr}"
+    );
+    assert!(
+        out.stdout.is_empty(),
+        "oversized run file should not be replayed:\n{}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+}
