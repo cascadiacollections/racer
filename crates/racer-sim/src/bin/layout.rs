@@ -576,6 +576,7 @@ mod tests {
     use std::io::Write;
 
     #[test]
+    #[cfg_attr(miri, ignore = "writes a temp file; Miri runs with isolation enabled")]
     fn load_rejects_oversized_layout_file() {
         let dir = std::env::temp_dir().join(format!("racer-layout-cap-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
