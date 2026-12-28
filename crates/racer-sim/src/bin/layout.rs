@@ -64,7 +64,9 @@ fn parse_u64(s: &str) -> u64 {
             u64::from_str_radix(hex, 16).ok()
         }
         Some(_) => None,
-        None if !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()) => s.parse().ok(),
+        None if !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()) => {
+            s.parse::<u64>().ok().filter(|n| n.to_string() == s)
+        }
         None => None,
     };
     v.unwrap_or_else(|| usage(&format!("not a number: {s}")))
