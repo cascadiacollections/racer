@@ -291,23 +291,6 @@ fn draw_bars(c: &mut Canvas, groups: &[Vec<Bar>], reference: Option<f64>) {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn required_margin_above_all_bars_stays_in_the_margin_panel() {
-        let top = MAP_H + SPEED_H;
-        let mut canvas = Canvas::new(W, top + BARS_H, BG);
-        draw_bars(&mut canvas, &[vec![(1.0, RED)]], Some(4.0));
-
-        let (above, panel) = canvas.px.split_at((top * W * 3) as usize);
-        let green = [60, 210, 80];
-        assert!(panel.chunks_exact(3).any(|pixel| pixel == green));
-        assert!(!above.chunks_exact(3).any(|pixel| pixel == green));
-    }
-}
-
 /// The track to look at, and where it came from.
 enum Source {
     Fixture(String),
@@ -444,4 +427,21 @@ fn main() {
         std::process::exit(1);
     });
     println!("wrote {}", path.display());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn required_margin_above_all_bars_stays_in_the_margin_panel() {
+        let top = MAP_H + SPEED_H;
+        let mut canvas = Canvas::new(W, top + BARS_H, BG);
+        draw_bars(&mut canvas, &[vec![(1.0, RED)]], Some(4.0));
+
+        let (above, panel) = canvas.px.split_at((top * W * 3) as usize);
+        let green = [60, 210, 80];
+        assert!(panel.as_chunks::<3>().0.contains(&green));
+        assert!(!above.as_chunks::<3>().0.contains(&green));
+    }
 }
