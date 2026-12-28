@@ -434,6 +434,10 @@ mod tests {
     use super::*;
 
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "draws a 1000x1000 pixel canvas; Miri cannot finish it inside the CI budget"
+    )]
     fn required_margin_above_all_bars_stays_in_the_margin_panel() {
         let top = MAP_H + SPEED_H;
         let mut canvas = Canvas::new(W, top + BARS_H, BG);
