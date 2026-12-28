@@ -149,6 +149,27 @@ fn custom_track(code: &str, seed: u64) -> Result<(Arc<Track>, String), String> {
     Ok((Arc::new(track), name))
 }
 
+/// Maximum run file size read by [`read_run`], matching `racer_godot::progress`.
+const MAX_RUN_FILE: u64 = 4 * 1024 * 1024;
+
+/// Reads a run file from `path`, refusing files longer than [`MAX_RUN_FILE`]
+/// bytes so endless or huge files (such as `/dev/zero`) are never loaded into
+/// memory.
+fn read_run(path: &std::path::Path) -> Result<String, String> {
+    use std::io::Read;
+    let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
+    let mut bytes = Vec::new();
+    file.take(MAX_RUN_FILE + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| e.to_string())?;
+    if bytes.len() as u64 > MAX_RUN_FILE {
+        return Err(format!(
+            "file is longer than any run file ({MAX_RUN_FILE} bytes)"
+        ));
+    }
+    String::from_utf8(bytes).map_err(|e| e.to_string())
+}
+
 fn usage() -> ExitCode {
     eprintln!("usage: playstats [--] RUN_FILE...");
     ExitCode::from(2)
@@ -177,7 +198,7 @@ fn main() -> ExitCode {
     let mut read = 0;
     for file in &files {
         let path = std::path::Path::new(file).display();
-        let text = match std::fs::read_to_string(file) {
+        let text = match read_run(std::path::Path::new(file)) {
             Ok(t) => t,
             Err(e) => {
                 eprintln!("{path}: {e}");
