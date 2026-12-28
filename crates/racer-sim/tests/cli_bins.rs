@@ -43,6 +43,56 @@ fn trackviz_rejects_generated_track_selectors_for_fixtures() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "writes a temp file and spawns the trackviz bin")]
+fn trackviz_does_not_treat_an_option_as_the_png_path() {
+    let dir = std::env::temp_dir().join(format!("racer-trackviz-option-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let path = dir.join("--ascii");
+    std::fs::write(&path, b"keep me").unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_trackviz"))
+        .current_dir(&dir)
+        .args([
+            "--fixture",
+            "drag_strip",
+            "--trials",
+            "1",
+            "--png",
+            "--ascii",
+        ])
+        .output()
+        .unwrap();
+    let contents = std::fs::read(&path);
+    let explicit = Command::new(env!("CARGO_BIN_EXE_trackviz"))
+        .current_dir(&dir)
+        .args([
+            "--fixture",
+            "drag_strip",
+            "--trials",
+            "1",
+            "--png",
+            "./--ascii",
+        ])
+        .output()
+        .unwrap();
+    let png = std::fs::read(&path);
+    std::fs::remove_dir_all(&dir).unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(2), "{stderr}");
+    assert!(stderr.contains("--png needs a path"), "{stderr}");
+    assert!(
+        out.stdout.is_empty(),
+        "trackviz rendered without a PNG path"
+    );
+    assert_eq!(contents.unwrap(), b"keep me");
+    assert!(
+        explicit.status.success(),
+        "{}",
+        String::from_utf8_lossy(&explicit.stderr)
+    );
+    assert!(png.unwrap().starts_with(b"\x89PNG\r\n\x1a\n"));
+}
+
+#[test]
 // Apple filesystems can reject non-UTF-8 filenames.
 #[cfg(all(unix, not(target_vendor = "apple"), not(miri)))]
 fn trackviz_writes_png_to_non_utf8_path() {
