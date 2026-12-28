@@ -70,10 +70,31 @@ fn parse_u64(s: &str) -> u64 {
     v.unwrap_or_else(|| usage(&format!("not a number: {s}")))
 }
 
+/// The longest layout file [`load`] reads: a code at its longest with room
+/// for comments and an origin line (matching `racer_godot::custom`).
+const MAX_LAYOUT_FILE: u64 = 4 * racer_sim::layout::MAX_CODE_CHARS as u64;
+
 /// A layout file from a native path or an inline UTF-8 code, decoded.
+/// Reads at most [`MAX_LAYOUT_FILE`] bytes so endless or huge files
+/// (such as `/dev/zero`) are refused rather than read into memory.
 fn load(arg: &OsStr) -> Result<(Layout, LayoutFile), String> {
-    let text = match std::fs::read_to_string(arg) {
-        Ok(text) => text,
+    let text = match std::fs::File::open(arg) {
+        Ok(file) => {
+            use std::io::Read;
+            let mut bytes = Vec::new();
+            match file.take(MAX_LAYOUT_FILE + 1).read_to_end(&mut bytes) {
+                Ok(_) if bytes.len() as u64 > MAX_LAYOUT_FILE => {
+                    return Err(format!(
+                        "file is longer than any layout file ({MAX_LAYOUT_FILE} bytes)"
+                    ));
+                }
+                Ok(_) => match String::from_utf8(bytes) {
+                    Ok(text) => text,
+                    Err(e) => arg.to_str().ok_or_else(|| e.to_string())?.to_owned(),
+                },
+                Err(e) => arg.to_str().ok_or_else(|| e.to_string())?.to_owned(),
+            }
+        }
         Err(e) => arg.to_str().ok_or_else(|| e.to_string())?.to_owned(),
     };
     let file = LayoutFile::parse(&text).ok_or("no RL or RD code found")?;
@@ -546,5 +567,36 @@ fn main() {
             bundled()
         }
         other => usage(&format!("unknown command {other}")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+
+    #[test]
+    fn load_rejects_oversized_layout_file() {
+        let dir = std::env::temp_dir().join(format!("racer-layout-cap-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("huge.txt");
+        let code = racer_sim::layout::bundled::COURSES[0].code;
+        let max_bytes = MAX_LAYOUT_FILE as usize;
+        let mut file = std::fs::File::create(&path).unwrap();
+        writeln!(file, "{code}").unwrap();
+        let written = code.len() + 1;
+        file.write_all(&vec![b' '; max_bytes + 1 - written])
+            .unwrap();
+        drop(file);
+
+        let got = load(path.as_os_str());
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(
+            got.is_err(),
+            "expected oversized layout file (> {max_bytes} bytes) to be rejected"
+        );
+        let msg = got.unwrap_err();
+        assert!(msg.contains("524288"), "unexpected error: {msg}");
     }
 }
