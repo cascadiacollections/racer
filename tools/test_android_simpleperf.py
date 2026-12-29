@@ -2,6 +2,7 @@
 
 import contextlib
 import io
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -117,7 +118,7 @@ class FakeDevice:
 
 
 class RecordRun(unittest.TestCase):
-    def record(self, records):
+    def record(self, records, relative_ndk=False):
         """`record` against FakeDevice: (exit status, stdout, stderr)."""
         with tempfile.TemporaryDirectory() as tmp:
             ndk = Path(tmp)
@@ -125,7 +126,8 @@ class RecordRun(unittest.TestCase):
             # Prints the pulled file as it is.
             (ndk / "simpleperf" / "report_sample.py").write_text(
                 "import sys\nprint(open(sys.argv[2], encoding='utf-8').read())\n", encoding="utf-8")
-            argv = ["android_simpleperf.py", "record", "--ndk", tmp, "--lib", str(ndk / "none.so")]
+            ndk_arg = os.path.relpath(tmp) if relative_ndk else tmp
+            argv = ["android_simpleperf.py", "record", "--ndk", ndk_arg, "--lib", str(ndk / "none.so")]
             out, err = io.StringIO(), io.StringIO()
             with mock.patch.object(sp, "Device", FakeDevice), mock.patch.object(FakeDevice, "records", records), \
                     mock.patch("sys.argv", argv), contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
@@ -136,6 +138,11 @@ class RecordRun(unittest.TestCase):
         status, out, err = self.record(records=False)
         self.assertEqual((status, out), (1, ""))
         self.assertIn("package is not profileable", err)
+
+    def test_record_with_relative_ndk_path(self):
+        status, out, err = self.record(records=True, relative_ndk=True)
+        self.assertEqual(status, 0, err)
+        self.assertIn("libracer_godot.so[+4c6642]", out)
 
     def test_a_recording_is_reported(self):
         status, out, _ = self.record(records=True)
