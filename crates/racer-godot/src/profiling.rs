@@ -28,6 +28,9 @@ pub const PACKAGE: &str = "com.cascadiacollections.racer.profile";
 /// The seed the profiling APK races when its args file names none.
 pub const SEED: u64 = 7;
 
+/// Maximum profiling args file size read by [`launch_args`].
+pub const MAX_ARGS_FILE: u64 = 64 * 1024;
+
 /// Developer flags for the profiling APK, read from
 /// `racer-profile-args.txt` in its external files directory, whitespace
 /// separated. Godot drops command-line extras from intents aimed at an
@@ -39,7 +42,27 @@ pub fn launch_args() -> Vec<String> {
         return Vec::new();
     }
     let path = format!("/sdcard/Android/data/{PACKAGE}/files/racer-profile-args.txt");
-    std::fs::read_to_string(path)
+    read_launch_args(std::path::Path::new(&path))
+}
+
+/// Read profiling flags from `path`, capping reads at [`MAX_ARGS_FILE`] bytes
+/// so an oversized or endless file (such as `/dev/zero`) is ignored rather
+/// than loaded into memory at launch.
+fn read_launch_args(path: &std::path::Path) -> Vec<String> {
+    use std::io::Read as _;
+    let Ok(file) = std::fs::File::open(path) else {
+        return Vec::new();
+    };
+    let mut bytes = Vec::new();
+    if file
+        .take(MAX_ARGS_FILE + 1)
+        .read_to_end(&mut bytes)
+        .is_err()
+        || bytes.len() as u64 > MAX_ARGS_FILE
+    {
+        return Vec::new();
+    }
+    String::from_utf8(bytes)
         .map(|text| split_args(&text))
         .unwrap_or_default()
 }
@@ -444,6 +467,45 @@ mod tests {
             ["--racer-gpu-check", "--racer-profile-seed=9"]
         );
         assert!(split_args("# nothing\n").is_empty());
+    }
+
+    #[test]
+    fn read_launch_args_caps_oversized_and_endless_files() {
+        let dir = std::env::temp_dir().join(format!("racer-profile-args-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("racer-profile-args.txt");
+
+        assert!(read_launch_args(&path).is_empty());
+
+        std::fs::write(
+            &path,
+            "--racer-gpu-check # comment\n--racer-profile-seed=9\n",
+        )
+        .unwrap();
+        assert_eq!(
+            read_launch_args(&path),
+            ["--racer-gpu-check", "--racer-profile-seed=9"]
+        );
+
+        std::fs::write(&path, [0xff, 0xfe, 0xfd]).unwrap();
+        assert!(read_launch_args(&path).is_empty());
+
+        let flag = b"--racer-gpu-check";
+        let mut exact = vec![b' '; MAX_ARGS_FILE as usize];
+        exact[..flag.len()].copy_from_slice(flag);
+        std::fs::write(&path, &exact).unwrap();
+        assert_eq!(read_launch_args(&path), ["--racer-gpu-check"]);
+
+        let mut over = vec![b' '; MAX_ARGS_FILE as usize + 1];
+        over[..flag.len()].copy_from_slice(flag);
+        std::fs::write(&path, &over).unwrap();
+        assert!(read_launch_args(&path).is_empty());
+
+        #[cfg(unix)]
+        assert!(read_launch_args(std::path::Path::new("/dev/zero")).is_empty());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
