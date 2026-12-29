@@ -976,7 +976,7 @@ impl Editor {
                 Vec::new()
             }
             Act::Key(13) => {
-                let Ok(seed) = self.seed_buf.parse::<u64>() else {
+                let Some(seed) = crate::persist::canonical::<u64>(&self.seed_buf) else {
                     self.say("TYPE THE SEED FROM A RUN'S RESULTS");
                     return Vec::new();
                 };

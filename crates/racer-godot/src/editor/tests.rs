@@ -500,6 +500,43 @@ fn from_seed_forks_on_the_builder_thread() {
 }
 
 #[test]
+fn from_seed_rejects_leading_zero_values() {
+    for bad in [b"00".as_slice(), b"07".as_slice(), b"0042".as_slice()] {
+        let mut g = game();
+        open_editor(&mut g);
+        tap(&mut g, edit(Act::Menu));
+        tap(&mut g, edit(Act::Item(Item::Seed)));
+        assert_eq!(g.editor.page, Page::Seed);
+        let typed: Vec<K> = bad.iter().map(|&b| K::Char(b)).chain([K::Enter]).collect();
+        keys(&mut g, &typed);
+        assert_eq!(
+            g.editor.pending_fork,
+            None,
+            "non-canonical seed {:?}",
+            std::str::from_utf8(bad)
+        );
+        assert_eq!(
+            g.editor.page,
+            Page::Seed,
+            "non-canonical seed {:?}",
+            std::str::from_utf8(bad)
+        );
+    }
+
+    let mut g = game();
+    open_editor(&mut g);
+    tap(&mut g, edit(Act::Menu));
+    tap(&mut g, edit(Act::Item(Item::Seed)));
+    keys(&mut g, &[K::Char(b'0'), K::Enter]);
+    settle(&mut g);
+    assert_eq!(g.editor.page, Page::Edit);
+    assert_eq!(
+        g.editor.origin.as_deref(),
+        Some(&*format!("fork:{:#018x}:0:0:e{}", 0, racer_sim::SIM_EPOCH))
+    );
+}
+
+#[test]
 fn keys_and_a_pad_drive_the_editor() {
     use crate::input::Pad;
     let mut g = game();
