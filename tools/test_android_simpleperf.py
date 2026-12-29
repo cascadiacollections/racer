@@ -1,6 +1,11 @@
 """Tests for tools/android_simpleperf.py's reading of simpleperf's output."""
 
+import contextlib
+import io
+import tempfile
 import unittest
+from pathlib import Path
+from unittest import mock
 
 import android_simpleperf as sp
 
@@ -80,6 +85,62 @@ class Record(unittest.TestCase):
     def test_names_lose_their_hash_and_crate(self):
         self.assertEqual(sp.tidy("racer_godot::raster::Canvas::clear::h0123456789abcdef"), "raster::Canvas::clear")
         self.assertEqual(sp.tidy("<racer_godot::game::Racer as godot_core::x::INode2D>::process"), "<godot_core::x::INode2D>::process")
+
+
+class FakeDevice:
+    """A phone that still holds the last recording's file, and on which
+    `simpleperf record` writes a new one only if `records`."""
+
+    records = True
+
+    def __init__(self, adb, serial):
+        self.data = SAMPLES.replace("GLThread 54", "GLThread 7")
+
+    def run(self, *args, timeout=120):
+        if args[0] == "pull" and self.data is not None:
+            Path(args[2]).write_text(self.data, encoding="utf-8")
+        return ""
+
+    def shell(self, command, timeout=120):
+        if command.startswith("pm path"):
+            return "package:/data/app/base.apk\n"
+        if command.startswith("rm -f "):
+            self.data = None
+        if command.startswith("simpleperf record"):
+            if not self.records:
+                return "simpleperf E: package is not profileable\n"
+            self.data = SAMPLES
+        return ""
+
+    def launch(self, package, delay):
+        pass
+
+
+class RecordRun(unittest.TestCase):
+    def record(self, records):
+        """`record` against FakeDevice: (exit status, stdout, stderr)."""
+        with tempfile.TemporaryDirectory() as tmp:
+            ndk = Path(tmp)
+            (ndk / "simpleperf").mkdir()
+            # Prints the pulled file as it is.
+            (ndk / "simpleperf" / "report_sample.py").write_text(
+                "import sys\nprint(open(sys.argv[2], encoding='utf-8').read())\n", encoding="utf-8")
+            argv = ["android_simpleperf.py", "record", "--ndk", tmp, "--lib", str(ndk / "none.so")]
+            out, err = io.StringIO(), io.StringIO()
+            with mock.patch.object(sp, "Device", FakeDevice), mock.patch.object(FakeDevice, "records", records), \
+                    mock.patch("sys.argv", argv), contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                status = sp.main()
+        return status, out.getvalue(), err.getvalue()
+
+    def test_a_failed_recording_does_not_report_the_last_one(self):
+        status, out, err = self.record(records=False)
+        self.assertEqual((status, out), (1, ""))
+        self.assertIn("package is not profileable", err)
+
+    def test_a_recording_is_reported(self):
+        status, out, _ = self.record(records=True)
+        self.assertEqual(status, 0)
+        self.assertIn("libracer_godot.so[+4c6642]", out)
 
 
 if __name__ == "__main__":

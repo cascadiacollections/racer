@@ -243,6 +243,9 @@ def main() -> int:
         print("no NDK found: pass --ndk", file=sys.stderr)
         return 2
     remote = "/data/local/tmp/racer-perf.data"
+    # The last recording is still there: if this one fails, it must not be
+    # pulled and reported in its place.
+    device.shell(f"rm -f {remote}")
     out = device.shell(
         f"simpleperf record --app {package} -e cpu-cycles:u -f 4000 --call-graph fp --duration {args.duration:g} -o {remote}",
         timeout=args.duration + 180,
