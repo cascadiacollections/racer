@@ -49,6 +49,22 @@ pub const CAPACITY: usize = 64;
 /// The file's extension.
 const EXT: &str = "trk";
 
+/// Maximum `.trk` file size read by [`TrackStore::load`], matching
+/// `crate::custom::MAX_LAYOUT_FILE`: a draft layout code at its longest
+/// with room for header lines.
+pub const MAX_TRACK_FILE: u64 = 4 * racer_sim::layout::MAX_CODE_CHARS as u64;
+
+fn read_track_file(path: &Path) -> Option<String> {
+    use std::io::Read as _;
+    let file = std::fs::File::open(path).ok()?;
+    let mut bytes = Vec::new();
+    file.take(MAX_TRACK_FILE + 1).read_to_end(&mut bytes).ok()?;
+    if bytes.len() as u64 > MAX_TRACK_FILE {
+        return None;
+    }
+    String::from_utf8(bytes).ok()
+}
+
 /// Tracks on disk in one directory.
 #[derive(Clone, Debug)]
 pub struct TrackStore {
@@ -141,10 +157,12 @@ impl TrackStore {
     }
 
     /// The stored track for `key`, if there is a good one. A hit is marked
-    /// as just used.
+    /// as just used. Files longer than [`MAX_TRACK_FILE`] bytes are a miss
+    /// rather than read into memory.
     pub fn load(&self, key: Key) -> Option<Track> {
         let path = self.path(key);
-        let track = decode(key, &std::fs::read_to_string(&path).ok()?)?;
+        let text = read_track_file(&path)?;
+        let track = decode(key, &text)?;
         if let Ok(f) = std::fs::File::options().write(true).open(&path) {
             let _ = f.set_modified(SystemTime::now());
         }
@@ -432,6 +450,36 @@ mod tests {
             "two track files fit in a two-file cache"
         );
         assert!(directory_remains);
+    }
+
+    #[test]
+    fn an_oversized_track_file_is_a_miss() {
+        const MAX_TRACK_FILE: u64 = 4 * racer_sim::layout::MAX_CODE_CHARS as u64;
+        let dir = scratch("oversized");
+        let store = TrackStore::new(&dir);
+        let key = (1, 0, 0);
+        let mut track = racer_sim::track::fixtures::drag_strip();
+        track.set_allotments(vec![120]);
+        let good = encode(key, &track).unwrap();
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = store.path(key);
+
+        let mut at_limit = good;
+        at_limit.push_str(&" ".repeat(MAX_TRACK_FILE as usize - at_limit.len()));
+        std::fs::write(&path, &at_limit).unwrap();
+        assert_eq!(store.load(key).as_ref(), Some(&track));
+
+        at_limit.push(' ');
+        std::fs::write(&path, &at_limit).unwrap();
+        assert!(store.load(key).is_none());
+
+        #[cfg(unix)]
+        {
+            let _ = std::fs::remove_file(&path);
+            std::os::unix::fs::symlink("/dev/zero", &path).unwrap();
+            assert!(store.load(key).is_none());
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
