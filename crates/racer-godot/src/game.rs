@@ -753,6 +753,28 @@ pub(crate) fn user_file(user_url: &str) -> std::path::PathBuf {
     user_path(name)
 }
 
+/// Maximum crash report size read by [`find_last_crash`], matching
+/// `progress::MAX_BYTES` and `persist::MAX_BYTES`.
+const MAX_CRASH_REPORT_BYTES: u64 = 4 * 1024 * 1024;
+
+/// Read a non-empty UTF-8 crash report from `path`, capping reads at
+/// [`MAX_CRASH_REPORT_BYTES`] so an oversized or endless file (such as
+/// `/dev/zero`) is ignored rather than loaded into memory at launch.
+fn read_last_crash(path: &std::path::Path) -> Option<String> {
+    use std::io::Read as _;
+    let file = std::fs::File::open(path).ok()?;
+    let mut bytes = Vec::new();
+    file.take(MAX_CRASH_REPORT_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    if bytes.len() as u64 > MAX_CRASH_REPORT_BYTES {
+        return None;
+    }
+    String::from_utf8(bytes)
+        .ok()
+        .filter(|t| !t.trim().is_empty())
+}
+
 /// Pick up a report the last session left, for the title to offer.
 fn find_last_crash(g: &mut Game) {
     if crash::report_file().is_none() {
@@ -761,10 +783,7 @@ fn find_last_crash(g: &mut Game) {
     let Some(path) = crash::report_file() else {
         return;
     };
-    let report = std::fs::read_to_string(path)
-        .ok()
-        .filter(|t| !t.trim().is_empty());
-    g.set_last_crash(report);
+    g.set_last_crash(read_last_crash(path));
 }
 
 /// The player copied last session's report, or started a run: keep it as
@@ -1793,7 +1812,9 @@ void fragment() {
 
 #[cfg(test)]
 mod tests {
-    use super::{may_replace_pref, read_haptics, read_shake_report};
+    use super::{
+        may_replace_pref, read_haptics, read_last_crash, read_shake_report, MAX_CRASH_REPORT_BYTES,
+    };
 
     fn scratch(name: &str) -> std::path::PathBuf {
         let dir = std::env::temp_dir().join(format!("racer-haptics-{name}-{}", std::process::id()));
@@ -1917,6 +1938,41 @@ mod tests {
         assert_eq!(read_shake_report(&path, true), (false, None));
         std::fs::write(&path, "on\n").unwrap();
         assert_eq!(read_shake_report(&path, false), (true, None));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn read_last_crash_caps_oversized_and_endless_files() {
+        let dir = scratch("crash-cap");
+        let path = dir.join("crash.txt");
+        assert_eq!(read_last_crash(&path), None);
+
+        std::fs::write(&path, "RACER CRASH REPORT\n").unwrap();
+        assert_eq!(
+            read_last_crash(&path).as_deref(),
+            Some("RACER CRASH REPORT\n")
+        );
+
+        std::fs::write(&path, "   \n\t").unwrap();
+        assert_eq!(read_last_crash(&path), None);
+
+        std::fs::write(&path, [0xff, 0xfe, 0xfd]).unwrap();
+        assert_eq!(read_last_crash(&path), None);
+
+        let exact = vec![b'x'; MAX_CRASH_REPORT_BYTES as usize];
+        std::fs::write(&path, &exact).unwrap();
+        assert_eq!(
+            read_last_crash(&path).as_deref().map(str::len),
+            Some(MAX_CRASH_REPORT_BYTES as usize)
+        );
+
+        let over = vec![b'x'; MAX_CRASH_REPORT_BYTES as usize + 1];
+        std::fs::write(&path, &over).unwrap();
+        assert_eq!(read_last_crash(&path), None);
+
+        #[cfg(unix)]
+        assert_eq!(read_last_crash(std::path::Path::new("/dev/zero")), None);
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
