@@ -168,10 +168,10 @@ impl Controls {
             right: i.key(bind::RIGHT) || i.pad(bind::PAD_RIGHT),
             brake: i.key(bind::BRAKE) || i.pad(bind::PAD_BRAKE),
             drift: i.key(bind::DRIFT) || i.pad(bind::PAD_DRIFT),
-            stick: if i.stick_x.abs() < STICK_DEAD {
-                0.0
-            } else {
+            stick: if i.stick_x.is_finite() && i.stick_x.abs() > STICK_DEAD {
                 i.stick_x.clamp(-1.0, 1.0)
+            } else {
+                0.0
             },
         }
     }
@@ -183,7 +183,7 @@ impl Controls {
             right: self.right || other.right,
             brake: self.brake || other.brake,
             drift: self.drift || other.drift,
-            stick: if self.stick != 0.0 {
+            stick: if self.stick.is_finite() && self.stick.abs() > STICK_DEAD {
                 self.stick
             } else {
                 other.stick
@@ -398,5 +398,57 @@ mod tests {
         let c = a.or(b);
         assert!(c.left && c.drift);
         assert_eq!(c.stick, 0.6);
+    }
+
+    #[test]
+    fn dead_zone_or_non_finite_stick_does_not_mask_other_stick() {
+        let pad = Controls {
+            stick: 1.0,
+            ..Controls::default()
+        };
+        for quiet in [
+            0.0,
+            0.1,
+            -0.15,
+            STICK_DEAD,
+            -STICK_DEAD,
+            f32::NAN,
+            f32::INFINITY,
+        ] {
+            let touch = Controls {
+                stick: quiet,
+                ..Controls::default()
+            };
+            let combined = touch.or(pad);
+            assert_eq!(
+                combined.stick, 1.0,
+                "quiet/invalid touch stick {quiet} masked active pad stick"
+            );
+            assert_eq!(combined.quantise().steer_level(), 3);
+        }
+        // Active stick still takes priority over the fallback stick.
+        let active = Controls {
+            stick: -0.6,
+            ..Controls::default()
+        };
+        assert_eq!(active.or(pad).stick, -0.6);
+        // Controls::held treats exact dead-zone boundary and non-finite inputs as 0.0.
+        for dead in [
+            STICK_DEAD,
+            -STICK_DEAD,
+            f32::NAN,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+        ] {
+            let i = Intents {
+                stick_x: dead,
+                ..Intents::default()
+            };
+            assert_eq!(
+                Controls::held(&i).stick,
+                0.0,
+                "stick_x {dead} should be filtered to 0.0"
+            );
+        }
     }
 }
