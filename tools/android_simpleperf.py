@@ -258,7 +258,7 @@ def main() -> int:
             print(out, file=sys.stderr)
             return 1
         report = subprocess.run(
-            [sys.executable, str(args.ndk / "simpleperf/report_sample.py"), "-i", str(data)],
+            [sys.executable, str(args.ndk.absolute() / "simpleperf/report_sample.py"), "-i", str(data)],
             capture_output=True, text=True, cwd=scratch,
         ).stdout
     if args.keep:
