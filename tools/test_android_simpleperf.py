@@ -118,14 +118,16 @@ class FakeDevice:
 
 
 class RecordRun(unittest.TestCase):
-    def record(self, records, relative_ndk=False):
+    def record(self, records, relative_ndk=False, report_fails=False):
         """`record` against FakeDevice: (exit status, stdout, stderr)."""
         with tempfile.TemporaryDirectory() as tmp:
             ndk = Path(tmp)
             (ndk / "simpleperf").mkdir()
-            # Prints the pulled file as it is.
-            (ndk / "simpleperf" / "report_sample.py").write_text(
-                "import sys\nprint(open(sys.argv[2], encoding='utf-8').read())\n", encoding="utf-8")
+            # A failed report can still print parseable samples before exiting.
+            report_script = "import sys\nprint(open(sys.argv[2], encoding='utf-8').read())\n"
+            if report_fails:
+                report_script += "sys.exit('could not decode recording')\n"
+            (ndk / "simpleperf" / "report_sample.py").write_text(report_script, encoding="utf-8")
             ndk_arg = os.path.relpath(tmp) if relative_ndk else tmp
             argv = ["android_simpleperf.py", "record", "--ndk", ndk_arg, "--lib", str(ndk / "none.so")]
             out, err = io.StringIO(), io.StringIO()
@@ -143,6 +145,12 @@ class RecordRun(unittest.TestCase):
         status, out, err = self.record(records=True, relative_ndk=True)
         self.assertEqual(status, 0, err)
         self.assertIn("libracer_godot.so[+4c6642]", out)
+
+    def test_a_failed_report_does_not_profile_partial_samples(self):
+        status, out, err = self.record(records=True, report_fails=True)
+        self.assertEqual((status, out), (1, ""))
+        self.assertIn("report_sample.py failed (exit status 1)", err)
+        self.assertIn("could not decode recording", err)
 
     def test_a_recording_is_reported(self):
         status, out, _ = self.record(records=True)

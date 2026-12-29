@@ -257,10 +257,16 @@ def main() -> int:
         if not data.is_file():
             print(out, file=sys.stderr)
             return 1
-        report = subprocess.run(
+        result = subprocess.run(
             [sys.executable, str(args.ndk.absolute() / "simpleperf/report_sample.py"), "-i", str(data)],
             capture_output=True, text=True, cwd=scratch,
-        ).stdout
+        )
+        if result.returncode != 0:
+            print(f"report_sample.py failed (exit status {result.returncode})", file=sys.stderr)
+            if result.stderr:
+                print(result.stderr.rstrip(), file=sys.stderr)
+            return 1
+        report = result.stdout
     if args.keep:
         args.keep.write_text(report, encoding="utf-8")
     bin_dir = next(iter((args.ndk / "toolchains/llvm/prebuilt").glob("*/bin")), None)
