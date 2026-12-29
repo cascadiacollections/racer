@@ -1006,10 +1006,7 @@ impl Racer {
         #[cfg(feature = "profiling")]
         {
             let check = args.iter().any(|a| a == "--racer-gpu-check");
-            let seed = args
-                .iter()
-                .find_map(|a| a.strip_prefix("--racer-profile-seed=")?.parse::<u64>().ok())
-                .or(check.then_some(crate::profiling::SEED));
+            let seed = crate::profiling::profile_seed(&args, check);
             if let Some(seed) = seed {
                 godot_print!("racer-prof: starting demo seed {seed}");
                 self.g.fixed_forks = true;

@@ -67,6 +67,18 @@ fn read_launch_args(path: &std::path::Path) -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// Parse `--racer-profile-seed=<N>` strictly as a canonical unsigned decimal
+/// `u64` (rejecting signs and leading zeros such as `+7` or `07`), falling
+/// back to [`SEED`] when `check` is true and no valid seed is given.
+pub fn profile_seed(args: &[String], check: bool) -> Option<u64> {
+    args.iter()
+        .find_map(|a| {
+            a.strip_prefix("--racer-profile-seed=")
+                .and_then(crate::persist::canonical::<u64>)
+        })
+        .or(check.then_some(SEED))
+}
+
 /// The flags in an args file: whitespace separated, `#` to the end of a
 /// line a comment.
 fn split_args(text: &str) -> Vec<String> {
@@ -458,6 +470,37 @@ mod tests {
             w,
             h,
         }
+    }
+
+    #[test]
+    fn profile_seed_rejects_signed_and_leading_zero_values() {
+        let s = |vals: &[&str]| vals.iter().map(|v| (*v).to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            profile_seed(&s(&["--racer-profile-seed=0"]), false),
+            Some(0)
+        );
+        assert_eq!(
+            profile_seed(&s(&["--racer-profile-seed=7"]), false),
+            Some(7)
+        );
+        assert_eq!(
+            profile_seed(&s(&["--racer-profile-seed=42"]), false),
+            Some(42)
+        );
+        for bad in ["+7", "-7", "07", "00", "", "abc", "0x7"] {
+            let args = s(&[&format!("--racer-profile-seed={bad}")]);
+            assert_eq!(profile_seed(&args, false), None, "{bad}");
+            assert_eq!(profile_seed(&args, true), Some(SEED), "{bad}");
+        }
+        assert_eq!(
+            profile_seed(
+                &s(&["--racer-profile-seed=+7", "--racer-profile-seed=9"]),
+                false
+            ),
+            Some(9)
+        );
+        assert_eq!(profile_seed(&s(&[]), false), None);
+        assert_eq!(profile_seed(&s(&[]), true), Some(SEED));
     }
 
     #[test]
