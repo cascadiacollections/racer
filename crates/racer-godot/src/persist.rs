@@ -102,16 +102,32 @@ pub(crate) fn parse_hex_u64(s: &str) -> Option<u64> {
     u64::from_str_radix(hex, 16).ok()
 }
 
-/// Read `path` as UTF-8. A file that is there but is not text, or that
-/// cannot be read, is [`Read::Unreadable`] so a caller cannot mistake it
-/// for a missing file.
+/// Maximum bytes read by [`read_utf8`], matching `progress.rs` and `playstats`.
+const MAX_BYTES: u64 = 4 * 1024 * 1024;
+
+/// Read `path` as UTF-8, capping reads at [`MAX_BYTES`] bytes. A file that is
+/// there but is oversized, not text, or cannot be read is [`Read::Unreadable`]
+/// so a caller cannot mistake it for a missing file or load it into memory.
 fn read_utf8(path: &Path) -> Read {
-    match std::fs::read(path) {
-        Ok(bytes) => match String::from_utf8(bytes) {
+    use std::io::Read as _;
+    let file = match std::fs::File::open(path) {
+        Ok(file) => file,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Read::Missing,
+        Err(_) => {
+            return if path.is_file() {
+                Read::Unreadable
+            } else {
+                Read::Missing
+            };
+        }
+    };
+    let mut bytes = Vec::new();
+    match file.take(MAX_BYTES + 1).read_to_end(&mut bytes) {
+        Ok(_) if bytes.len() as u64 > MAX_BYTES => Read::Unreadable,
+        Ok(_) => match String::from_utf8(bytes) {
             Ok(text) => Read::Text(text),
             Err(_) => Read::Unreadable,
         },
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Read::Missing,
         Err(_) => {
             if path.is_file() {
                 Read::Unreadable
@@ -441,6 +457,24 @@ mod tests {
         );
         assert!(is_run_file(&dir.join("run-new.txt")));
         assert!(!is_run_file(&dir.join("run-bin.txt.corrupt")));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_oversized_file_is_unreadable_without_revealing_the_temporary() {
+        const MAX_BYTES: u64 = 4 * 1024 * 1024;
+        let dir = scratch("oversized");
+        let path = dir.join("ghosts.txt");
+        let file = std::fs::File::create(&path).unwrap();
+        file.set_len(MAX_BYTES + 1).unwrap();
+        drop(file);
+        std::fs::write(path.with_extension("tmp"), "the last good copy").unwrap();
+        assert_eq!(read_replaced(&path), None);
+        assert_eq!(
+            opened_save(&path),
+            Opened::Unreadable { path: path.clone() }
+        );
+        assert!(!is_run_file(&path));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
