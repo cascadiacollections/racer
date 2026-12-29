@@ -753,16 +753,33 @@ pub(crate) fn user_file(user_url: &str) -> std::path::PathBuf {
     user_path(name)
 }
 
+/// Maximum crash report size read by [`find_last_crash`], matching
+/// `persist::MAX_BYTES` and `progress::MAX_BYTES`.
+const MAX_CRASH_BYTES: u64 = 4 * 1024 * 1024;
+
 /// Pick up a report the last session left, for the title to offer.
+/// Reads at most [`MAX_CRASH_BYTES`] bytes so an oversized or endless file
+/// (such as `/dev/zero`) cannot stall launch or exhaust memory.
 fn find_last_crash(g: &mut Game) {
+    use std::io::Read as _;
     if crash::report_file().is_none() {
         crash::set_report_file(user_file(crash::REPORT_PATH));
     }
     let Some(path) = crash::report_file() else {
         return;
     };
-    let report = std::fs::read_to_string(path)
+    let report = std::fs::File::open(path)
         .ok()
+        .and_then(|file| {
+            let mut bytes = Vec::new();
+            file.take(MAX_CRASH_BYTES + 1)
+                .read_to_end(&mut bytes)
+                .ok()?;
+            if bytes.len() as u64 > MAX_CRASH_BYTES {
+                return None;
+            }
+            String::from_utf8(bytes).ok()
+        })
         .filter(|t| !t.trim().is_empty());
     g.set_last_crash(report);
 }
@@ -1904,6 +1921,43 @@ mod tests {
             !may_replace_pref(true, &path),
             "a stuck save blocks the write"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_oversized_crash_report_is_ignored() {
+        const MAX_CRASH_BYTES: u64 = 4 * 1024 * 1024;
+        let dir = scratch("crash-cap");
+        let path = dir.join("crash.txt");
+        crate::crash::set_report_file(path.clone());
+        assert_eq!(crate::crash::report_file(), Some(path.as_path()));
+        let mut g = crate::app::Game::new(Box::new(crate::builder::Inline::new(|_| {
+            racer_sim::track::fixtures::drag_strip()
+        })));
+
+        let header = "RACER CRASH REPORT\n";
+        let mut at_limit = header.to_string();
+        at_limit.push_str(&" ".repeat(MAX_CRASH_BYTES as usize - at_limit.len()));
+        std::fs::write(&path, &at_limit).unwrap();
+        super::find_last_crash(&mut g);
+        assert!(g.has_last_crash());
+
+        at_limit.push(' ');
+        std::fs::write(&path, &at_limit).unwrap();
+        super::find_last_crash(&mut g);
+        assert!(!g.has_last_crash());
+
+        std::fs::write(&path, "   \n").unwrap();
+        super::find_last_crash(&mut g);
+        assert!(!g.has_last_crash());
+
+        #[cfg(unix)]
+        {
+            let _ = std::fs::remove_file(&path);
+            std::os::unix::fs::symlink("/dev/zero", &path).unwrap();
+            super::find_last_crash(&mut g);
+            assert!(!g.has_last_crash());
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 
