@@ -160,13 +160,20 @@ pub fn note(mode: &'static str, run: Option<RunView<'_>>) {
         test: run.test,
         loadout: run.loadout,
     });
-    // Same run if the seed matches and the log still ends where it did last
-    // frame; checking the last entry, not the whole prefix, keeps this
-    // constant-time. A fork grows the log, so it stays the same run.
+    // Same run if its identity and cached log prefix still match. Checking
+    // the full prefix avoids keeping a stale log when a retry or different
+    // run shares the seed and matches the entry at `have - 1`.
     let have = rc.log.len();
     let same_run = rc.seed == run.seed
+        && rc.layout.as_deref() == run.layout
+        && rc.daily.as_deref() == run.daily
+        && rc.resumed == run.resumed
+        && rc.test == run.test
+        && run.track >= rc.track
+        && (run.track > rc.track
+            || (run.branch == rc.branch && run.loadout == rc.loadout && run.tick >= rc.tick))
         && have <= run.log.len()
-        && rc.log.last() == have.checked_sub(1).and_then(|i| run.log.get(i));
+        && rc.log.as_slice() == &run.log[..have];
     if !same_run {
         rc.log.clear();
     }
@@ -514,8 +521,11 @@ mod tests {
         }
     }
 
+    static NOTE_LOCK: Mutex<()> = Mutex::new(());
+
     #[test]
     fn note_appends_to_the_log_and_restarts_it_for_a_new_run() {
+        let _guard = NOTE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let mut log = vec![shot(40, 2, false, false)];
         note("Racing", Some(view(7, &log, false)));
         log.push(shot(8, -1, true, false));
@@ -534,6 +544,52 @@ mod tests {
         note("Title", None);
         assert_eq!(CONTEXT.lock().unwrap().run, None);
         assert_eq!(CONTEXT.lock().unwrap().mode, "Title");
+    }
+
+    #[test]
+    fn note_replaces_stale_prefix_when_same_seed_diverges() {
+        let _guard = NOTE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        // Same seed, same length, same last event, different earlier event.
+        let first = vec![shot(5, -1, false, false), shot(10, 1, false, false)];
+        note("Racing", Some(view(7, &first, false)));
+        let second = vec![shot(15, 2, false, true), shot(10, 1, false, false)];
+        note("Racing", Some(view(7, &second, false)));
+        let got = CONTEXT.lock().unwrap().run.clone().unwrap();
+        assert_eq!(got.log, second);
+
+        // Same seed, longer log whose entry at `first.len() - 1` still matches,
+        // different earlier event and different run metadata.
+        let third = vec![
+            shot(25, -2, false, true),
+            shot(10, 1, false, false),
+            shot(20, 0, true, false),
+        ];
+        let mut other = view(7, &third, true);
+        other.layout = Some("RDOTHER");
+        other.loadout = Loadout::BASE.with(Upgrade::Turbo);
+        note("Racing", Some(other));
+        let got = CONTEXT.lock().unwrap().run.clone().unwrap();
+        assert_eq!(got.log, third);
+        assert_eq!(got.layout.as_deref(), Some("RDOTHER"));
+
+        // Advancing to the next track resets tick and changes branch/loadout
+        // while keeping the shared log prefix.
+        let mut forked = third.clone();
+        forked.push(Event::Fork { branch: 1 });
+        forked.push(shot(4, 1, false, false));
+        let mut next_track = view(7, &forked, true);
+        next_track.track = 1;
+        next_track.branch = 1;
+        next_track.tick = 4;
+        next_track.layout = Some("RDOTHER");
+        next_track.loadout = Loadout::BASE.with(Upgrade::Turbo).with(Upgrade::Engine);
+        note("Racing", Some(next_track));
+        let got = CONTEXT.lock().unwrap().run.clone().unwrap();
+        assert_eq!(got.log, forked);
+        assert_eq!(got.track, 1);
+        assert_eq!(got.tick, 4);
+
+        note("Title", None);
     }
 
     #[test]
