@@ -41,7 +41,7 @@ pub struct Trace {
     /// The race tick on which the car first reached each segment;
     /// `u32::MAX` for segments never reached.
     pub seg_tick: Vec<u32>,
-    /// `(z, x, v)` every [`SAMPLE_TICKS`] ticks.
+    /// `(z, x, v)` at the start, every [`SAMPLE_TICKS`] ticks, and at the end.
     pub samples: Vec<(f64, f64, f64)>,
 }
 
@@ -68,9 +68,13 @@ pub fn drive(race: &mut Race, driver: &mut impl Driver) {
 /// Drive `race` to its end, recording a [`Trace`].
 pub fn drive_traced(race: &mut Race, driver: &mut impl Driver) -> Trace {
     let n = race.track().len();
+    let sample = |race: &Race| {
+        let c = race.car();
+        (c.z, c.x, c.v)
+    };
     let mut trace = Trace {
         seg_tick: vec![u32::MAX; n],
-        samples: Vec::new(),
+        samples: vec![sample(race)],
     };
     let mut reached = 0usize;
     trace.seg_tick[0] = 0;
@@ -82,9 +86,8 @@ pub fn drive_traced(race: &mut Race, driver: &mut impl Driver) -> Trace {
             reached += 1;
             trace.seg_tick[reached] = race.tick();
         }
-        if race.tick().is_multiple_of(SAMPLE_TICKS) {
-            let c = race.car();
-            trace.samples.push((c.z, c.x, c.v));
+        if race.tick().is_multiple_of(SAMPLE_TICKS) || race.phase() != Phase::Racing {
+            trace.samples.push(sample(race));
         }
     }
     trace
@@ -161,6 +164,34 @@ pub fn corner_len(c: &Corner) -> f64 {
 mod tests {
     use super::*;
     use crate::track::fixtures;
+
+    #[test]
+    fn traced_drive_includes_both_endpoints_without_duplicating_the_last_sample() {
+        struct Straight;
+        impl Driver for Straight {
+            fn input(&mut self, _: &Race) -> Input {
+                Input::NEUTRAL
+            }
+        }
+
+        for (ticks, samples) in [(SAMPLE_TICKS, 2), (SAMPLE_TICKS + 1, 3)] {
+            let mut track = fixtures::sweep_and_hairpin();
+            track.set_allotments(vec![ticks, 1]);
+            let mut race = Race::new(std::sync::Arc::new(track), CarParams::BASE);
+            let start = (race.car().z, race.car().x, race.car().v);
+
+            let trace = drive_traced(&mut race, &mut Straight);
+
+            assert_eq!(race.phase(), Phase::TimeUp);
+            assert_eq!(race.tick(), ticks);
+            assert_eq!(trace.samples.first(), Some(&start));
+            assert_eq!(
+                trace.samples.last(),
+                Some(&(race.car().z, race.car().x, race.car().v))
+            );
+            assert_eq!(trace.samples.len(), samples);
+        }
+    }
 
     #[test]
     fn the_hairpin_is_a_corner_and_the_sweep_is_not() {
