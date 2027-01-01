@@ -38,6 +38,19 @@ class RunTests(unittest.TestCase):
         self.assertEqual(ap.flags(True, None), ["--racer-gpu-check"])
         self.assertEqual(ap.flags(True, 9), ["--racer-profile-seed=9", "--racer-gpu-check"])
 
+    def test_flags_and_parse_seed_reject_non_u64_or_non_canonical_seeds(self):
+        u64_max = (1 << 64) - 1
+        self.assertEqual(ap.flags(False, 0), ["--racer-profile-seed=0"])
+        self.assertEqual(ap.flags(False, u64_max), [f"--racer-profile-seed={u64_max}"])
+        for bad in (-1, u64_max + 1, True):
+            with self.assertRaises(ValueError):
+                ap.flags(False, bad)
+        self.assertEqual(ap.parse_seed("0"), 0)
+        self.assertEqual(ap.parse_seed(str(u64_max)), u64_max)
+        for bad in ("-1", "+7", "07", "00", str(u64_max + 1), "abc", ""):
+            with self.assertRaises(ap.argparse.ArgumentTypeError):
+                ap.parse_seed(bad)
+
     def test_verdicts_are_read_per_scene_and_done_is_its_own_line(self):
         log = [
             "12-03 10:21:16.1 I/godot (1): racer-prof: gpu check scene=race starting",

@@ -133,8 +133,27 @@ class Device:
             sys.exit(f"install failed: {out.strip()}")
 
 
+U64_MAX = (1 << 64) - 1
+
+
+def parse_seed(raw: str) -> int:
+    """Parse a canonical unsigned 64-bit decimal seed matching profiling.rs."""
+    if not re.fullmatch(r"0|[1-9][0-9]*", raw):
+        raise argparse.ArgumentTypeError(
+            f"seed must be a canonical unsigned integer in 0..={U64_MAX}, got {raw!r}"
+        )
+    value = int(raw)
+    if value > U64_MAX:
+        raise argparse.ArgumentTypeError(
+            f"seed must be a canonical unsigned integer in 0..={U64_MAX}, got {raw!r}"
+        )
+    return value
+
+
 def flags(gpu_check: bool, seed: int | None) -> list[str]:
     """The lines of the args file for this run."""
+    if seed is not None and (isinstance(seed, bool) or not 0 <= seed <= U64_MAX):
+        raise ValueError(f"seed must be an integer in 0..={U64_MAX}, got {seed!r}")
     out = []
     if seed is not None:
         out.append(f"--racer-profile-seed={seed}")
@@ -205,7 +224,7 @@ def main() -> None:
     r.add_argument("apk", nargs="?", help="install this APK first (default: run what is installed)")
     r.add_argument("--gpu-check", action="store_true", help="check the screen against the frames drawn")
     r.add_argument("--seconds", type=float, default=60, help="how long a timing run races (default 60)")
-    r.add_argument("--seed", type=int, help="the seed to race (default 7)")
+    r.add_argument("--seed", type=parse_seed, help="the seed to race (default 7)")
     r.add_argument("--serial", default=os.environ.get("ANDROID_SERIAL"))
     r.add_argument("--adb", default=os.environ.get("ADB", "adb"))
     r.add_argument("--timeout", type=float, default=240, help="seconds to wait for the GPU check")
