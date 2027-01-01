@@ -690,6 +690,33 @@ class TestFlightCITests(unittest.TestCase):
         der_high = bytes([0x30, 0x45, 0x02, 0x21, 0x00]) + high + bytes([0x02, 0x20]) + s
         self.assertEqual(tf.ecdsa_der_to_raw(der_high), high + s)
 
+    def test_es256_der_rejects_truncated_and_malformed_signatures(self) -> None:
+        r = b"\x01" * 32
+        s = b"\x02" * 32
+        valid = bytes([0x30, 0x44, 0x02, 0x20]) + r + bytes([0x02, 0x20]) + s
+        cases = [
+            # Truncated s integer (must fail instead of zero-padding).
+            valid[:-4],
+            # Truncated s integer whose outer SEQUENCE length matches total bytes.
+            bytes([0x30, 0x06, 0x02, 0x01, 0x01, 0x02, 0x20, 0x02]),
+            # Truncated r integer whose outer SEQUENCE length matches total bytes.
+            bytes([0x30, 0x07, 0x02, 0x20, 0x01, 0x02, 0x02, 0x01, 0x03]),
+            # Trailing byte after s.
+            valid + b"\x00",
+            # Outer SEQUENCE length disagrees with actual buffer length.
+            bytes([0x30, 0x45]) + valid[2:],
+            # Indefinite SEQUENCE length (0x80).
+            bytes([0x30, 0x80]) + valid[2:],
+            # Zero-length INTEGER.
+            bytes([0x30, 0x05, 0x02, 0x00, 0x02, 0x01, 0x01]),
+            # Negative DER INTEGER (high bit set without leading 0x00).
+            bytes([0x30, 0x06, 0x02, 0x01, 0x80, 0x02, 0x01, 0x01]),
+        ]
+        for bad in cases:
+            with self.subTest(bad=bad.hex()):
+                with self.assertRaises(SystemExit):
+                    tf.ecdsa_der_to_raw(bad)
+
     def test_a_valid_app_store_profile_is_reused_and_an_expired_one_is_not(self) -> None:
         now = datetime.datetime(2026, 6, 1, tzinfo=datetime.timezone.utc)
         later = "2027-01-01T00:00:00Z"

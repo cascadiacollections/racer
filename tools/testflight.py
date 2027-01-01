@@ -682,23 +682,36 @@ def ecdsa_der_to_raw(der: bytes) -> bytes:
 
     if len(der) < 8 or der[0] != 0x30:
         fail()
-    index = 2 if der[1] < 0x80 else 2 + (der[1] & 0x7F)
+    if der[1] < 0x80:
+        seq_len = der[1]
+        index = 2
+    else:
+        len_bytes = der[1] & 0x7F
+        if len_bytes == 0 or 2 + len_bytes > len(der):
+            fail()
+        seq_len = int.from_bytes(der[2:2 + len_bytes], "big")
+        index = 2 + len_bytes
+    if index + seq_len != len(der):
+        fail()
 
     def read_int(at: int) -> tuple[bytes, int]:
-        if at >= len(der) or der[at] != 0x02:
+        if at + 2 > len(der) or der[at] != 0x02:
             fail()
         size = der[at + 1]
-        raw = der[at + 2:at + 2 + size].lstrip(b"\x00") or b"\x00"
+        end = at + 2 + size
+        if size == 0 or size >= 0x80 or end > len(der):
+            fail()
+        encoded = der[at + 2:end]
+        if encoded[0] & 0x80:
+            fail()
+        raw = encoded.lstrip(b"\x00") or b"\x00"
         if len(raw) > 32:
             fail()
-        return raw.rjust(32, b"\x00"), at + 2 + size
+        return raw.rjust(32, b"\x00"), end
 
-    try:
-        r, index = read_int(index)
-        s, _ = read_int(index)
-    except SystemExit:
-        raise
-    except Exception:
+    r, index = read_int(index)
+    s, index = read_int(index)
+    if index != len(der):
         fail()
     return r + s
 
